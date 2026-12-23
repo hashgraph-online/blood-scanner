@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: blood test + self-scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Blood toolchain
+        run: |
+          set -euo pipefail
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.20
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: blood check
+        run: blood check --all-errors
+
+      - name: blood test
+        run: blood test
+
+      - name: Build scanner binary
+        run: blood build blood_scanner.main -o ./blood-scanner
+
+      - name: Self-scan
+        run: ./blood-scanner scan . --baseline .blood-scanner-baseline --min-score 90 --fail-on-severity high
+
+      - name: Self-scan JSON roundtrip
+        run: |
+          set -euo pipefail
+          ./blood-scanner scan . --baseline .blood-scanner-baseline --format json \
+            --output "$RUNNER_TEMP/report.json" > /dev/null
+          grep -q '"score":' "$RUNNER_TEMP/report.json"
+          grep -q '"schema_version": "blood-scan-result.v1"' "$RUNNER_TEMP/report.json"
+
+      - name: Self-scan SARIF shape
+        run: |
+          set -euo pipefail
+          ./blood-scanner scan . --baseline .blood-scanner-baseline --format sarif --min-score 0 \
+            | grep -q '"version": "2.1.0"'

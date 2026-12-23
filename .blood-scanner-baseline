@@ -1,0 +1,38 @@
+# blood-scanner self-scan baseline.
+#
+# This scanner's own signature tables, doc comments and test fixtures necessarily
+# contain the token shapes, API names and shell idioms it detects in other
+# projects (a scanner contains its own signatures). Each entry is scoped to the
+# file that produces the self-referential hit; nothing here weakens scans of
+# external projects. Remove entries only with care — new fixture files will
+# reintroduce findings.
+#
+# Format: RULE_ID[:path-substring]
+
+# Test fixtures deliberately embed secrets, unsafe APIs, process execution and
+# shell idioms so the checks have something to catch.
+HARDCODED_SECRET:core_tests.blood
+HARDCODED_SECRET:checks_tests.blood
+HARDCODED_SECRET:integration_tests.blood
+LIBC_BYPASS:checks_tests.blood
+PROCESS_EXEC:checks_tests.blood
+SHELL_WRAPPER:checks_tests.blood
+
+# check_security.blood doc comments name the APIs the rules detect
+# (std.Unsafe, std.os.Libc, std.sys.Process.run).
+UNSAFE_CODE:check_security.blood
+LIBC_BYPASS:check_security.blood
+PROCESS_EXEC:check_security.blood
+
+# check_quality.blood embeds the literal "dbg(" needle and dbg() prose it scans for.
+DBG_LEFTOVER:check_quality.blood
+
+# integration_tests.blood's dirty fixture embeds an std.os.print call.
+LIBC_BYPASS:integration_tests.blood
+
+# checks_tests.blood's fixture exercises the std.crypto hit path.
+UNAUDITED_CRYPTO_USE:checks_tests.blood
+
+# README documents the shell-wrapper patterns the scanner detects; the prose
+# itself trips the rule.
+SHELL_WRAPPER:README.md

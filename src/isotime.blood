@@ -1,0 +1,60 @@
+/// Minimal ISO-8601 UTC timestamp from nanoseconds since the Unix epoch.
+/// Howard Hinnant's civil-from-days algorithm; deterministic, no dependencies.
+namespace blood_scanner
+
+/// Two-digit zero-padded decimal into `out`.
+priv fn push2(mut out: str, n: u64) {
+    std.text.push_u64(mut out, n / 10)
+    std.text.push_u64(mut out, n % 10)
+}
+
+/// Four-digit zero-padded decimal into `out`.
+priv fn push4(mut out: str, n: u64) {
+    std.text.push_u64(mut out, n / 1000)
+    std.text.push_u64(mut out, (n / 100) % 10)
+    std.text.push_u64(mut out, (n / 10) % 10)
+    std.text.push_u64(mut out, n % 10)
+}
+
+/// Days-from-epoch to (year, month, day), civil calendar.
+priv fn civil_from_days(z: i64) -> (u64, u64, u64) {
+    let z = z + 719468
+    let era = if z >= 0 { z } else { z - 146096 } / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let yy = if m <= 2 { y + 1 } else { y }
+    ((if yy < 0 { 0u64 } else { yy.to_u64() }), m.to_u64(), d.to_u64())
+}
+
+/// `ns` since epoch as `YYYY-MM-DDTHH:MM:SSZ`; negative times clamp to epoch.
+pub fn iso_utc(ns: u64) -> str {
+    let secs = (ns / 1_000_000_000).to_i64()
+    let days = secs / 86400
+    let rem = secs - days * 86400
+    let (y, mo, d) = civil_from_days(days)
+    let hh = rem / 3600
+    let mm = (rem % 3600) / 60
+    let ss = rem % 60
+    let hh = if hh < 0 { 0i64 } else { hh }
+    let mm = if mm < 0 { 0i64 } else { mm }
+    let ss = if ss < 0 { 0i64 } else { ss }
+    let out = ""
+    push4(mut out, y)
+    out.push("-")
+    push2(mut out, mo)
+    out.push("-")
+    push2(mut out, d)
+    out.push("T")
+    push2(mut out, hh.to_u64())
+    out.push(":")
+    push2(mut out, mm.to_u64())
+    out.push(":")
+    push2(mut out, ss.to_u64())
+    out.push("Z")
+    out
+}

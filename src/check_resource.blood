@@ -1,0 +1,245 @@
+/// Ecosystem manifest checks: the reusable `blood-resource.json` spec from
+/// awesome-blood. Author-supplied metadata is validated for shape and honesty but
+/// treated as unverified.
+namespace blood_scanner
+
+/// Sub-objects of the v1 resource manifest (only fields the checks need).
+@derive(std.Json)
+pub struct BloodCompat {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    @std.Json(default: true) min_version: str,
+    @std.Json(default: true) max_version: str,
+    @std.Json(default: true) tested_versions: Vec<str>,
+    @std.Json(default: true) notes: str,
+}
+
+@derive(std.Json)
+pub struct UsageCommand {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    @std.Json(default: true) label: str,
+    @std.Json(default: true) command: str,
+}
+
+@derive(std.Json)
+pub struct UsageBlock {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    @std.Json(default: true) summary: str,
+    @std.Json(default: true) commands: Vec<UsageCommand>,
+}
+
+@derive(std.Json)
+pub struct ManifestLink {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    @std.Json(default: true) kind: str,
+    @std.Json(default: true) label: str,
+    @std.Json(default: true) url: str,
+}
+
+/// The strict v1 resource manifest; unknown fields are refused per the spec.
+@std.Json(deny_unknown_fields: true)
+@derive(std.Json)
+pub struct ResourceManifest {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    @std.Json(rename: "$$schema", default: true) dollar_schema: str,
+    @std.Json(default: true) spec_version: str,
+    @std.Json(default: true) name: str,
+    @std.Json(default: true) kind: str,
+    @std.Json(default: true) summary: str,
+    @std.Json(default: true) url: str,
+    @std.Json(default: true) version: str,
+    @std.Json(default: true) repository: Option<RepoBlock>,
+    @std.Json(default: true) homepage: str,
+    @std.Json(default: true) documentation: str,
+    @std.Json(default: true) license: str,
+    @std.Json(default: true) blood: Option<BloodCompat>,
+    @std.Json(default: true) platforms: Vec<str>,
+    @std.Json(default: true) maturity: str,
+    @std.Json(default: true) topics: Vec<str>,
+    @std.Json(default: true) maintainers: Vec<Maintainer>,
+    @std.Json(default: true) usage: Option<UsageBlock>,
+    @std.Json(default: true) safety: Option<SafetyBlock>,
+    @std.Json(default: true) links: Vec<ManifestLink>,
+}
+
+@derive(std.Json)
+pub struct Maintainer {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    @std.Json(default: true) github: str,
+    @std.Json(default: true) name: str,
+}
+
+@derive(std.Json)
+pub struct SafetyBlock {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    @std.Json(default: true) notes: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct RepoBlock {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    @std.Json(rename: "type", default: true) kind: str,
+    @std.Json(default: true) url: str,
+}
+
+/// Valid `kind` values per the v1 spec.
+priv fn known_kind(kind: str) -> bool {
+    kind == "documentation" || kind == "toolchain" || kind == "package" || kind == "editor"
+        || kind == "cli-tool" || kind == "example" || kind == "benchmark" || kind == "community"
+        || kind == "media" || kind == "other"
+}
+
+/// blood-resource.json parses as strict v1 JSON.
+pub fn check_resource_parses(snap: Snapshot) -> CheckResult {
+    match file_at(snap, "blood-resource.json") {
+        .None => check_na("blood-resource.json parses", "no blood-resource.json present, check not applicable"),
+        .Some(f) => {
+            let ok = try {
+                let _ = std.json.decode<ResourceManifest>(f.text)?
+                true
+            } catch {
+                std.json.Bad { .. } => false,
+            }
+            if ok {
+                check_pass("blood-resource.json parses", 4, "valid strict v1 manifest JSON")
+            } else {
+                check_fail(
+                    "blood-resource.json parses",
+                    4,
+                    "blood-resource.json is not valid strict v1 JSON",
+                    [Finding {
+                        rule_id: "RESOURCE_MANIFEST_INVALID",
+                        severity: Severity.Medium,
+                        category: "ecosystem-manifest",
+                        title: "blood-resource.json failed strict parsing",
+                        description: "The resource manifest is not valid JSON or carries fields the v1 spec rejects.",
+                        remediation: "Validate against schema/blood-resource-v1.0.0.schema.json in awesome-blood.",
+                        file_path: "blood-resource.json",
+                    }],
+                )
+            }
+        },
+    }
+}
+
+/// Required fields and exact specVersion.
+pub fn check_resource_fields(snap: Snapshot) -> CheckResult {
+    match file_at(snap, "blood-resource.json") {
+        .None => check_na("Required resource fields", "no blood-resource.json present, check not applicable"),
+        .Some(f) => {
+            let m = try {
+                std.json.decode<ResourceManifest>(f.text)?
+            } catch {
+                std.json.Bad { .. } => return check_na("Required resource fields", "manifest does not parse, check not applicable"),
+            }
+            let findings: Vec<Finding> = []
+            if m.spec_version != "1.0.0" {
+                findings.push(Finding {
+                    rule_id: "RESOURCE_SPEC_VERSION",
+                    severity: Severity.Medium,
+                    category: "ecosystem-manifest",
+                    title: "Unsupported specVersion",
+                    description: "specVersion is \"${m.spec_version}\"; consumers that do not support it must reject the manifest.",
+                    remediation: "Set specVersion to exactly \"1.0.0\".",
+                    file_path: "blood-resource.json",
+                })
+            }
+            if m.name.len() < 2 || m.name.len() > 100 {
+                findings.push(Finding {
+                    rule_id: "RESOURCE_NAME",
+                    severity: Severity.Low,
+                    category: "ecosystem-manifest",
+                    title: "name out of spec bounds",
+                    description: "name must be 2-100 characters of plain text.",
+                    remediation: "Fix the name field.",
+                    file_path: "blood-resource.json",
+                })
+            }
+            if !known_kind(m.kind) {
+                findings.push(Finding {
+                    rule_id: "RESOURCE_KIND",
+                    severity: Severity.Medium,
+                    category: "ecosystem-manifest",
+                    title: "unknown resource kind",
+                    description: "kind \"${m.kind}\" is not one of the v1 resource kinds.",
+                    remediation: "Choose a kind from the manifest spec's table.",
+                    file_path: "blood-resource.json",
+                })
+            }
+            if m.summary.len() < 20 || m.summary.len() > 280 || !m.summary.ends_with(".") {
+                findings.push(Finding {
+                    rule_id: "RESOURCE_SUMMARY",
+                    severity: Severity.Low,
+                    category: "ecosystem-manifest",
+                    title: "summary out of spec shape",
+                    description: "summary must be one factual sentence, 20-280 chars, ending in a period.",
+                    remediation: "Rewrite the summary as a single factual sentence ending in a period.",
+                    file_path: "blood-resource.json",
+                })
+            }
+            if !m.url.starts_with("https://") {
+                findings.push(Finding {
+                    rule_id: "RESOURCE_URL",
+                    severity: Severity.Medium,
+                    category: "ecosystem-manifest",
+                    title: "url is not a canonical HTTPS URL",
+                    description: "The resource URL must be a canonical public HTTPS URL.",
+                    remediation: "Use the canonical https:// URL for the resource.",
+                    file_path: "blood-resource.json",
+                })
+            }
+            if findings.len() == 0 {
+                return check_pass("Required resource fields", 4, "required fields present and in spec shape")
+            }
+            check_fail("Required resource fields", 4, "${findings.len()} spec violation(s)", move findings)
+        },
+    }
+}
+
+/// Maturity honesty: a `stable` self-declaration sits oddly with a pre-alpha
+/// toolchain, so it earns an informational note rather than a failure.
+pub fn check_resource_honesty(snap: Snapshot) -> CheckResult {
+    match file_at(snap, "blood-resource.json") {
+        .None => check_na("Resource manifest honesty", "no blood-resource.json present, check not applicable"),
+        .Some(f) => {
+            let m = try {
+                std.json.decode<ResourceManifest>(f.text)?
+            } catch {
+                std.json.Bad { .. } => return check_na("Resource manifest honesty", "manifest does not parse, check not applicable"),
+            }
+            let findings: Vec<Finding> = []
+            if m.maturity == "stable" {
+                findings.push(Finding {
+                    rule_id: "RESOURCE_STABLE_CLAIM",
+                    severity: Severity.Low,
+                    category: "ecosystem-manifest",
+                    title: "Author-declared \"stable\" maturity",
+                    description: "The manifest self-declares `stable`. Blood is pre-alpha; consumers must label maturity as author-declared.",
+                    remediation: "Consider `beta` while depending on a pre-alpha toolchain; keep usage.safety notes visible.",
+                    file_path: "blood-resource.json",
+                })
+            }
+            match m.usage {
+                .Some(u) => {
+                    for c in u.commands {
+                        if c.label.len() == 0 {
+                            findings.push(Finding {
+                                rule_id: "RESOURCE_COMMAND_LABEL",
+                                severity: Severity.Low,
+                                category: "ecosystem-manifest",
+                                title: "usage command without a label",
+                                description: "usage.commands entries must carry a label so readers see context, not bare commands.",
+                                remediation: "Add a label to every usage command.",
+                                file_path: "blood-resource.json",
+                            })
+                        }
+                    }
+                },
+                .None => (),
+            }
+            if findings.len() == 0 {
+                return check_pass("Resource manifest honesty", 3, "no honesty concerns in the resource manifest")
+            }
+            check_fail("Resource manifest honesty", 3, "${findings.len()} honesty concern(s)", move findings)
+        },
+    }
+}

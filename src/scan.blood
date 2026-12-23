@@ -1,0 +1,99 @@
+/// Scan orchestration: build the snapshot, run every check category, normalize
+/// the score and assemble the report.
+namespace blood_scanner
+
+/// Runs all categories over a snapshot and returns the scored report.
+/// `now_ns` seeds the report timestamp.
+pub fn scan_snapshot(snap: Snapshot, now_ns: u64) -> ScanReport {
+    let info = manifest_of(snap)
+    let pats = security_pats()
+
+    let categories: Vec<CategoryResult> = [
+        CategoryResult {
+            name: "Manifest & Packaging",
+            checks: [
+                check_manifest_present(snap, info),
+                check_toolchain_pin(snap, info),
+                check_version_field(info),
+                check_lockfile(snap, info),
+                check_git_dep_pins(info),
+            ],
+        },
+        CategoryResult {
+            name: "Security",
+            checks: [
+                check_no_secrets(snap, pats),
+                check_no_ffi(info),
+                check_no_unsafe(snap, pats),
+                check_crypto_tls(snap, info, pats),
+                check_no_libc_bypass(snap, pats),
+                check_no_process_exec(snap, pats),
+                check_no_shell_wrappers(snap, pats),
+                check_no_encoded_blobs(snap, pats),
+            ],
+        },
+        CategoryResult {
+            name: "Operational Security",
+            checks: [
+                check_actions_pinned(snap),
+                check_no_write_all(snap),
+                check_no_privileged_checkout(snap),
+                check_blood_gitignored(snap),
+            ],
+        },
+        CategoryResult {
+            name: "Best Practices",
+            checks: [
+                check_readme(snap),
+                check_license(snap),
+                check_security_md(snap),
+                check_tests_present(snap),
+                check_no_env_files(snap),
+            ],
+        },
+        CategoryResult {
+            name: "Ecosystem Manifest",
+            checks: [
+                check_resource_parses(snap),
+                check_resource_fields(snap),
+                check_resource_honesty(snap),
+            ],
+        },
+        CategoryResult {
+            name: "Code Quality",
+            checks: [
+                check_no_dbg(snap),
+                check_no_conflict_markers(snap),
+            ],
+        },
+    ]
+
+    let findings: Vec<Finding> = []
+    for c in categories {
+        for ch in c.checks {
+            for f in ch.findings { findings.push(f.clone()) }
+        }
+    }
+    // newest-first: sort findings by descending severity rank, stable within a rank
+    let sorted: Vec<Finding> = []
+    for sev in [Severity.Critical, Severity.High, Severity.Medium, Severity.Low, Severity.Info] {
+        for f in findings {
+            if f.severity.rank() == sev.rank() { sorted.push(f.clone()) }
+        }
+    }
+
+    let score = normalized_score(categories)
+    ScanReport {
+        score,
+        grade: grade_of(score),
+        categories,
+        findings: sorted,
+        severity_counts: count_severities(findings),
+        target: snap.root.clone(),
+        timestamp: iso_utc(now_ns),
+        scanned_files: snap.files.len(),
+        skipped_files: snap.skipped_files + snap.skipped_dirs,
+        package_name: info.name.clone(),
+        toolchain_pin: if info.toolchain.len() > 0 { info.toolchain.clone() } else { info.workspace_toolchain.clone() },
+    }
+}

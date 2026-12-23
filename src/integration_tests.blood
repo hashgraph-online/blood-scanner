@@ -1,0 +1,149 @@
+/// Integration tests: baseline suppression, report renderers, CLI parsing and a
+/// full run_scan through in-memory services (MemFs + Stdio.Capture + Clock.Fixed).
+namespace blood_scanner
+
+priv fn dirty_snapshot() -> Snapshot {
+    snap_with([
+        pf("package.blood", "Package { name: \"dirty\" }\n"),
+        pf("leak.blood", "let k = \"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nlet c = std.os.print(\"x\")\n"),
+    ])
+}
+
+// ── Baseline ────────────────────────────────────────────────────────────────
+
+test "baseline suppresses a finding and re-passes its check" {
+    let report = scan_snapshot(dirty_snapshot(), 0)
+    assert report.findings.len() > 0
+    let before = report.score
+    let n = apply_baseline(mut report, "# comment\nHARDCODED_SECRET\nLIBC_BYPASS:leak.blood\n")
+    assert n >= 2
+    assert report.score > before
+    for f in report.findings {
+        assert f.rule_id != "HARDCODED_SECRET"
+    }
+}
+
+test "baseline path-substring only suppresses matching files" {
+    let snap = snap_with([
+        pf("a.blood", "let k = \"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""),
+        pf("b.blood", "let k = \"ghp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\""),
+    ])
+    let report = scan_snapshot(snap, 0)
+    let n = apply_baseline(mut report, "HARDCODED_SECRET:a.blood\n")
+    assert n == 1
+    let secrets = 0u64
+    for f in report.findings {
+        if f.rule_id == "HARDCODED_SECRET" { secrets += 1; assert f.file_path == "b.blood" }
+    }
+    assert secrets == 1
+}
+
+test "baseline line parser handles comments and substrings" {
+    assert baseline_line("# hi").0 == ""
+    assert baseline_line("").0 == ""
+    let (r, sub) = baseline_line("RULE:sub/path")
+    assert r == "RULE" && sub == "sub/path"
+    let (r2, sub2) = baseline_line("RULE_ONLY")
+    assert r2 == "RULE_ONLY" && sub2 == ""
+}
+
+// ── Reporters ───────────────────────────────────────────────────────────────
+
+test "json payload has the v1 shape" {
+    let report = scan_snapshot(dirty_snapshot(), 0)
+    let out = format_json(report)?
+    assert out.contains("\"schema_version\": \"blood-scan-result.v1\"")
+    assert out.contains("\"ruleId\": \"HARDCODED_SECRET\"")
+    assert out.contains("\"score\": ")
+    assert out.contains("\"severityCounts\"")
+}
+
+test "sarif has 2.1.0 shape and level mapping" {
+    let report = scan_snapshot(dirty_snapshot(), 0)
+    let out = format_sarif(report)?
+    assert out.contains("\"version\": \"2.1.0\"")
+    assert out.contains("\"$$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\"")
+    assert out.contains("\"ruleId\": \"HARDCODED_SECRET\"")
+    assert out.contains("\"level\": \"error\"")
+    assert out.contains("\"artifactLocation\"")
+    assert out.contains("\"problem.severity\": \"high\"")
+}
+
+test "text and markdown render score and findings" {
+    let report = scan_snapshot(dirty_snapshot(), 0)
+    let t = format_text(report)
+    assert t.contains("Final Score:")
+    assert t.contains("HARDCODED_SECRET") || t.contains("Hardcoded secret")
+    assert t.contains("pre-alpha")
+    let m = format_markdown(report)
+    assert m.contains("# Blood Scanner Report")
+    assert m.contains("/100")
+}
+
+// ── Severity gate / scoring semantics ───────────────────────────────────────
+
+test "severity gate respects threshold ordering" {
+    let report = scan_snapshot(dirty_snapshot(), 0)
+    assert severity_gate_failed(report.findings, Severity.High)
+    assert !severity_gate_failed(report.findings, Severity.Critical)
+}
+
+// ── CLI parse ───────────────────────────────────────────────────────────────
+
+test "scan subcommand parses all flags" {
+    let a: ScannerCmd = cli.parse<ScannerCmd>(["scan", "some/dir", "--format", "json", "--min-score", "80", "--fail-on-severity", "high", "--strict", "--baseline", "b.txt", "-o", "out.json"])?
+    match a {
+        ScannerCmd.Scan { target, format, output, min_score, fail_on_severity, strict, baseline } => {
+            assert target == "some/dir"
+            assert format == "json"
+            assert min_score == 80
+            assert fail_on_severity == "high"
+            assert strict
+            match output {
+                .Some(o) => assert o == "out.json",
+                .None => assert false,
+            }
+            match baseline {
+                .Some(b) => assert b == "b.txt",
+                .None => assert false,
+            }
+        },
+    }
+}
+
+// ── End-to-end via in-memory services ───────────────────────────────────────
+
+test "run_scan end-to-end on MemFs returns gate failure on low score" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/t")?
+        std.sys.write_text("/t/package.blood", "Package { name: \"x\" }\n")?
+        std.sys.write_text("/t/leak.blood", "let k = \"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"")?
+        let rc = run_scan("/t", "json", .None, 90, "none", false, .None)?
+        assert rc == 1
+    }
+}
+
+test "run_scan passes a clean project" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/t")?
+        let h = healthy_snapshot()
+        for f in h.files {
+            std.sys.write_text(join_rel("/t", f.path), f.text)?
+        }
+        let rc = run_scan("/t", "text", .None, 0, "none", false, .None)?
+        assert rc == 0
+    }
+}
+
+test "run_scan rejects bad format and missing dir" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        let bad_fmt = try { run_scan("/t", "yaml", .None, 0, "none", false, .None)?; 99u8 } catch {
+            CliError { .. } => 2,
+        }
+        assert bad_fmt == 2
+        let missing = try { run_scan("/nope", "text", .None, 0, "none", false, .None)?; 99u8 } catch {
+            CliError { .. } => 2,
+        }
+        assert missing == 2
+    }
+}

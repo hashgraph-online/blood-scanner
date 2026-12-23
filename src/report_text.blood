@@ -1,0 +1,97 @@
+/// Text and markdown report renderers, mirroring the plugin-scanner layout.
+namespace blood_scanner
+
+/// Pad `s` right with spaces to `width` display columns (ASCII approximation).
+priv fn pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+/// The standard maturity footer for human-facing reports.
+priv fn maturity_note() -> str {
+    "Note: Blood is early pre-alpha — no backward compatibility before 1.0, and its crypto/TLS are unaudited."
+}
+
+/// Renders the report as plugin-scanner-style text.
+pub fn format_text(r: ScanReport) -> str {
+    let out = ""
+    out.push("🩸 Blood Scanner v$TOOL_VERSION\n")
+    out.push("Scanning: ${r.target}\n")
+    if r.package_name.len() > 0 { out.push("Package: ${r.package_name}\n") }
+    if r.toolchain_pin.len() > 0 { out.push("Toolchain pin: ${r.toolchain_pin}\n") }
+    out.push("Files: ${r.scanned_files} scanned, ${r.skipped_files} skipped\n\n")
+
+    for c in r.categories {
+        let cat_score: u64 = 0
+        let cat_max: u64 = 0
+        for ch in c.checks { cat_score += ch.points; cat_max += ch.max_points }
+        out.push("── ${c.name} ($cat_score/$cat_max) ──\n")
+        for ch in c.checks {
+            if !ch.applicable {
+                out.push("  ➖ ${pad(ch.name, 48)} n/a   ${ch.message}\n")
+                continue
+            }
+            let icon = if ch.passed { "✅" } else { "⚠️ " }
+            let pts = if ch.passed { "+${ch.points}" } else { "+0" }
+            out.push("  $icon ${pad(ch.name, 48)} ${pad(pts, 4)} ${ch.message}\n")
+        }
+        out.push("\n")
+    }
+
+    let sc = r.severity_counts
+    out.push("Findings: critical:${sc.critical}, high:${sc.high}, medium:${sc.medium}, low:${sc.low}, info:${sc.info}\n\n")
+    if r.findings.len() > 0 {
+        out.push("Top findings:\n")
+        let shown = std.num.min(r.findings.len(), 10)
+        for i in 0..shown {
+            let f = r.findings[i]
+            let loc = if f.file_path.len() > 0 {
+                if f.line_number > 0 { " (${f.file_path}:${f.line_number})" } else { " (${f.file_path})" }
+            } else { "" }
+            out.push("  [${f.severity.label()}] ${f.title}$loc\n")
+        }
+        out.push("\n")
+    }
+    let sep = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    out.push("$sep\nFinal Score: ${r.score}/100 (${r.grade} - ${grade_label(r.grade)})\n$sep\n")
+    out.push(maturity_note())
+    out.push("\n")
+    out
+}
+
+/// Renders the report as a markdown summary (step summaries, PR comments).
+pub fn format_markdown(r: ScanReport) -> str {
+    let out = ""
+    out.push("# Blood Scanner Report\n\n")
+    out.push("- Target: `${r.target}`\n")
+    out.push("- Score: **${r.score}/100**\n")
+    out.push("- Grade: **${r.grade} - ${grade_label(r.grade)}**\n")
+    if r.package_name.len() > 0 { out.push("- Package: `${r.package_name}`\n") }
+    if r.toolchain_pin.len() > 0 { out.push("- Toolchain pin: `${r.toolchain_pin}`\n") }
+    out.push("\n## Findings Summary\n\n")
+    let sc = r.severity_counts
+    out.push("- Critical: ${sc.critical}\n- High: ${sc.high}\n- Medium: ${sc.medium}\n- Low: ${sc.low}\n- Info: ${sc.info}\n")
+    out.push("\n## Categories\n\n")
+    for c in r.categories {
+        let cat_score: u64 = 0
+        let cat_max: u64 = 0
+        for ch in c.checks { cat_score += ch.points; cat_max += ch.max_points }
+        out.push("- **${c.name}**: $cat_score/$cat_max\n")
+    }
+    out.push("\n## Top Findings\n\n")
+    if r.findings.len() == 0 {
+        out.push("- No findings detected.\n")
+    } else {
+        let shown = std.num.min(r.findings.len(), 10)
+        for i in 0..shown {
+            let f = r.findings[i]
+            let loc = if f.file_path.len() > 0 { " (`${f.file_path}`)" } else { "" }
+            out.push("- **${f.severity.label()}** ${f.title}$loc\n")
+            out.push("  - ${f.description}\n")
+            if f.remediation.len() > 0 { out.push("  - Remediation: ${f.remediation}\n") }
+        }
+    }
+    out.push("\n---\n${maturity_note()}\n")
+    out
+}

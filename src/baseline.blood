@@ -1,0 +1,90 @@
+/// Baseline suppressions: a text file of `RULE_ID` or `RULE_ID:path-substring`
+/// lines (`#` comments, blanks allowed). Suppressed findings are removed and any
+/// check that failed solely on suppressed findings is re-passed, with the score
+/// recomputed — the same baseline semantics as plugin-scanner's `--baseline`.
+namespace blood_scanner
+
+/// Whether baseline line `rule`/`path_sub` suppresses finding `f`.
+priv fn baseline_match(rule: str, path_sub: str, f: Finding) -> bool {
+    if f.rule_id != rule { return false }
+    if path_sub.is_empty() { return true }
+    f.file_path.contains(path_sub)
+}
+
+/// Parses one baseline line into (rule_id, path_substring). Returns ("","") for
+/// comments/blank lines.
+priv fn baseline_line(line: str) -> (str, str) {
+    let t = line.trim()
+    if t.len() == 0 || t.starts_with("#") { return ("", "") }
+    match (try t.find(":")) {
+        .Ok(i) => (t[0..i].trim(), t[i + 1..t.len()].trim()),
+        .Err(_) => (t.clone(), ""),
+    }
+}
+
+/// Applies baseline suppressions to `report` in place. Returns count suppressed.
+/// A failed check whose findings are all suppressed is re-passed at full points
+/// and the score/grade recomputed — same effective-score semantics as the
+/// plugin scanner's baseline flow.
+pub fn apply_baseline(mut report: ScanReport, baseline_text: str) -> u64 {
+    let rules: Vec<(str, str)> = []
+    for line in baseline_text.lines() {
+        let (rid, sub) = baseline_line(line)
+        if rid.len() > 0 { rules.push((rid, sub)) }
+    }
+    if rules.len() == 0 { return 0 }
+
+    let suppressed: u64 = 0
+    for c in mut report.categories {
+        for ch in mut c.checks {
+            let orig = ch.findings.clone()
+            let kept: Vec<Finding> = []
+            let dropped: u64 = 0
+            for f in move orig {
+                let suppressed_here = false
+                for r in rules {
+                    if baseline_match(r.0, r.1, f) { suppressed_here = true }
+                }
+                if suppressed_here { dropped += 1 } else { kept.push(f) }
+            }
+            if dropped > 0 {
+                suppressed += dropped
+                ch.findings = kept
+                if !ch.passed && ch.findings.len() == 0 {
+                    ch.passed = true
+                    ch.points = ch.max_points
+                    let m = ch.message.clone()
+                    m.push(" [suppressed via baseline]")
+                    ch.message = m
+                }
+            }
+        }
+    }
+    // rebuild the flat findings list
+    let kept_all: Vec<Finding> = []
+    for f in report.findings {
+        let sup = false
+        for r in rules {
+            if baseline_match(r.0, r.1, f) { sup = true }
+        }
+        if !sup { kept_all.push(f.clone()) }
+    }
+    report.findings = kept_all
+    report.severity_counts = count_severities(report.findings)
+    report.score = normalized_score(report.categories)
+    report.grade = grade_of(report.score)
+    suppressed
+}
+
+/// Loads a baseline file's text through the Fs service; ".None" on absent path.
+pub fn load_baseline(path: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    match path {
+        .Some(p) => {
+            try { .Some(std.sys.Fs.read_text(p)?) } catch {
+                std.sys.IoError { .. } => .None,
+                std.Malformed { .. } => .None,
+            }
+        },
+        .None => .None,
+    }
+}

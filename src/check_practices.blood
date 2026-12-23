@@ -1,0 +1,129 @@
+/// Best-practice checks: README, LICENSE, SECURITY.md, tests, and no committed
+/// environment files.
+namespace blood_scanner
+
+/// README.md (or README) at the project root.
+pub fn check_readme(snap: Snapshot) -> CheckResult {
+    if has_file(snap, "README.md") || has_file(snap, "README") || has_file(snap, "README.markdown") {
+        return check_pass("README found", 3, "README found")
+    }
+    check_fail(
+        "README found",
+        3,
+        "README not found",
+        [Finding {
+            rule_id: "README_MISSING",
+            severity: Severity.Low,
+            category: "best-practices",
+            title: "README is missing",
+            description: "Projects should document installation, usage, and security expectations.",
+            remediation: "Add a README covering setup, usage, and pre-alpha maturity caveats.",
+            file_path: "README.md",
+        }],
+    )
+}
+
+/// LICENSE file present; recognizes Apache-2.0 and MIT.
+pub fn check_license(snap: Snapshot) -> CheckResult {
+    let names: Vec<str> = ["LICENSE", "LICENSE.md", "LICENSE.txt", "LICENSE-APACHE", "LICENSE-MIT", "COPYING"]
+    for name in names {
+        match file_at(snap, name) {
+            .Some(f) => {
+                let t = f.text
+                if t.contains("Apache License") && t.contains("Version 2.0") {
+                    return check_pass("LICENSE found", 3, "LICENSE found (Apache-2.0)")
+                }
+                if t.contains("MIT License") || (t.contains("Permission is hereby granted") && t.contains("MIT")) {
+                    return check_pass("LICENSE found", 3, "LICENSE found (MIT)")
+                }
+                return check_pass("LICENSE found", 3, "LICENSE found")
+            },
+            .None => (),
+        }
+    }
+    check_fail(
+        "LICENSE found",
+        3,
+        "LICENSE file not found",
+        [Finding {
+            rule_id: "LICENSE_MISSING",
+            severity: Severity.Low,
+            category: "best-practices",
+            title: "LICENSE file is missing",
+            description: "Projects should ship a LICENSE so consumers can review usage rights.",
+            remediation: "Add a LICENSE file matching the project's intended license.",
+            file_path: "LICENSE",
+        }],
+    )
+}
+
+/// SECURITY.md present for responsible disclosure guidance.
+pub fn check_security_md(snap: Snapshot) -> CheckResult {
+    if has_file(snap, "SECURITY.md") || has_file(snap, "SECURITY") || has_file(snap, ".github/SECURITY.md") {
+        return check_pass("SECURITY.md found", 3, "SECURITY.md found")
+    }
+    check_fail(
+        "SECURITY.md found",
+        3,
+        "SECURITY.md not found",
+        [Finding {
+            rule_id: "SECURITY_MD_MISSING",
+            severity: Severity.Low,
+            category: "best-practices",
+            title: "SECURITY.md is missing",
+            description: "Projects should publish responsible-disclosure guidance, especially while Blood is pre-alpha.",
+            remediation: "Add a SECURITY.md with reporting guidance and supported versions.",
+            file_path: "SECURITY.md",
+        }],
+    )
+}
+
+/// At least one `*_tests.blood` / `tests.blood` / `*_spec.blood` file exists.
+pub fn check_tests_present(snap: Snapshot) -> CheckResult {
+    let sources = blood_sources(snap)
+    if sources.len() == 0 {
+        return check_na("Tests present", "no .blood sources found, check not applicable")
+    }
+    for f in sources {
+        if is_test_source(f.path) {
+            return check_pass("Tests present", 4, "test sources found (e.g. ${f.path})")
+        }
+    }
+    check_fail(
+        "Tests present",
+        4,
+        "no *_tests.blood / *_spec.blood files found",
+        [Finding {
+            rule_id: "TESTS_MISSING",
+            severity: Severity.Medium,
+            category: "best-practices",
+            title: "No test sources found",
+            description: "No *_tests.blood, tests.blood or *_spec.blood files exist; `blood test` would have nothing to run.",
+            remediation: "Add *_tests.blood files next to the sources they exercise.",
+        }],
+    )
+}
+
+/// No committed `.env*` files.
+pub fn check_no_env_files(snap: Snapshot) -> CheckResult {
+    let findings: Vec<Finding> = []
+    for f in snap.files {
+        let leaf = leaf_name(f.path)
+        let example = leaf.ends_with(".example") || leaf.ends_with(".sample")
+        if (leaf == ".env" || leaf.starts_with(".env.")) && !example {
+            findings.push(Finding {
+                rule_id: "ENV_FILE_COMMITTED",
+                severity: Severity.Medium,
+                category: "best-practices",
+                title: "Environment file committed",
+                description: "${f.path} looks like a dotenv file; these routinely hold credentials.",
+                remediation: "Remove it and add `.env*` to .gitignore; keep only a `.env.example` with placeholders.",
+                file_path: f.path.clone(),
+            })
+        }
+    }
+    if findings.len() == 0 {
+        return check_pass("No committed .env files", 2, "no .env files in the tree")
+    }
+    check_fail("No committed .env files", 2, "${findings.len()} .env file(s) committed", move findings)
+}

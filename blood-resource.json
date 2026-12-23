@@ -1,0 +1,51 @@
+{
+  "$schema": "https://raw.githubusercontent.com/hashgraph-online/awesome-blood/main/schema/blood-resource-v1.0.0.schema.json",
+  "specVersion": "1.0.0",
+  "name": "blood-scanner",
+  "version": "0.1.0",
+  "kind": "cli-tool",
+  "summary": "Static security scanner and trust-scoring CLI for Blood projects, written in Blood itself.",
+  "url": "https://github.com/hashgraph-online/blood-scanner",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hashgraph-online/blood-scanner"
+  },
+  "license": "Apache-2.0",
+  "blood": {
+    "minVersion": "0.0.20",
+    "testedVersions": ["0.0.20"],
+    "notes": "Built and tested against the pinned 0.0.20 toolchain."
+  },
+  "platforms": ["macos", "linux"],
+  "maturity": "alpha",
+  "topics": ["security", "scanner", "static-analysis", "trust-score", "sarif", "ci"],
+  "maintainers": [
+    {
+      "github": "internet-dot",
+      "name": "Hashgraph Online"
+    }
+  ],
+  "usage": {
+    "summary": "Build the binary with the Blood toolchain, then scan any project directory.",
+    "commands": [
+      {
+        "label": "Build the scanner",
+        "command": "blood build blood_scanner.main -o ./blood-scanner"
+      },
+      {
+        "label": "Scan a project directory",
+        "command": "./blood-scanner scan . --format text --min-score 80"
+      },
+      {
+        "label": "Emit SARIF for code scanning upload",
+        "command": "./blood-scanner scan . --format sarif --output scan.sarif"
+      }
+    ]
+  },
+  "safety": {
+    "notes": [
+      "Blood and this package are pre-alpha; findings are advisory signals, not a security certification.",
+      "The scan is static and read-only: it never executes project code and never writes to the scanned directory."
+    ]
+  }
+}

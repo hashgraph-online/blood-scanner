@@ -1,0 +1,177 @@
+/// Operational security checks: GitHub Actions pinning, workflow permissions,
+/// privileged triggers, and `.blood/` store hygiene.
+namespace blood_scanner
+
+/// Extracts `uses:` values from a workflow text (one per line match).
+priv fn uses_refs(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let t = line.trim()
+        if !t.starts_with("uses:") && !t.starts_with("- uses:") { continue }
+        let rest = if t.starts_with("-") { t[1..t.len()].trim() } else { t }
+        // strip "uses:" prefix then trailing comment
+        let v = rest[5..rest.len()].trim()
+        let v = match (try v.find("#")) {
+            .Ok(i) => v[0..i].trim(),
+            .Err(_) => v,
+        }
+        if v.len() > 0 { out.push(v.clone()) }
+    }
+    out
+}
+
+/// A full 40-hex commit SHA.
+priv fn is_sha(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for i in 0..40 {
+        let b = s.byte(i)
+        let hex = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !hex { return false }
+    }
+    true
+}
+
+/// All third-party `uses:` references are pinned to immutable SHAs.
+pub fn check_actions_pinned(snap: Snapshot) -> CheckResult {
+    let wfs = workflow_files(snap)
+    if wfs.len() == 0 {
+        return check_na("Third-party GitHub Actions pinned to SHAs", "no GitHub Actions workflows found")
+    }
+    let findings: Vec<Finding> = []
+    for f in wfs {
+        for r in uses_refs(f.text) {
+            if r.starts_with("./") || r.starts_with("docker://") { continue }
+            let at = try { r.find("@")? } catch { _ => 0u64 }
+            let pinned = at > 0 && is_sha(r[at + 1..r.len()])
+            if !pinned {
+                findings.push(Finding {
+                    rule_id: "GITHUB_ACTION_UNPINNED",
+                    severity: Severity.Medium,
+                    category: "operational-security",
+                    title: "GitHub Action is not pinned to an immutable commit SHA",
+                    description: "${f.path} references \"$r\" instead of a full 40-character commit SHA.",
+                    remediation: "Pin third-party GitHub Actions and reusable workflows to a full commit SHA.",
+                    file_path: f.path.clone(),
+                })
+            }
+        }
+    }
+    if findings.len() == 0 {
+        return check_pass("Third-party GitHub Actions pinned to SHAs", 5, "all third-party actions pinned to immutable SHAs")
+    }
+    check_fail(
+        "Third-party GitHub Actions pinned to SHAs",
+        5,
+        "${findings.len()} unpinned action reference(s)",
+        move findings,
+    )
+}
+
+/// No `permissions: write-all` in workflows.
+pub fn check_no_write_all(snap: Snapshot) -> CheckResult {
+    let wfs = workflow_files(snap)
+    if wfs.len() == 0 {
+        return check_na("No write-all GitHub Actions permissions", "no GitHub Actions workflows found")
+    }
+    let findings: Vec<Finding> = []
+    for f in wfs {
+        for line in f.text.lines() {
+            let t = line.trim()
+            if t == "permissions: write-all" {
+                findings.push(Finding {
+                    rule_id: "WRITE_ALL_PERMISSIONS",
+                    severity: Severity.High,
+                    category: "operational-security",
+                    title: "Workflow grants write-all permissions",
+                    description: "${f.path} sets `permissions: write-all`, giving every step full token write scope.",
+                    remediation: "Declare only the specific permissions each job needs.",
+                    file_path: f.path.clone(),
+                })
+            }
+        }
+    }
+    if findings.len() == 0 {
+        return check_pass("No write-all GitHub Actions permissions", 4, "no write-all permission grants")
+    }
+    check_fail("No write-all GitHub Actions permissions", 4, "${findings.len()} write-all grant(s)", move findings)
+}
+
+/// No privileged triggers (`pull_request_target`, `workflow_run`) checking out
+/// untrusted head refs.
+pub fn check_no_privileged_checkout(snap: Snapshot) -> CheckResult {
+    let wfs = workflow_files(snap)
+    if wfs.len() == 0 {
+        return check_na("No privileged trigger with untrusted checkout", "no GitHub Actions workflows found")
+    }
+    let findings: Vec<Finding> = []
+    for f in wfs {
+        let t = f.text
+        let privileged = t.contains("pull_request_target") || t.contains("workflow_run")
+        if !privileged { continue }
+        let untrusted = t.contains("github.event.pull_request.head.sha")
+            || t.contains("github.event.pull_request.head.ref")
+            || t.contains("github.event.workflow_run.head_sha")
+            || t.contains("github.event.workflow_run.head_branch")
+        if untrusted {
+            findings.push(Finding {
+                rule_id: "PRIVILEGED_UNTRUSTED_CHECKOUT",
+                severity: Severity.High,
+                category: "operational-security",
+                title: "Privileged workflow checks out untrusted code",
+                description: "${f.path} uses a privileged trigger and checks out the untrusted head ref — secrets can leak to forked code.",
+                remediation: "Do not check out pull_request head refs in privileged workflows; run untrusted code unprivileged.",
+                file_path: f.path.clone(),
+            })
+        }
+    }
+    if findings.len() == 0 {
+        return check_pass("No privileged trigger with untrusted checkout", 3, "no privileged-trigger untrusted checkouts")
+    }
+    check_fail("No privileged trigger with untrusted checkout", 3, "${findings.len()} risky workflow(s)", move findings)
+}
+
+/// `.gitignore` excludes `.blood/` stores (never trust a committed store).
+pub fn check_blood_gitignored(snap: Snapshot) -> CheckResult {
+    match file_at(snap, ".gitignore") {
+        .Some(f) => {
+            let covered = false
+            for line in f.text.lines() {
+                let t = line.trim()
+                if t == ".blood" || t == ".blood/" || t == "/.blood" || t == "/.blood/" || t == ".blood/*" || t == "**/.blood" || t == "**/.blood/" {
+                    covered = true
+                }
+            }
+            if covered {
+                return check_pass(".blood store gitignored", 4, ".gitignore excludes .blood/")
+            }
+            check_fail(
+                ".blood store gitignored",
+                4,
+                ".gitignore does not exclude .blood/",
+                [Finding {
+                    rule_id: "BLOOD_STORE_NOT_IGNORED",
+                    severity: Severity.Medium,
+                    category: "operational-security",
+                    title: ".blood store directory is not gitignored",
+                    description: "A committed .blood store can smuggle pre-seeded build state; upstream says never trust a repo's .blood folder.",
+                    remediation: "Add `.blood/` to .gitignore.",
+                    file_path: ".gitignore",
+                }],
+            )
+        },
+        .None => check_fail(
+            ".blood store gitignored",
+            4,
+            "no .gitignore found",
+            [Finding {
+                rule_id: "GITIGNORE_MISSING",
+                severity: Severity.Medium,
+                category: "operational-security",
+                title: ".gitignore is missing",
+                description: "Without a .gitignore, build stores and generated files tend to be committed by accident.",
+                remediation: "Add a .gitignore covering `.blood/` and build outputs.",
+                file_path: ".gitignore",
+            }],
+        ),
+    }
+}

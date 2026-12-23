@@ -1,0 +1,175 @@
+/// Project snapshot: the static, read-only view of a scanned directory.
+/// All checks run against this in-memory picture so scanning never executes
+/// or mutates anything in the target project.
+namespace blood_scanner
+
+/// Largest single file read into memory; bigger files are counted as skipped.
+pub const MAX_FILE_BYTES: u64 = 1_048_576
+/// Largest number of files walked before the walk stops descending.
+pub const MAX_WALK_FILES: u64 = 20_000
+/// Deepest directory nesting walked.
+pub const MAX_WALK_DEPTH: u64 = 64
+
+/// One readable UTF-8 text file in the project, keyed by its relative POSIX path.
+pub struct ProjectFile {
+    pub path: str,
+    pub text: str,
+    pub bytes: u64,
+}
+
+/// The scanned tree: every in-scope text file plus bookkeeping.
+pub struct Snapshot {
+    pub root: str,
+    pub files: Vec<ProjectFile>,
+    /// Non-text, oversized or unreadable entries the walk passed over.
+    pub skipped_files: u64 = 0,
+    /// Directory names walked past without descending (for the report).
+    pub skipped_dirs: u64 = 0,
+}
+
+/// Whether `name` is a directory the walk never descends into.
+pub fn is_excluded_dir(name: str) -> bool {
+    name == ".git" || name == ".blood" || name == "target" || name == "node_modules" || name == ".cache"
+        || name == ".next" || name == "dist" || name == "coverage" || name == "__pycache__"
+        || name == ".venv" || name == "venv"
+}
+
+/// Whether `name` carries a known binary extension and is skipped unread.
+/// `package.lock` deliberately stays text: it is a Blood-data manifest.
+pub fn is_binary_name(name: str) -> bool {
+    name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".jpeg") || name.ends_with(".gif")
+        || name.ends_with(".ico") || name.ends_with(".webp") || name.ends_with(".woff") || name.ends_with(".woff2")
+        || name.ends_with(".ttf") || name.ends_with(".eot") || name.ends_with(".otf") || name.ends_with(".zip")
+        || name.ends_with(".tar") || name.ends_with(".gz") || name.ends_with(".7z") || name.ends_with(".rar")
+        || name.ends_with(".wasm") || name.ends_with(".pyc") || name.ends_with(".so") || name.ends_with(".dylib")
+        || name.ends_with(".a") || name.ends_with(".o") || name.ends_with(".pdf") || name.ends_with(".jar")
+        || name.ends_with(".class") || name.ends_with(".exe") || name.ends_with(".dll") || name.ends_with(".bin")
+        || name.ends_with(".mp3") || name.ends_with(".mp4") || name.ends_with(".mov")
+}
+
+/// Whether `name` ends in `.blood` (case-sensitive source suffix).
+pub fn is_blood_source(name: str) -> bool {
+    name.ends_with(".blood")
+}
+
+/// Whether the path is a test source: `foo_tests.blood`, `tests.blood`, `*_spec.blood`.
+pub fn is_test_source(path: str) -> bool {
+    path.ends_with("_tests.blood") || path.ends_with("tests.blood") || path.ends_with("_spec.blood")
+}
+
+/// Joins `dir` and `leaf` with `/`, avoiding a doubled separator.
+pub fn join_rel(dir: str, leaf: str) -> str {
+    if dir.is_empty() { leaf.clone() } else { "$dir/$leaf" }
+}
+
+/// The leaf segment of a `/`-separated relative path.
+pub fn leaf_name(path: str) -> str {
+    let idx: u64 = 0
+    let i: u64 = 0
+    loop {
+        let hit = try { path.find_from("/", i)? } catch { _ => break }
+        idx = hit + 1
+        i = hit + 1
+    }
+    path[idx..path.len()].clone()
+}
+
+/// Adds `file` to `snap.files` unless the walk cap was reached.
+priv fn push_file(mut snap: Snapshot, move f: ProjectFile) {
+    if snap.files.len() < MAX_WALK_FILES {
+        snap.files.push(move f)
+    } else {
+        snap.skipped_files += 1
+    }
+}
+
+/// Recursively walks `rel` under `root`, collecting text files into `snap`.
+priv fn walk_dir(root: str, rel: str, depth: u64, mut snap: Snapshot) needs { std.sys.Fs } {
+    if depth > MAX_WALK_DEPTH { return }
+    let abs = join_rel(root, rel)
+    let entries = try { std.sys.Fs.list(abs)? } catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        let child_rel = join_rel(rel, e.name)
+        match e.kind {
+            std.sys.FileKind.Dir => {
+                if is_excluded_dir(e.name) {
+                    snap.skipped_dirs += 1
+                } else {
+                    walk_dir(root, child_rel, depth + 1, mut snap)
+                }
+            },
+            std.sys.FileKind.File => {
+                if is_binary_name(e.name) {
+                    snap.skipped_files += 1
+                    continue
+                }
+                let abs_file = join_rel(root, child_rel)
+                let text = try { std.sys.Fs.read_text(abs_file)? } catch {
+                    std.sys.IoError { .. } => { snap.skipped_files += 1; continue },
+                    std.Malformed { .. } => { snap.skipped_files += 1; continue },
+                }
+                if text.len() > MAX_FILE_BYTES {
+                    snap.skipped_files += 1
+                    continue
+                }
+                push_file(mut snap, ProjectFile { path: child_rel, bytes: text.len(), text })
+            },
+            std.sys.FileKind.Symlink => {
+                snap.skipped_files += 1
+            },
+            std.sys.FileKind.Other => {
+                snap.skipped_files += 1
+            },
+        }
+    }
+}
+
+/// Reads the whole project under `root` into a snapshot.
+/// Fails only when the root itself cannot be listed.
+pub fn collect_snapshot(root: str) -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError } {
+    let snap = Snapshot { root: root.clone(), files: [] }
+    let _ = std.sys.Fs.list(root)?
+    walk_dir(root, "", 0, mut snap)
+    snap
+}
+
+/// The file at relative `path`, or `.None`.
+pub fn file_at(snap: Snapshot, path: str) -> Option<ProjectFile> {
+    for f in snap.files {
+        if f.path == path { return .Some(f.clone()) }
+    }
+    .None
+}
+
+/// Whether a file exists at relative `path`.
+pub fn has_file(snap: Snapshot, path: str) -> bool {
+    for f in snap.files {
+        if f.path == path { return true }
+    }
+    false
+}
+
+/// All files whose relative path ends with `suffix`.
+pub fn files_ending(snap: Snapshot, suffix: str) -> Vec<ProjectFile> {
+    let out: Vec<ProjectFile> = []
+    for f in snap.files {
+        if f.path.ends_with(suffix) { out.push(f.clone()) }
+    }
+    out
+}
+
+/// All `.blood` source files (test sources included).
+pub fn blood_sources(snap: Snapshot) -> Vec<ProjectFile> {
+    files_ending(snap, ".blood")
+}
+
+/// All workflow files under `.github/workflows/` ending in `.yml` or `.yaml`.
+pub fn workflow_files(snap: Snapshot) -> Vec<ProjectFile> {
+    let out: Vec<ProjectFile> = []
+    for f in snap.files {
+        if f.path.starts_with(".github/workflows/") && (f.path.ends_with(".yml") || f.path.ends_with(".yaml")) {
+            out.push(f.clone())
+        }
+    }
+    out
+}

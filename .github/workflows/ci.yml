@@ -23,6 +23,9 @@ jobs:
           sh install.sh --version 0.0.20
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
+      - name: Fetch locked dependencies
+        run: blood pkg fetch
+
       - name: blood check
         run: blood check --all-errors
 

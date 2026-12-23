@@ -83,6 +83,7 @@ runs:
         git clone --depth 1 --branch "${{ inputs.scanner_ref }}" \
           https://github.com/hashgraph-online/blood-scanner "$RUNNER_TEMP/blood-scanner-src"
         cd "$RUNNER_TEMP/blood-scanner-src"
+        blood pkg fetch
         blood build blood_scanner.main -o "$RUNNER_TEMP/blood-scanner"
 
     - name: Scan project

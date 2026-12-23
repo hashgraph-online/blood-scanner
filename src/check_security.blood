@@ -1,0 +1,311 @@
+/// Security checks: secrets, native FFI boundaries, unaudited crypto/TLS,
+/// process execution, shell wrappers, and encoded blobs.
+namespace blood_scanner
+
+/// All compiled pattern tables the security checks need, built once per scan.
+pub struct SecurityPats {
+    pub secrets: Vec<NamedPattern>,
+    pub libc: Vec<NamedPattern>,
+    pub unsafe_: Vec<NamedPattern>,
+    pub crypto: Vec<NamedPattern>,
+    pub proc: Vec<NamedPattern>,
+    pub shell: Vec<NamedPattern>,
+    pub blobs: Vec<NamedPattern>,
+}
+
+/// Compiles every security pattern table.
+pub fn security_pats() -> SecurityPats {
+    SecurityPats {
+        secrets: compile_table(secret_specs()),
+        libc: compile_table(libc_bypass_specs()),
+        unsafe_: compile_table(unsafe_specs()),
+        crypto: compile_table(crypto_use_specs()),
+        proc: compile_table(process_exec_specs()),
+        shell: compile_table(shell_wrapper_specs()),
+        blobs: compile_table(encoded_blob_specs()),
+    }
+}
+
+/// Cap on per-rule findings so one bad file can't flood the report.
+pub const FINDINGS_CAP: u64 = 20
+
+/// Whether `path` should be scanned for secrets (all text files).
+priv fn scannable(f: ProjectFile) -> bool { true }
+
+/// No hardcoded secrets in any scanned text file.
+pub fn check_no_secrets(snap: Snapshot, pats: SecurityPats) -> CheckResult {
+    let findings: Vec<Finding> = []
+    for f in snap.files {
+        if findings.len() >= FINDINGS_CAP { break }
+        for h in scan_text(pats.secrets, f.text) {
+            findings.push(Finding {
+                rule_id: "HARDCODED_SECRET",
+                severity: Severity.High,
+                category: "security",
+                title: "Hardcoded secret detected",
+                description: "Pattern `${h.id}` matched in ${f.path}.",
+                remediation: "Remove the secret from source control and load it securely at runtime.",
+                file_path: f.path.clone(),
+                line_number: line_of(f.text, h.lo),
+            })
+            if findings.len() >= FINDINGS_CAP { break }
+        }
+    }
+    if findings.len() == 0 {
+        return check_pass("No hardcoded secrets", 8, "No hardcoded secrets detected")
+    }
+    check_fail(
+        "No hardcoded secrets",
+        8,
+        "hardcoded secret material in ${findings.len()} location(s)",
+        move findings,
+    )
+}
+
+/// Whether any docs file notes the ecosystem's unaudited crypto/TLS status.
+priv fn crypto_use_documented(snap: Snapshot) -> bool {
+    let docs: Vec<str> = ["README.md", "SECURITY.md", "README", "SECURITY", "docs/README.md"]
+    for path in docs {
+        match file_at(snap, path) {
+            .Some(f) => {
+                let t = f.text
+                if t.contains("unaudited") || t.contains("pre-alpha") || t.contains("pre alpha")
+                    || t.contains("not for production") || t.contains("not production-ready")
+                    || t.contains("not audited") {
+                    return true
+                }
+            },
+            .None => (),
+        }
+    }
+    false
+}
+
+/// Names of first-party packages whose crypto/TLS upstream marks unaudited.
+priv fn is_unaudited_dep(name: str) -> bool {
+    name == "tls" || name == "tls.io" || name == "http.tls" || name == "jwt"
+        || name == "bls" || name == "kzg" || name == "merkle" || name == "secp256k1"
+        || name == "crypto"
+}
+
+/// Unaudited crypto/TLS usage is either absent or honestly documented,
+/// matching upstream's own pre-alpha security policy.
+pub fn check_crypto_tls(snap: Snapshot, info: ManifestInfo, pats: SecurityPats) -> CheckResult {
+    let findings: Vec<Finding> = []
+    for d in info.deps {
+        if is_unaudited_dep(d.name) {
+            findings.push(Finding {
+                rule_id: "UNAUDITED_CRYPTO_DEP",
+                severity: Severity.Medium,
+                category: "security",
+                title: "Dependency on unaudited crypto/TLS package",
+                description: "Dep `${d.name}` is on Blood's unaudited cryptography/TLS list (early pre-alpha).",
+                remediation: "Document this in README/SECURITY, gate behind a flag, or terminate TLS with audited infrastructure.",
+                file_path: "package.blood",
+            })
+        }
+    }
+    let crypto_use = scan_text(pats.crypto, join_sources(snap))
+    for h in crypto_use {
+        findings.push(Finding {
+            rule_id: "UNAUDITED_CRYPTO_USE",
+            severity: Severity.Medium,
+            category: "security",
+            title: "Use of unaudited std crypto API",
+            description: "Pattern `${h.id}` matched; upstream marks std.crypto and BLAKE3 unaudited.",
+            remediation: "Treat as pre-alpha: document the risk, or move operations to audited native infrastructure.",
+        })
+        if findings.len() >= FINDINGS_CAP { break }
+    }
+    if findings.len() == 0 {
+        return check_pass("Unaudited crypto/TLS absent or documented", 5, "no unaudited crypto/TLS usage detected")
+    }
+    if crypto_use_documented(snap) {
+        for f in mut findings { f.severity = Severity.Info }
+        let c = check_pass(
+            "Unaudited crypto/TLS absent or documented",
+            5,
+            "${findings.len()} crypto/TLS use(s), documented as pre-alpha in docs",
+        )
+        c.findings = findings
+        return c
+    }
+    check_fail(
+        "Unaudited crypto/TLS absent or documented",
+        5,
+        "${findings.len()} unaudited crypto/TLS use(s) with no pre-alpha caveat in docs",
+        move findings,
+    )
+}
+
+/// Joins all blood sources into one text for pattern scanning (positions are
+/// file-local, so this is only used for boolean presence).
+priv fn join_sources(snap: Snapshot) -> str {
+    let out = ""
+    for f in snap.files {
+        if f.path.ends_with(".blood") { out.push(f.text) }
+    }
+    out
+}
+
+/// No `std.Unsafe` or FFI attribute usage in source.
+pub fn check_no_unsafe(snap: Snapshot, pats: SecurityPats) -> CheckResult {
+    let findings: Vec<Finding> = []
+    for f in snap.files {
+        if !f.path.ends_with(".blood") { continue }
+        if findings.len() >= FINDINGS_CAP { break }
+        for h in scan_text(pats.unsafe_, f.text) {
+            findings.push(Finding {
+                rule_id: "UNSAFE_CODE",
+                severity: Severity.High,
+                category: "security",
+                title: "Unsafe/FFI construct in Blood source",
+                description: "Pattern `${h.id}` matched in ${f.path}.",
+                remediation: "Prefer safe std code; native/FFI code is trusted with full process privileges.",
+                file_path: f.path.clone(),
+                line_number: line_of(f.text, h.lo),
+            })
+            if findings.len() >= FINDINGS_CAP { break }
+        }
+    }
+    if findings.len() == 0 {
+        return check_pass("No unsafe constructs", 4, "no std.Unsafe or FFI attribute usage in sources")
+    }
+    check_fail("No unsafe constructs", 4, "${findings.len()} unsafe/FFI construct(s) in sources", move findings)
+}
+
+/// No `allow_ffi` / `allow_callbacks` / `ffi` on the package or its deps.
+pub fn check_no_ffi(info: ManifestInfo) -> CheckResult {
+    let findings: Vec<Finding> = []
+    if info.self_ffi {
+        findings.push(Finding {
+            rule_id: "FFI_SELF",
+            severity: Severity.High,
+            category: "security",
+            title: "Package declares native FFI",
+            description: "package.blood declares ffi/allow_ffi/allow_callbacks; native code runs with full privileges and is not sandboxed.",
+            remediation: "Remove FFI declarations unless strictly required; document why they are needed.",
+            file_path: "package.blood",
+        })
+    }
+    for d in info.deps {
+        if d.allow_ffi {
+            findings.push(Finding {
+                rule_id: "FFI_DEP",
+                severity: Severity.High,
+                category: "security",
+                title: "Dependency is granted native FFI",
+                description: "Dep `${d.name}` receives `allow_ffi`/`allow_callbacks`: trusted native code with full privileges.",
+                remediation: "Only grant FFI to audited, necessary dependencies; treat it as a trust boundary.",
+                file_path: "package.blood",
+            })
+        }
+    }
+    if findings.len() == 0 {
+        return check_pass("No native FFI grants", 5, "no ffi/allow_ffi/allow_callbacks declared")
+    }
+    check_fail("No native FFI grants", 5, "${findings.len()} native FFI grant(s)", move findings)
+}
+
+/// No direct `std.os.Libc`/`std.os.print`-style calls that bypass `std.sys` services.
+pub fn check_no_libc_bypass(snap: Snapshot, pats: SecurityPats) -> CheckResult {
+    let findings: Vec<Finding> = []
+    for f in snap.files {
+        if !f.path.ends_with(".blood") { continue }
+        if findings.len() >= FINDINGS_CAP { break }
+        for h in scan_text(pats.libc, f.text) {
+            findings.push(Finding {
+                rule_id: "LIBC_BYPASS",
+                severity: Severity.Medium,
+                category: "security",
+                title: "Direct low-level OS API bypass",
+                description: "Pattern `${h.id}` matched in ${f.path}; prefer granular `std.sys.*` services.",
+                remediation: "Use std.sys.* services so capability checks and test layers apply.",
+                file_path: f.path.clone(),
+                line_number: line_of(f.text, h.lo),
+            })
+            if findings.len() >= FINDINGS_CAP { break }
+        }
+    }
+    if findings.len() == 0 {
+        return check_pass("No low-level OS bypass", 4, "all OS access goes through std.sys services")
+    }
+    check_fail("No low-level OS bypass", 4, "${findings.len()} low-level OS call(s)", move findings)
+}
+
+/// No child-process execution APIs (`std.sys.Process.run`, spawn_*).
+pub fn check_no_process_exec(snap: Snapshot, pats: SecurityPats) -> CheckResult {
+    let findings: Vec<Finding> = []
+    for f in snap.files {
+        if !f.path.ends_with(".blood") { continue }
+        if findings.len() >= FINDINGS_CAP { break }
+        for h in scan_text(pats.proc, f.text) {
+            findings.push(Finding {
+                rule_id: "PROCESS_EXEC",
+                severity: Severity.Medium,
+                category: "security",
+                title: "Child-process execution",
+                description: "Pattern `${h.id}` matched in ${f.path}: the project can spawn child processes.",
+                remediation: "Confirm process execution is required; never interpolate untrusted input into commands.",
+                file_path: f.path.clone(),
+                line_number: line_of(f.text, h.lo),
+            })
+            if findings.len() >= FINDINGS_CAP { break }
+        }
+    }
+    if findings.len() == 0 {
+        return check_pass("No child-process execution", 4, "no std.sys.Process run/spawn calls")
+    }
+    check_fail("No child-process execution", 4, "${findings.len()} process execution call(s)", move findings)
+}
+
+/// No shell wrappers or pipe-to-shell installers anywhere in the tree.
+pub fn check_no_shell_wrappers(snap: Snapshot, pats: SecurityPats) -> CheckResult {
+    let findings: Vec<Finding> = []
+    for f in snap.files {
+        if findings.len() >= FINDINGS_CAP { break }
+        for h in scan_text(pats.shell, f.text) {
+            findings.push(Finding {
+                rule_id: "SHELL_WRAPPER",
+                severity: Severity.High,
+                category: "security",
+                title: "Shell wrapper or pipe-to-shell pattern",
+                description: "Pattern `${h.id}` matched in ${f.path}.",
+                remediation: "Invoke programs with argv arrays instead of shell -c; never pipe downloads into a shell.",
+                file_path: f.path.clone(),
+                line_number: line_of(f.text, h.lo),
+            })
+            if findings.len() >= FINDINGS_CAP { break }
+        }
+    }
+    if findings.len() == 0 {
+        return check_pass("No shell execution patterns", 4, "no shell -c / pipe-to-shell patterns")
+    }
+    check_fail("No shell execution patterns", 4, "${findings.len()} shell wrapper pattern(s)", move findings)
+}
+
+/// No long base64/hex literals that could embed hidden payloads.
+pub fn check_no_encoded_blobs(snap: Snapshot, pats: SecurityPats) -> CheckResult {
+    let findings: Vec<Finding> = []
+    for f in snap.files {
+        if !f.path.ends_with(".blood") { continue }
+        if findings.len() >= FINDINGS_CAP { break }
+        for h in scan_text(pats.blobs, f.text) {
+            findings.push(Finding {
+                rule_id: "ENCODED_BLOB",
+                severity: Severity.Low,
+                category: "security",
+                title: "Long encoded literal in source",
+                description: "Pattern `${h.id}` matched in ${f.path}; encoded blobs can hide payloads.",
+                remediation: "Move large data into a declared resource file or justify the literal with a comment.",
+                file_path: f.path.clone(),
+                line_number: line_of(f.text, h.lo),
+            })
+            if findings.len() >= FINDINGS_CAP { break }
+        }
+    }
+    if findings.len() == 0 {
+        return check_pass("No encoded blobs", 3, "no suspicious encoded literals in sources")
+    }
+    check_fail("No encoded blobs", 3, "${findings.len()} encoded blob(s)", move findings)
+}

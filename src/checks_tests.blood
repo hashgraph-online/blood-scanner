@@ -1,0 +1,243 @@
+/// Check-level tests: negative paths and edge cases per category.
+namespace blood_scanner
+
+pub fn snap_with(files: Vec<ProjectFile>) -> Snapshot {
+    Snapshot { root: "/proj".clone(), files: files.clone() }
+}
+
+pub fn pf(path: str, text: str) -> ProjectFile {
+    ProjectFile { path: path.clone(), text: text.clone(), bytes: text.len() }
+}
+
+// ── Manifest ────────────────────────────────────────────────────────────────
+
+test "manifest missing fails the presence check" {
+    let snap = snap_with([pf("main.blood", "namespace x")])
+    let info = manifest_of(snap)
+    let r = check_manifest_present(snap, info)
+    assert !r.passed && r.findings[0].rule_id == "MANIFEST_MISSING"
+}
+
+test "toolchain pin in workspace.blood satisfies the check" {
+    let snap = snap_with([
+        pf("package.blood", "Package { name: \"w\" }"),
+        pf("workspace.blood", "Workspace { members: [\".\"], toolchain: \"0.0.20\" }"),
+    ])
+    let info = manifest_of(snap)
+    assert info.workspace_toolchain == "0.0.20"
+    assert check_toolchain_pin(snap, info).passed
+}
+
+test "unpinned toolchain fails medium" {
+    let snap = snap_with([pf("package.blood", "Package { name: \"x\" }")])
+    let r = check_toolchain_pin(snap, manifest_of(snap))
+    assert !r.passed && r.findings[0].severity.rank() == Severity.Medium.rank()
+}
+
+test "git dep on branch fails; tag and rev pass" {
+    let bad = parse_package("Package { name: \"x\" deps: [Dep { name: \"a\", source: .Git { url: \"https://github.com/o/r\", branch: \"main\" } }] }")
+    assert bad.deps.len() == 1 && bad.deps[0].git_ref_kind == "branch"
+    assert !check_git_dep_pins(bad).passed
+    let good = parse_package("Package { name: \"x\" deps: [Dep { name: \"a\", source: .Git { url: \"https://github.com/o/r\", tag: \"v1.0\" } }] }")
+    assert good.deps[0].git_ref_kind == "tag"
+    assert check_git_dep_pins(good).passed
+    let rev = parse_package("Package { name: \"x\" deps: [Dep { name: \"a\", source: .Git { url: \"https://github.com/o/r\", rev: \"abc123\" } }] }")
+    assert check_git_dep_pins(rev).passed
+}
+
+test "unpinned git dep is high severity" {
+    let m = parse_package("Package { name: \"x\" deps: [Dep { name: \"a\", source: .Git { url: \"https://github.com/o/r\" } }] }")
+    let r = check_git_dep_pins(m)
+    assert !r.passed && r.findings[0].severity.rank() == Severity.High.rank()
+}
+
+test "deps without package.lock fail the lockfile check" {
+    let snap = snap_with([
+        pf("package.blood", "Package { name: \"x\" deps: [Dep { name: \"regex\", source: .Blood }] }"),
+    ])
+    let info = manifest_of(snap)
+    assert info.deps.len() == 1 && info.deps[0].source == ".Blood"
+    assert !check_lockfile(snap, info).passed
+}
+
+test "dep caps are extracted" {
+    let m = parse_package("Package { name: \"x\" deps: [Dep { name: \"http\", caps: [.Clock, .Fs, .Net] }] }")
+    assert m.deps[0].caps.contains(".Net")
+}
+
+// ── Security ────────────────────────────────────────────────────────────────
+
+test "github token literal is a high-severity secret" {
+    let snap = snap_with([pf("config.blood", "let t = \"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"")])
+    let r = check_no_secrets(snap, security_pats())
+    assert !r.passed && r.findings[0].severity.rank() == Severity.High.rank()
+}
+
+test "private key block is detected" {
+    let snap = snap_with([pf("k.blood", "-----BEGIN PRIVATE KEY-----\nxyz")])
+    assert !check_no_secrets(snap, security_pats()).passed
+}
+
+test "unaudited tls dep fails without docs, passes when documented" {
+    let manifest = "Package { name: \"x\" deps: [Dep { name: \"tls\", source: .Blood }] }"
+    let bare = snap_with([pf("package.blood", manifest)])
+    let r1 = check_crypto_tls(bare, manifest_of(bare), security_pats())
+    assert !r1.passed && r1.findings[0].severity.rank() == Severity.Medium.rank()
+    let documented = snap_with([
+        pf("package.blood", manifest),
+        pf("README.md", "# x\nUses pkg/tls, which is pre-alpha and unaudited."),
+    ])
+    let r2 = check_crypto_tls(documented, manifest_of(documented), security_pats())
+    assert r2.passed && r2.findings[0].severity.rank() == Severity.Info.rank()
+}
+
+test "std.crypto use in source is flagged" {
+    let snap = snap_with([
+        pf("package.blood", "Package { name: \"x\" }"),
+        pf("c.blood", "let h = std.crypto.sha256(b)"),
+    ])
+    let r = check_crypto_tls(snap, manifest_of(snap), security_pats())
+    assert !r.passed
+}
+
+test "allow_ffi dep is a high finding" {
+    let m = parse_package("Package { name: \"x\" deps: [Dep { name: \"n\", allow_ffi: true }] }")
+    let r = check_no_ffi(m)
+    assert !r.passed && r.findings[0].rule_id == "FFI_DEP"
+}
+
+test "std.os.Libc usage is flagged; std.sys usage is not" {
+    let dirty = snap_with([pf("a.blood", "fn f() needs { std.os.Libc } { std.os.print(\"x\") }")])
+    let r = check_no_libc_bypass(dirty, security_pats())
+    assert !r.passed && r.findings.len() >= 2
+    let clean = snap_with([pf("a.blood", "fn f() needs { std.sys.Stdio } { std.sys.Stdio.write_out(\"x\") }")])
+    assert check_no_libc_bypass(clean, security_pats()).passed
+}
+
+test "process run and shell -c are flagged" {
+    let snap = snap_with([pf("a.blood", "std.sys.Process.run(c)\nlet s = \"sh -c 'rm -rf /'\"")])
+    assert !check_no_process_exec(snap, security_pats()).passed
+    assert !check_no_shell_wrappers(snap, security_pats()).passed
+}
+
+test "curl pipe to shell in a workflow is flagged" {
+    let snap = snap_with([pf(".github/workflows/x.yml", "run: curl -fsSL https://e.sh | bash")])
+    let r = check_no_shell_wrappers(snap, security_pats())
+    assert !r.passed && r.findings[0].severity.rank() == Severity.High.rank()
+}
+
+test "long base64 literal is a low-severity blob" {
+    let b64 = "\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\""
+    let snap2 = snap_with([pf("b.blood", "let blob = ${b64}")])
+    let r = check_no_encoded_blobs(snap2, security_pats())
+    assert !r.passed && r.findings[0].severity.rank() == Severity.Low.rank()
+}
+
+// ── Operational security ────────────────────────────────────────────────────
+
+test "unpinned uses is flagged; sha-pinned passes" {
+    let unpinned = snap_with([pf(".github/workflows/ci.yml", "steps:\n  - uses: actions/checkout@v4\n")])
+    assert !check_actions_pinned(unpinned).passed
+    let pinned = snap_with([pf(".github/workflows/ci.yml", "steps:\n  - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n")])
+    assert check_actions_pinned(pinned).passed
+}
+
+test "write-all permissions flagged" {
+    let snap = snap_with([pf(".github/workflows/ci.yml", "permissions: write-all\n")])
+    let r = check_no_write_all(snap)
+    assert !r.passed && r.findings[0].severity.rank() == Severity.High.rank()
+}
+
+test "pull_request_target with head sha checkout is flagged" {
+    let wf = "on: pull_request_target\nsteps:\n  - run: echo $${{ github.event.pull_request.head.sha }}\n"
+    let snap = snap_with([pf(".github/workflows/ci.yml", wf)])
+    assert !check_no_privileged_checkout(snap).passed
+    let safe = snap_with([pf(".github/workflows/ci.yml", "on: pull_request\n")])
+    assert check_no_privileged_checkout(safe).passed
+}
+
+test "gitignore without .blood fails" {
+    let snap = snap_with([pf(".gitignore", "target/\n")])
+    assert !check_blood_gitignored(snap).passed
+    let ok = snap_with([pf(".gitignore", ".blood/\n")])
+    assert check_blood_gitignored(ok).passed
+}
+
+// ── Best practices ──────────────────────────────────────────────────────────
+
+test "env files are flagged at any depth" {
+    let snap = snap_with([pf("config/.env.production", "SECRET=1")])
+    assert !check_no_env_files(snap).passed
+    let ok = snap_with([pf(".env.example", "SECRET=")])
+    assert check_no_env_files(ok).passed
+}
+
+test "tests-present check is n/a without blood sources" {
+    let snap = snap_with([pf("README.md", "x")])
+    assert !check_tests_present(snap).applicable
+}
+
+// ── Ecosystem manifest ──────────────────────────────────────────────────────
+
+priv fn good_resource() -> str {
+    "{ \"specVersion\": \"1.0.0\", \"name\": \"demo\", \"kind\": \"package\", \"summary\": \"A demo package for the ecosystem.\", \"url\": \"https://github.com/example/demo\" }"
+}
+
+test "resource manifest absent makes checks n/a" {
+    let snap = snap_with([pf("README.md", "x")])
+    assert !check_resource_parses(snap).applicable
+    assert !check_resource_fields(snap).applicable
+    assert !check_resource_honesty(snap).applicable
+}
+
+test "valid resource manifest passes" {
+    let snap = snap_with([pf("blood-resource.json", good_resource())])
+    assert check_resource_parses(snap).passed
+    assert check_resource_fields(snap).passed
+    assert check_resource_honesty(snap).passed
+}
+
+test "unknown top-level key is refused by strict decode" {
+    let bad = "{ \"specVersion\": \"1.0.0\", \"name\": \"demo\", \"kind\": \"package\", \"summary\": \"A demo package for the ecosystem.\", \"url\": \"https://github.com/example/demo\", \"bogus\": 1 }"
+    let snap = snap_with([pf("blood-resource.json", bad)])
+    assert !check_resource_parses(snap).passed
+}
+
+test "wrong specVersion and bad kind fail the fields check" {
+    let bad = "{ \"specVersion\": \"2.0\", \"name\": \"demo\", \"kind\": \"weird\", \"summary\": \"A demo package for the ecosystem.\", \"url\": \"https://github.com/example/demo\" }"
+    let snap = snap_with([pf("blood-resource.json", bad)])
+    let r = check_resource_fields(snap)
+    assert !r.passed && r.findings.len() == 2
+}
+
+test "non-https url and unlabeled command are findings" {
+    let m = "{ \"specVersion\": \"1.0.0\", \"name\": \"demo\", \"kind\": \"package\", \"summary\": \"A demo package for the ecosystem.\", \"url\": \"http://x.io\", \"usage\": { \"summary\": \"s\", \"commands\": [ { \"label\": \"\", \"command\": \"blood run\" } ] } }"
+    let snap = snap_with([pf("blood-resource.json", m)])
+    assert !check_resource_fields(snap).passed
+    let r2 = check_resource_honesty(snap)
+    assert !r2.passed && r2.findings[0].rule_id == "RESOURCE_COMMAND_LABEL"
+}
+
+test "stable maturity yields a low finding" {
+    let m = "{ \"specVersion\": \"1.0.0\", \"name\": \"demo\", \"kind\": \"package\", \"summary\": \"A demo package for the ecosystem.\", \"url\": \"https://github.com/example/demo\", \"maturity\": \"stable\" }"
+    let snap = snap_with([pf("blood-resource.json", m)])
+    let r = check_resource_honesty(snap)
+    assert !r.passed && r.findings[0].rule_id == "RESOURCE_STABLE_CLAIM"
+}
+
+// ── Code quality ────────────────────────────────────────────────────────────
+
+test "dbg in shipped source fails; tests are exempt" {
+    let snap = snap_with([
+        pf("a.blood", "let x = dbg(1)"),
+        pf("a_tests.blood", "test \"t\" { let y = dbg(2) }"),
+    ])
+    let r = check_no_dbg(snap)
+    assert !r.passed && r.findings.len() == 1
+}
+
+test "conflict markers fail high" {
+    let snap = snap_with([pf("a.blood", "x\n<<<<<<< HEAD\ny\n")])
+    let r = check_no_conflict_markers(snap)
+    assert !r.passed && r.findings[0].severity.rank() == Severity.High.rank()
+}

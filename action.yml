@@ -1,0 +1,140 @@
+name: blood-scanner
+description: >-
+  Scan a Blood project for security and trust hygiene: hardcoded secrets,
+  unpinned dependencies and actions, FFI boundaries, unaudited crypto usage,
+  workflow hygiene, and an optional blood-resource.json manifest. Emits a
+  0-100 trust score with findings in text, JSON, markdown, or SARIF.
+author: Hashgraph Online
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  plugin_dir:
+    description: Directory to scan
+    required: false
+    default: "."
+  min_score:
+    description: Minimum trust score required to pass (0-100)
+    required: false
+    default: "80"
+  fail_on_severity:
+    description: >-
+      Fail if any finding meets or exceeds this severity
+      (critical, high, medium, low, info, none)
+    required: false
+    default: "high"
+  strict:
+    description: Fail when any finding is present (true/false)
+    required: false
+    default: "false"
+  format:
+    description: Report format (text, json, markdown, sarif)
+    required: false
+    default: "text"
+  baseline:
+    description: Path to a baseline suppression file inside the scanned project
+    required: false
+    default: ""
+  blood_version:
+    description: Blood toolchain version to install
+    required: false
+    default: "0.0.20"
+  scanner_ref:
+    description: Git ref of hashgraph-online/blood-scanner to build and run
+    required: false
+    default: "main"
+  write_step_summary:
+    description: Append a markdown trust report to the step summary
+    required: false
+    default: "true"
+  upload_sarif:
+    description: Upload a SARIF report to GitHub code scanning
+    required: false
+    default: "false"
+  sarif_file:
+    description: SARIF output filename used when upload_sarif is true
+    required: false
+    default: "scan.sarif"
+
+outputs:
+  score:
+    description: Trust score (0-100) from the scan
+    value: ${{ steps.score.outputs.score }}
+  grade:
+    description: Letter grade (A-F) from the scan
+    value: ${{ steps.score.outputs.grade }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Blood toolchain
+      shell: bash
+      run: |
+        set -euo pipefail
+        curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+        sh install.sh --version "${{ inputs.blood_version }}"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+    - name: Build blood-scanner
+      shell: bash
+      run: |
+        set -euo pipefail
+        git clone --depth 1 --branch "${{ inputs.scanner_ref }}" \
+          https://github.com/hashgraph-online/blood-scanner "$RUNNER_TEMP/blood-scanner-src"
+        cd "$RUNNER_TEMP/blood-scanner-src"
+        blood pkg fetch
+        blood build blood_scanner.main -o "$RUNNER_TEMP/blood-scanner"
+
+    - name: Scan project
+      id: scan
+      shell: bash
+      run: |
+        set -uo pipefail
+        args=(scan "${{ inputs.plugin_dir }}" --format "${{ inputs.format }}" \
+          --min-score "${{ inputs.min_score }}" --fail-on-severity "${{ inputs.fail_on_severity }}")
+        if [ "${{ inputs.strict }}" = "true" ]; then args+=(--strict); fi
+        if [ -n "${{ inputs.baseline }}" ]; then args+=(--baseline "${{ inputs.baseline }}"); fi
+        rc=0
+        "$RUNNER_TEMP/blood-scanner" "${args[@]}" || rc=$?
+        echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+        exit "$rc"
+
+    - name: Extract score and grade
+      id: score
+      if: always()
+      shell: bash
+      run: |
+        set -uo pipefail
+        "$RUNNER_TEMP/blood-scanner" scan "${{ inputs.plugin_dir }}" --format json --min-score 0 \
+          > "$RUNNER_TEMP/blood-scan.json" || true
+        score="$(sed -n 's/.*"score": \([0-9]*\).*/\1/p' "$RUNNER_TEMP/blood-scan.json" | head -n1)"
+        grade="$(sed -n 's/.*"grade": "\([A-F]\)".*/\1/p' "$RUNNER_TEMP/blood-scan.json" | head -n1)"
+        echo "score=${score:-0}" >> "$GITHUB_OUTPUT"
+        echo "grade=${grade:-F}" >> "$GITHUB_OUTPUT"
+
+    - name: Write step summary
+      if: always() && inputs.write_step_summary == 'true'
+      shell: bash
+      run: |
+        set -uo pipefail
+        {
+          echo ""
+          "$RUNNER_TEMP/blood-scanner" scan "${{ inputs.plugin_dir }}" --format markdown --min-score 0 || true
+          echo ""
+          echo "_Scanner: blood-scanner @ ${{ inputs.scanner_ref }}, Blood ${{ inputs.blood_version }}._"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Emit SARIF report
+      if: inputs.upload_sarif == 'true'
+      shell: bash
+      run: |
+        set -uo pipefail
+        "$RUNNER_TEMP/blood-scanner" scan "${{ inputs.plugin_dir }}" --format sarif \
+          --min-score 0 --output "${{ inputs.sarif_file }}" > /dev/null || true
+
+    - name: Upload SARIF to code scanning
+      if: inputs.upload_sarif == 'true'
+      uses: github/codeql-action/upload-sarif@c10b8064de6f491fea524254123dbe5e09572f13 # v4.32.x
+      with:
+        sarif_file: ${{ inputs.sarif_file }}

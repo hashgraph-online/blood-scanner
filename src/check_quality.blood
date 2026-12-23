@@ -1,0 +1,71 @@
+/// Code-quality checks: no leftover `dbg` debug prints in shipped sources and no
+/// unresolved merge-conflict markers.
+namespace blood_scanner
+
+/// No `dbg(` calls outside test sources.
+pub fn check_no_dbg(snap: Snapshot) -> CheckResult {
+    let sources = blood_sources(snap)
+    if sources.len() == 0 {
+        return check_na("No dbg() in shipped sources", "no .blood sources found, check not applicable")
+    }
+    let findings: Vec<Finding> = []
+    for f in sources {
+        if is_test_source(f.path) { continue }
+        let i: u64 = 0
+        loop {
+            let hit = try { f.text.find_from("dbg(", i)? } catch { _ => break }
+            // dbg must not be the tail of another identifier (e.g. `mydbg(`)
+            let edge_ok = hit == 0 || !is_ident(f.text.byte(hit - 1))
+            if edge_ok {
+                findings.push(Finding {
+                    rule_id: "DBG_LEFTOVER",
+                    severity: Severity.Low,
+                    category: "code-quality",
+                    title: "dbg() left in shipped source",
+                    description: "dbg() writes to stderr and is barred in packages others consume.",
+                    remediation: "Remove the dbg() call; take std.Log for real logging.",
+                    file_path: f.path.clone(),
+                    line_number: line_of(f.text, hit),
+                })
+                if findings.len() >= FINDINGS_CAP { break }
+            }
+            i = hit + 4
+        }
+        if findings.len() >= FINDINGS_CAP { break }
+    }
+    if findings.len() == 0 {
+        return check_pass("No dbg() in shipped sources", 4, "no dbg() calls outside test sources")
+    }
+    check_fail("No dbg() in shipped sources", 4, "${findings.len()} dbg() call(s) in shipped sources", move findings)
+}
+
+/// Whether `b` can end an identifier.
+priv fn is_ident(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+/// No unresolved merge-conflict markers in any text file.
+pub fn check_no_conflict_markers(snap: Snapshot) -> CheckResult {
+    let findings: Vec<Finding> = []
+    for f in snap.files {
+        for line in f.text.lines() {
+            if line.starts_with("<<<<<<<") || line.starts_with(">>>>>>>") || line == "=======" {
+                findings.push(Finding {
+                    rule_id: "MERGE_CONFLICT_MARKER",
+                    severity: Severity.High,
+                    category: "code-quality",
+                    title: "Unresolved merge-conflict marker",
+                    description: "${f.path} contains a merge-conflict marker left unresolved.",
+                    remediation: "Resolve the conflict and remove the marker lines.",
+                    file_path: f.path.clone(),
+                })
+                break
+            }
+        }
+        if findings.len() >= FINDINGS_CAP { break }
+    }
+    if findings.len() == 0 {
+        return check_pass("No merge-conflict markers", 3, "no unresolved conflict markers")
+    }
+    check_fail("No merge-conflict markers", 3, "${findings.len()} file(s) with conflict markers", move findings)
+}

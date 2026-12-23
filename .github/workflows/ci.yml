@@ -51,3 +51,20 @@ jobs:
           set -euo pipefail
           ./blood-scanner scan . --baseline .blood-scanner-baseline --format sarif --min-score 0 \
             | grep -q '"version": "2.1.0"'
+
+  dogfood:
+    name: composite action self-scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Scan with the composite action
+        uses: ./
+        with:
+          plugin_dir: .
+          min_score: 90
+          fail_on_severity: high
+          baseline: .blood-scanner-baseline
+          scanner_ref: ${{ github.head_ref || github.ref_name }}
+          write_step_summary: 'true'

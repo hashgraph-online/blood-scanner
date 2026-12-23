@@ -1,0 +1,12 @@
+/// blood-scanner: a static security scanner and trust-scoring tool for Blood projects,
+/// written in Blood. Mirrors the plugin-scanner check funnel for the Blood ecosystem.
+Package {
+    name: "blood_scanner"
+    version: "0.1.0"
+    src: "src"
+    entry: "blood_scanner.main"
+    toolchain: "0.0.20"
+    deps: [
+        Dep { name: "regex", source: .Blood }
+    ]
+}

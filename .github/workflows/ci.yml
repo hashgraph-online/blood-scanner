@@ -139,3 +139,19 @@ jobs:
           RESULT: ${{ steps.hostile.outputs.result }}
           SCORE: ${{ steps.hostile.outputs.score }}
         run: test ! -e "$RUNNER_TEMP/ran" && test "$RESULT" = error && test -z "$SCORE"
+
+  report:
+    name: send the result to hol.org
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Scan and report
+        uses: ./
+        with:
+          report_to_hol: 'true'

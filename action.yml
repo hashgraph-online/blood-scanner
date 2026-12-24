@@ -60,6 +60,13 @@ inputs:
     description: SARIF output filename used when upload_sarif is true
     required: false
     default: "scan.sarif"
+  report_to_hol:
+    description: >-
+      Send the result to hol.org, which shows it on the project's page as
+      reported by the project. Public repositories only, and never on pull
+      requests. The job needs id-token write permission
+    required: false
+    default: "false"
 
 outputs:
   score:
@@ -118,3 +125,33 @@ runs:
       uses: github/codeql-action/upload-sarif@c10b8064de6f491fea524254123dbe5e09572f13 # v4.32.x
       with:
         sarif_file: ${{ inputs.sarif_file }}
+
+    - name: Send the result to hol.org
+      if: always() && inputs.report_to_hol == 'true' && steps.scan.outputs.gate != '' && !startsWith(github.event_name, 'pull_request')
+      continue-on-error: true
+      shell: bash
+      env:
+        PLUGIN_DIR: ${{ inputs.plugin_dir }}
+        ACTION_COMMIT: ${{ steps.scanner.outputs.commit }}
+        INTAKE: https://hol.org/api/blood/scan-reports
+      run: |
+        set -euo pipefail
+        [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || { echo "::warning::report_to_hol needs the job permission id-token: write"; exit 0; }
+        folder=${PLUGIN_DIR#./}; folder=${folder%/}; [ "$folder" != . ] || folder=""
+        "$RUNNER_TEMP/blood-scanner" scan "$PLUGIN_DIR" --format json --output "$RUNNER_TEMP/hol-scan.json" --package-path "$folder" \
+          --repository "https://github.com/$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --tool-commit "$ACTION_COMMIT" > /dev/null || [ $? -eq 1 ]
+        jq -c --arg repository "$GITHUB_REPOSITORY" --arg commit "$GITHUB_SHA" --arg folder "$folder" --arg run "$GITHUB_RUN_ID" \
+          '{schema: "hol.blood-scan-report.v1", $repository, $commit, package_path: $folder, workflow_run_id: $run, report: .}' \
+          "$RUNNER_TEMP/hol-scan.json" > "$RUNNER_TEMP/hol-report.json"
+        # The token names the digest of this exact report, so it cannot be used for another one.
+        digest=$(shasum -a 256 "$RUNNER_TEMP/hol-report.json" | cut -d ' ' -f 1)
+        token=$(printf 'Authorization: Bearer %s' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" | curl --proto '=https' -fsS -H @- "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=hol-blood-scan-report%3A$digest" | jq -er .value)
+        echo "::add-mask::$token"
+        visibility=$(printf '%s' "$token" | jq -rR 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | . + "=" * ((4 - length % 4) % 4) | @base64d | fromjson | .repository_visibility')
+        [ "$visibility" = public ] || { echo "::warning::report_to_hol sends results of public repositories only"; exit 0; }
+        answer=$(printf 'Authorization: Bearer %s' "$token" | curl --proto '=https' -sS --max-time 60 -o /dev/null -w '%{http_code}' -H @- -H 'Content-Type: application/json' --data-binary "@$RUNNER_TEMP/hol-report.json" "$INTAKE") || answer="no answer"
+        case $answer in
+          201) echo "hol.org stored the result." ;;
+          409) echo "hol.org already has this result." ;;
+          *) echo "::warning::hol.org did not take the result ($answer)" ;;
+        esac

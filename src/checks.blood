@@ -466,6 +466,10 @@ pub fn run_checks(mut snap: Snapshot, first: FirstParty) -> Ledger fails { ScanF
     check_ffi(p, mut out)
     check_powers(p, pats.powers, mut out)
     check_binaries(snap, mut out)
+    check_locks(snap, p, mut out)
+    check_names(snap, p, mut out)
+    check_hidden(snap, p, mut out)
+    check_store(snap, mut out)
     list_native(snap, mut out)
     check_documents(snap, mut out)
     if snap.files.is_empty() {

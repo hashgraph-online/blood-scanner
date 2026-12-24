@@ -1,0 +1,47 @@
+/// Ways to hide from the scan, each with what happens today. The cases it misses are in here too,
+/// so a change in either direction shows. `docs/calibration.md` explains them.
+namespace blood_scanner
+
+/// Rules with a finding for one file beside a working manifest.
+fn found(path: str, text: str) -> str fails { ScanFault } {
+    let r = scan([(path.clone(), text.clone())])?
+    let out: Vec<str> = []
+    for f in r.findings { if !out.contains(f.rule_id) { out.push(f.rule_id.clone()) } }
+    out.sort_by_key(|s| s.clone())
+    std.text.join(out, ",")
+}
+
+test "tricks that do not work" {
+    // A comment between the parts, a line break, a grouped name.
+    assert found("src/a.blood", "namespace demo\nfn f() { std.sys\n    . Process . run_status(c) }\n")?.contains("PROCESS_EXEC")
+    // Every function that starts a program, not only the usual one.
+    for name in ["run_batch", "run_argvs", "run_bytes", "run_capture_batch", "spawn_io"] {
+        assert found("src/a.blood", "namespace demo\nfn f() { std.sys.$name(c) }\n")?.contains("PROCESS_EXEC")
+    }
+    // Test-like file names and test words in comments.
+    assert found("src/run_tests.blood", "namespace demo\n// test \"x\"\npub fn f() { std.Unsafe.x() }\n")?.contains("UNSAFE_CODE")
+    // Broken quoting in front of the code.
+    assert found("src/a.blood", "namespace demo\nfn f() { \"open }\nfn g() { std.Unsafe.x() }\n")? != ""
+    // A key in a comment, in a folder nobody reads.
+    let key = "AKIA${std.text.repeat("Q7", 8)}"
+    assert found("docs/old/notes.txt", "key $key\n")? == "HARDCODED_SECRET"
+    // Code in a build folder.
+    assert found("target/a.blood", "namespace demo\nfn f() { std.Unsafe.x() }\n")?.contains("UNSAFE_CODE")
+}
+
+test "a filler value is not a key" {
+    let filler = "ghp_${std.text.repeat("a", 36)}"
+    assert found("src/a.blood", "namespace demo\nconst K: str = \"$filler\"\n")? == ""
+}
+
+test "powers cannot be laundered through a dependency" {
+    let r = look(nested(".Net, .Fs", "fn f() { inner.f() }\n"))?
+    assert said(r, "DEP_OVER_GRANTED").contains("Net")
+}
+
+test "known misses" {
+    // A key put together from two strings.
+    assert found("src/a.blood", "namespace demo\nfn f() -> str { \"${"AKIA"}\" }\nconst B: str = \"${std.text.repeat("Q7", 8)}\"\n")? == ""
+    // Code that a program writes and runs later is only seen as the program that starts it.
+    assert found("src/a.blood", "namespace demo\nfn f() { save(\"x\", \"fn main() { evil() }\") }\n")? == ""
+}

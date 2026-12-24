@@ -126,6 +126,8 @@ pub struct Snapshot {
     pub tree_digest: str,
     /// Compiled programs and libraries, with the format each one has.
     pub binaries: Vec<BinaryFile>,
+    /// Whether the folder of downloaded packages is committed.
+    pub store: StoreState,
     /// Set when the scanned folder is a member of a larger workspace.
     pub enclosing: Option<Enclosing>,
     digest: std.crypto.Sha256,
@@ -133,7 +135,7 @@ pub struct Snapshot {
 
 pub fn Snapshot.empty() -> Snapshot {
     Snapshot {
-        files: [], gaps: [], files_seen: 0, total_bytes: 0, tree_digest: "", binaries: [], enclosing: .None,
+        files: [], gaps: [], files_seen: 0, total_bytes: 0, tree_digest: "", binaries: [], store: .Absent, enclosing: .None,
         digest: std.crypto.Sha256.new(),
     }
 }
@@ -471,9 +473,23 @@ pub fn collect_within(root: str, limits: Limits) -> Snapshot needs { std.sys.Fs 
     let _ = std.sys.Fs.list(base)?
     let snap = Snapshot.empty()
     snap.enclosing = find_enclosing(base)
-    Walk { root: base, limits: limits.clone() }.folder("", 0, false, mut snap)
+    Walk { root: base.clone(), limits: limits.clone() }.folder("", 0, false, mut snap)
+    for g in snap.gaps {
+        if g.reason is .PackageStore { snap.store = store_state(base) }
+    }
     snap.seal()
     snap
+}
+
+/// A key for maps that hold names from the scanned project. It differs for each project, so names
+/// cannot be chosen once to make every scan slow, and is the same for the same files.
+pub fn Snapshot.map_key(snap: Snapshot) -> std.crypto.SipKey {
+    let h = std.crypto.Sha256.new()
+    h.update("map key\0${snap.tree_digest}")
+    let d = h.finish()
+    let key: [u8; 16] = [0u8; 16]
+    for i in 0..16 { key[i] = d[i] }
+    std.crypto.SipKey.from_bytes(key)
 }
 
 pub fn hex_of(bytes: [u8]) -> str {

@@ -2,7 +2,7 @@
 namespace blood_scanner
 
 /// Raised whenever a rule, its severity, its weight or its matching changes.
-pub const RULESET_VERSION: str = "2.1.0"
+pub const RULESET_VERSION: str = "2.2.0"
 
 /// The six parts of the score and their weights.
 @derive(Copy, Eq)
@@ -109,6 +109,9 @@ pub fn rule_table() -> Vec<Rule> {
             "Blood's own security policy says `std.crypto` and BLAKE3 have not been audited.",
             "Use audited software for anything that protects real data. Checksums of public files are lower risk."),
 
+        rule("HIDDEN_TEXT", .High, .Security, 5, "very-high", "Invisible characters in code",
+            "The code can do something else than what a reader sees.",
+            "Remove the characters, or write them as escapes such as `\\u{202E}`."),
         rule("MANIFEST_MISSING", .Medium, .Conformance, 4, "high", "No package manifest",
             "Without `package.blood` nobody can add the project as a dependency or see what it asks for.",
             "Add a `package.blood` with at least a name."),
@@ -147,6 +150,18 @@ pub fn rule_table() -> Vec<Rule> {
             "A committed store can carry prepared build results. Blood's guidance is never to trust one.",
             "Add `.blood/` to `.gitignore`."),
 
+        rule("LOCKFILE_MISMATCH", .Medium, .Provenance, 4, "very-high", "Lock file does not match the manifests",
+            "A lock file that says something else can bring in code nobody chose, and review rarely looks at it.",
+            "Run `blood pkg lock` and commit the result."),
+        rule("DEP_NAME_IMPERSONATES", .Medium, .Provenance, 3, "high", "Dependency has an official package's name",
+            "Readers take the name for the official package, and the code comes from somewhere else.",
+            "Use `source: .Blood`, or give the package another name."),
+        rule("LOOKALIKE_NAME", .Medium, .Provenance, 3, "high", "Name looks like another name",
+            "A swapped letter is easy to miss in review and leads to other code.",
+            "Check the address letter by letter, and use plain ASCII names."),
+        rule("STORE_COMMITTED", .High, .Provenance, 4, "very-high", "Downloaded packages are committed",
+            "Changed copies of dependencies can hide in `.blood`, where nobody looks.",
+            "Run `git rm -r --cached .blood` and add `.blood/` to `.gitignore`."),
         rule("UNSAFE_CODE", .High, .Authority, 4, "high", "Unsafe or native code",
             "The compiler cannot check this code, and permissions do not limit it.",
             "Use safe standard library calls, or keep the unsafe part small and explain it."),

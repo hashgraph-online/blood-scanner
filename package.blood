@@ -4,6 +4,8 @@ Package {
     name: "blood_scanner"
     version: "0.2.0"
     src: "src"
+    // Files are the only system service it has. With the network or programs added, the command does not compile.
+    caps: [.Fs]
     deps: [
         Dep { name: "regex", source: .Blood },
         Dep { name: "toml", source: .Blood },

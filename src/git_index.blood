@@ -1,0 +1,92 @@
+/// Which files Git tracks, read from `.git/index` without running Git.
+namespace blood_scanner
+
+/// Whether the package store is committed.
+pub enum StoreState {
+    /// No `.blood` folder in the project.
+    Absent,
+    /// It is there and Git does not track it.
+    Untracked,
+    /// Git tracks this file inside it.
+    Tracked(str),
+    /// It is there and Git's list could not be read.
+    Unknown,
+}
+
+priv fn number(b: [u8], at: u64, len: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..len { n = n * 256 + b[at + i].to_u64() }
+    n
+}
+
+/// The first tracked file under `prefix` that lies in a `.blood` folder. `Unknown` for a list this
+/// cannot read, such as version 4, which shortens names.
+pub fn store_in_index(b: [u8], prefix: str) -> StoreState {
+    if b.len() < 12 { return .Unknown }
+    if hex_of(b[0..4]) != "44495243" { return .Unknown }
+    let version = number(b, 4, 4)
+    if version != 2 && version != 3 { return .Unknown }
+    let count = number(b, 8, 4)
+    let at: u64 = 12
+    for _ in 0..count {
+        if at + 64 > b.len() { return .Unknown }
+        let extended = version == 3 && number(b, at + 60, 2) & 0x4000 != 0
+        let start = at + (if extended { 64 } else { 62 })
+        let end = start
+        while end < b.len() && b[end] != 0u8 { end += 1 }
+        if end >= b.len() { return .Unknown }
+        let name = std.text.from_utf8_lossy(b[start..end])
+        if name.starts_with(prefix) {
+            let rel = name[prefix.len()..name.len()].clone()
+            if rel.starts_with(".blood/") || rel.contains("/.blood/") { return .Tracked(rel) }
+        }
+        // Names are padded with one to eight zero bytes.
+        at += (end - at + 8) / 8 * 8
+    }
+    .Untracked
+}
+
+const MAX_INDEX_BYTES: u64 = 67108864
+
+/// Finds the Git list for `root` in the folder itself or one above it.
+pub fn store_state(root: str) -> StoreState needs { std.sys.Fs } {
+    let full = try { std.sys.Fs.resolve(root)? } catch { std.sys.IoError { .. } => return .Unknown }
+    let dir = full.clone()
+    for _ in 0..16 {
+        let git = "$dir/.git"
+        let folder = git.clone()
+        // In a second worktree `.git` is a small file that names the real folder.
+        try {
+            let line = std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow(git, 4096)?)
+            if line.starts_with("gitdir: ") {
+                let target = line[8..line.len()].trim().clone()
+                folder = if target.starts_with("/") { target } else { "$dir/$target" }
+            }
+        } catch {
+            std.sys.IoError { .. } => {},
+        }
+        let bytes: Option<std.bytes.Bytes> = try { Option.Some(std.sys.Fs.read_regular_bounded_nofollow("$folder/index", MAX_INDEX_BYTES)?) } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        if bytes is .Some(b) {
+            let prefix = if full.len() == dir.len() { "" } else { "${full[dir.len() + 1..full.len()]}/" }
+            return store_in_index(b, prefix)
+        }
+        if (std.sys.Fs.exists(git) ?? true) || dir.is_empty() || dir == "/" { return .Unknown }
+        dir = dir_name(dir)
+    }
+    .Unknown
+}
+
+pub fn check_store(snap: Snapshot, mut out: Ledger) {
+    let rule = "STORE_COMMITTED"
+    match snap.store {
+        .Absent => out.skip(rule, "No `.blood` folder."),
+        .Untracked => out.pass(rule, "Git does not track `.blood`."),
+        .Tracked(path) => {
+            out.find(rule, clean_path(path), 0, "store", "Git tracks files inside `.blood`, which the scan does not read.", "")
+            out.settle(rule, "")
+        },
+        .Unknown => out.not_run(rule, "There is a `.blood` folder and no Git file list that could be read."),
+    }
+}

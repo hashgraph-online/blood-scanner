@@ -64,12 +64,12 @@ pub struct Report {
 }
 
 /// Fills fingerprints and puts the worst findings first. The order never depends on the system.
-priv fn order_findings(mut findings: Vec<Finding>) {
+priv fn order_findings(mut findings: Vec<Finding>, key: std.crypto.SipKey) {
     findings.sort_by_key(|f| "${9 - f.severity.rank()}|${f.file}\0${digits(f.line, 9)}\0${f.rule_id}\0${f.key}")
-    let seen: std.Map<str, u64> = std.Map.new()
+    let seen: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
     for f in mut findings {
         let base = "${f.rule_id}\0${f.file}\0${f.key}"
-        let n = seen.get(base) ?? 0
+        let n = seen.get_cloned_str(base) ?? 0
         let h = std.crypto.Sha256.new()
         h.update("$base\0$n")
         f.fingerprint = hex_of(h.finish())
@@ -90,7 +90,7 @@ pub fn scan_snapshot(move snap: Snapshot, options: ScanOptions) -> Report fails 
     }
     let ledger = run_checks(mut snap, first)?
     let Ledger { findings, results, malformed, toolchain, rules_digest, inventory } = ledger
-    order_findings(mut findings)
+    order_findings(mut findings, snap.map_key())
     let complete = snap.complete()
     let narrow = malformed > 0
     for g in snap.gaps {

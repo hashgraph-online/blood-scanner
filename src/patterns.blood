@@ -77,8 +77,8 @@ pub fn Patterns.compile() -> Patterns fails { regex.Refused } {
             ("ffi-attr", "ffi|native", "a native function", r"@\s*(ffi|native)\b"),
         ])?,
         process: table([
-            ("process-run", "process", "a `std.sys.Process` call", r"\bstd\s*\.\s*sys\s*\.\s*Process\s*\.\s*(run|run_status|run_raw_inherit|batch_run|run_prepared_batch)\b"),
-            ("process-spawn", "spawn_", "a `std.sys` spawn call", r"\bstd\s*\.\s*sys\s*\.\s*(spawn_io|spawn_stdin|spawn_stdin_raw|spawn_stdout_raw)\b"),
+            ("process-run", "process", "a `std.sys.Process` call", r"\bstd\s*\.\s*sys\s*\.\s*Process\s*\.\s*(run[a-z_]*|batch_run|exec[a-z_]*|spawn[a-z_]*)\b"),
+            ("process-spawn", "run_|spawn_", "a `std.sys` call that starts a program", r"\bstd\s*\.\s*sys\s*\.\s*(run|spawn)_[a-z_]+\b"),
         ])?,
         debug: table([("dbg", "dbg", "`dbg()`", r"(^|[^A-Za-z0-9_.])dbg\s*\(")])?,
         // Program and flag as separate arguments, the usual way to start a shell.
@@ -153,6 +153,12 @@ pub fn is_placeholder(matched: str) -> bool {
     let low = matched.lower()
     for sign in [r"${", "$(", "<", "()", "{{", "%s", "xxxx", "****", "....", "example", "placeholder", "changeme", "change-me", "your-", "your_", "redacted", "dummy"] {
         if low.contains(sign) { return true }
+    }
+    // One character repeated twelve times. No issued key looks like that.
+    let run: u64 = 1
+    for i in 1..low.len() {
+        run = if low.byte(i) == low.byte(i - 1) { run + 1 } else { 1 }
+        if run == 12 { return true }
     }
     false
 }

@@ -34,7 +34,7 @@ This is the scanner's result for its own code:
 ```console
 $ ./blood-scanner scan .
 Blood scan: 88/100 (B)
-Gate: Clear. Confidence: high. Checked 65 of 65 files.
+Gate: Clear. Confidence: high. Checked 72 of 72 files.
 
   Security behaviour: 43 of 46 points, weight 30
   Package conformance: 23 of 23 points, weight 20
@@ -135,6 +135,7 @@ Grades: A from 90, B from 80, C from 70, D from 60, F below 60. A scan of a fold
 | Rule | Severity | Finds |
 | --- | --- | --- |
 | `HARDCODED_SECRET` | high | Credential in a committed file |
+| `HIDDEN_TEXT` | high | Invisible characters in code, scripts or workflows |
 | `PRIVILEGED_UNTRUSTED_CHECKOUT` | high | Privileged workflow checks out code from a pull request |
 | `WRITE_ALL_PERMISSIONS` | high | Workflow token can write to everything |
 | `WORKFLOW_SCRIPT_INJECTION` | high | Workflow pastes outside text into a script |
@@ -158,6 +159,10 @@ Grades: A from 90, B from 80, C from 70, D from 60, F below 60. A scan of a fold
 | `DEP_BRANCH_PIN` | medium | Git dependency follows a branch |
 | `LOCKFILE_MISSING` | medium | No `package.lock` |
 | `BLOOD_STORE_NOT_IGNORED` | medium | `.blood` is not ignored by Git |
+| `LOCKFILE_MISMATCH` | medium | `package.lock` does not match the manifests |
+| `DEP_NAME_IMPERSONATES` | medium | Dependency from another repository has an official package's name |
+| `LOOKALIKE_NAME` | medium | Name or address looks like another one |
+| `STORE_COMMITTED` | high | Downloaded packages in `.blood` are committed |
 | `UNSAFE_CODE` | high | Unsafe or native code |
 | `FFI_SELF` | high | Package calls native libraries |
 | `FFI_DEP` | high | Dependency may call native libraries |
@@ -172,6 +177,8 @@ Grades: A from 90, B from 80, C from 70, D from 60, F below 60. A scan of a fold
 Blood code is split into code, comments and text before the rules run, so naming `std.Unsafe` in a comment is not a finding. Findings in test code are shown at low severity and cost no points. A file only counts as test code when it holds tests and no shipped file uses it; its name alone is not enough.
 
 Documentation can explain a finding. It never lowers its severity.
+
+[How often the rules are right](docs/calibration.md) lists the projects they were measured on, the one wrong high finding, and what the scanner is known to miss.
 
 ## Powers
 
@@ -243,7 +250,7 @@ Outputs: `score`, `grade` and `gate`. Score and grade are empty when a scan has 
 
 ## Development
 
-The repository holds two packages: the `blood_scanner` library at the root, which can only read and write files, and the command in `cli/`.
+The repository holds two packages: the `blood_scanner` library at the root, which has no system service but files, and the command in `cli/`. Neither manifest asks for the network or for starting programs, and CI checks that adding either one stops the build.
 
 ```sh
 blood pkg fetch

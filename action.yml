@@ -80,19 +80,20 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Install Blood
-      uses: hashgraph-online/awesome-blood/.github/actions/setup-blood@b666ba8922bd60d458d94d125edadd3918f48ea3 # Blood 0.0.22
-
-    - name: Build blood-scanner
+    - name: Get the released scanner
+      id: scanner
       shell: bash
       env:
-        # The Action's own checkout, so the pinned commit is the code that runs.
-        SCANNER_SOURCE: ${{ github.action_path }}
+        RELEASE: ${{ github.action_path }}/scanner-release.json
+        PLATFORM: ${{ runner.os }}-${{ runner.arch }}
+        RELEASES: https://github.com/hashgraph-online/blood-scanner/releases/download
       run: |
         set -euo pipefail
-        cd "$SCANNER_SOURCE"
-        blood pkg fetch
-        blood build blood_scanner_cli.main --release -o "$RUNNER_TEMP/blood-scanner"
+        file=$(jq -er --arg p "$PLATFORM" '.files[$p].name' "$RELEASE") || { echo "::error::No scanner file for $PLATFORM"; exit 1; }
+        curl --proto '=https' -fsSL --retry 3 -o "$RUNNER_TEMP/blood-scanner" "$RELEASES/v$(jq -er .version "$RELEASE")/$file"
+        echo "$(jq -er --arg p "$PLATFORM" '.files[$p].sha256' "$RELEASE")  $RUNNER_TEMP/blood-scanner" | shasum -a 256 -c -
+        chmod +x "$RUNNER_TEMP/blood-scanner"
+        echo "commit=$(jq -er .commit "$RELEASE")" >> "$GITHUB_OUTPUT"
 
     - name: Scan project
       id: scan
@@ -109,7 +110,7 @@ runs:
         INPUT_WRITE_STEP_SUMMARY: ${{ inputs.write_step_summary }}
         INPUT_UPLOAD_SARIF: ${{ inputs.upload_sarif }}
         INPUT_SARIF_FILE: ${{ inputs.sarif_file }}
-        ACTION_COMMIT: ${{ github.action_ref }}
+        ACTION_COMMIT: ${{ steps.scanner.outputs.commit }}
       run: '"$RUNNER_TEMP/blood-scanner" action'
 
     - name: Upload SARIF to code scanning

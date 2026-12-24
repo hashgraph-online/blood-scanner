@@ -77,9 +77,24 @@ jobs:
           set -euo pipefail
           "$RUNNER_TEMP/blood-scanner" scan . --schema v1 --format json | jq -e '.schema_version == "blood-scan-result.v1"'
 
+      - name: The Action's command treats a hostile folder name as text
+        env:
+          INPUT_PLUGIN_DIR: '"; echo ran > "$RUNNER_TEMP/ran"; "'
+        run: |
+          set -euo pipefail
+          if "$RUNNER_TEMP/blood-scanner" action; then echo "The scan passed" >&2; exit 1; fi
+          test ! -e "$RUNNER_TEMP/ran"
+
   dogfood:
     name: composite action self-scan
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -91,6 +106,26 @@ jobs:
           min_score: 85
           fail_on_severity: high
           write_step_summary: 'true'
+          upload_sarif: ${{ github.event_name == 'push' && runner.os == 'Linux' }}
+          sarif_file: ${{ runner.temp }}/scan.sarif
+
+      - name: Copy the Action with a wrong digest
+        run: |
+          mkdir "$RUNNER_TEMP/wrong"
+          cp action.yml "$RUNNER_TEMP/wrong/"
+          jq '.files[].sha256 = ("0" * 64)' scanner-release.json > "$RUNNER_TEMP/wrong/scanner-release.json"
+          mv "$RUNNER_TEMP/wrong" .wrong-digest
+
+      - name: Scan with the wrong digest
+        id: wrong
+        continue-on-error: true
+        uses: ./.wrong-digest
+
+      - name: The wrong digest stopped the scan
+        env:
+          OUTCOME: ${{ steps.wrong.outcome }}
+          GATE: ${{ steps.wrong.outputs.gate }}
+        run: test "$OUTCOME" = failure && test -z "$GATE"
 
       - name: Scan with a hostile folder name
         id: hostile

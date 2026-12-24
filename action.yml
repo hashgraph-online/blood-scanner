@@ -147,6 +147,8 @@ runs:
         digest=$(shasum -a 256 "$RUNNER_TEMP/hol-report.json" | cut -d ' ' -f 1)
         token=$(printf 'Authorization: Bearer %s' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" | curl --proto '=https' -fsS -H @- "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=hol-blood-scan-report%3A$digest" | jq -er .value)
         echo "::add-mask::$token"
+        visibility=$(printf '%s' "$token" | jq -rR 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | . + "=" * ((4 - length % 4) % 4) | @base64d | fromjson | .repository_visibility')
+        [ "$visibility" = public ] || { echo "::warning::report_to_hol sends results of public repositories only"; exit 0; }
         answer=$(printf 'Authorization: Bearer %s' "$token" | curl --proto '=https' -sS --max-time 60 -o /dev/null -w '%{http_code}' -H @- -H 'Content-Type: application/json' --data-binary "@$RUNNER_TEMP/hol-report.json" "$INTAKE") || answer="no answer"
         case $answer in
           201) echo "hol.org stored the result." ;;

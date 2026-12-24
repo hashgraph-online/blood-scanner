@@ -1,0 +1,33 @@
+name: Wrong finding
+description: A check fired on code that does not have the problem, or the severity is wrong.
+title: "Wrong finding in "
+labels: ["bug"]
+body:
+  - type: input
+    id: rule
+    attributes:
+      label: Check
+      description: The name in capitals, for example FFI_SELF. `blood-scanner lint --explain FFI_SELF` says what it looks for.
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Scanned source
+      description: A link to the folder or line at the exact commit that was scanned.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Scanner version
+      placeholder: 0.2.0
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why the finding is wrong
+      description: Say what the code does. Do not paste passwords, keys or tokens.
+    validations:
+      required: true

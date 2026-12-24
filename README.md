@@ -194,6 +194,8 @@ Blood code is split into code, comments and text before the rules run, so naming
 
 Documentation can explain a finding. It never lowers its severity.
 
+If a check is wrong about your code, [report the wrong finding](https://github.com/hashgraph-online/blood-scanner/issues/new?template=wrong-finding.yml).
+
 [How often the rules are right](docs/calibration.md) lists the projects they were measured on, the one wrong high finding, and what the scanner is known to miss.
 
 ## Checks that go online

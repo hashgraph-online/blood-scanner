@@ -301,6 +301,8 @@ A report also has `json()`, `markdown()`, `sarif()` and `text()`. To see every p
     fail_on_severity: high
 ```
 
+To set it up in your own repository, follow [Add the scan to your project](docs/add-to-your-project.md).
+
 The Action downloads one released scanner file, checks it against the digest in [`scanner-release.json`](scanner-release.json) at the commit you pinned, and scans once. The same pinned commit always runs the same file. It works on Linux (x86-64 and arm64) and macOS (arm64) runners, and stops if the digest is wrong or there is no file for the runner.
 
 | Input | Default | |

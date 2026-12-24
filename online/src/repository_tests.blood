@@ -1,0 +1,36 @@
+/// Rules for this repository: logic in Blood, safe workflows, and documentation that matches the code.
+namespace blood_scanner_online
+
+fn tracked() -> Vec<repo_rules.File> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    let listed = std.sys.Process.run_status(cmd)?
+    let out: Vec<repo_rules.File> = []
+    for path in listed.stdout.split("\0") {
+        if path.is_empty() || !std.sys.Fs.exists(path)? { continue }
+        out.push(repo_rules.File { path: path.clone(), text: std.text.from_utf8_lossy(std.sys.Fs.read(path)?) })
+    }
+    out
+}
+
+test "everything here is written in Blood and every workflow is safe" {
+    let files = provide { std.sys.Host } { tracked()? }
+    assert files.len() > 30
+    let faults = repo_rules.check(files)
+    for f in faults { provide { std.sys.Host } { std.sys.Stdio.eprintln(f) } }
+    assert faults.is_empty()
+}
+
+test "a planted script and a planted inline block are both found" {
+    let files = provide { std.sys.Host } { tracked()? }
+    files.push(repo_rules.File { path: "scripts/again.py", text: "print(1)\n" })
+    files.push(repo_rules.File { path: ".github/workflows/again.yml", text: "on: push\njobs:\n  a:\n    steps:\n      - run: |\n          python3 - <<'EOF'\n          print(1)\n          EOF\n" })
+    assert repo_rules.check(files).len() == 2
+}
+
+test "the README shows the library example that CI builds" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        assert readme.contains("```blood\n${std.sys.Fs.read_text("example/main.blood")?}```")
+    }
+}

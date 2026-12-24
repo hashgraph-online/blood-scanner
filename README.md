@@ -8,16 +8,30 @@ A clear result means these checks found nothing. It is not a security audit. Blo
 
 ## Install
 
-The scanner is built and tested with one exact Blood version: `0.0.22`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.22), then check the download against the signed release record:
+### Add it to a Blood project
 
 ```sh
-gh release verify-asset v0.0.22 <downloaded-file> --repo anomalyco/blood
+blood pkg add github:hashgraph-online/blood-scanner@v0.2.0 --name blood_scanner --caps Fs
 ```
 
-Then build the scanner:
+`--caps Fs` lets the library read files, which is all it asks for. See [Use it as a library](#use-it-as-a-library).
+
+### Get the command
+
+Files for Linux (x86-64 and arm64) and macOS (arm64) are on the [releases page](https://github.com/hashgraph-online/blood-scanner/releases). This gets the one for macOS and checks that this repository's release workflow built it:
 
 ```sh
-git clone https://github.com/hashgraph-online/blood-scanner
+gh release download v0.2.0 --repo hashgraph-online/blood-scanner --pattern blood-scanner-macos-arm64
+gh attestation verify blood-scanner-macos-arm64 --repo hashgraph-online/blood-scanner
+install -m 755 blood-scanner-macos-arm64 ./blood-scanner
+```
+
+### Build it yourself
+
+The scanner is built and tested with one exact Blood version: `0.0.22`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.22), then:
+
+```sh
+git clone --branch v0.2.0 https://github.com/hashgraph-online/blood-scanner
 cd blood-scanner
 blood pkg fetch
 blood build blood_scanner_cli.main --release -o ./blood-scanner
@@ -34,7 +48,7 @@ This is the scanner's result for its own code:
 ```console
 $ ./blood-scanner scan .
 Blood scan: 85/100 (B)
-Gate: Clear. Confidence: high. Checked 93 of 93 files.
+Gate: Clear. Confidence: high. Checked 100 of 100 files.
 
   Security behaviour: 44 of 51 points, weight 30
   Package conformance: 23 of 23 points, weight 20
@@ -45,11 +59,12 @@ Gate: Clear. Confidence: high. Checked 93 of 93 files.
 
 Powers:
   package blood_scanner_cli: Fs, Env, Stdio, Clock
+  package scan_example: Fs, Stdio, Clock
   package blood_scanner_online: Process, Fs, Env, Stdio
   package blood_scanner: Fs
   ...
 
-Findings: 21
+Findings: 22
   [medium] UNAUDITED_CRYPTO_USE cli/src/settings.blood:42
       Uses `std.crypto`.
   [medium] PROCESS_EXEC online/src/programs.blood:25
@@ -241,6 +256,41 @@ No report holds a credential the scanner found, or the path of the folder on you
 
 Moving from the first format? See [what changed in version 2](docs/version-2.md).
 
+## Use it as a library
+
+`collect_snapshot` reads a folder and `scan_snapshot` judges what was read. The second one touches no files, so you can test your own code with a snapshot you made up. This program is in [`example/`](example/main.blood):
+
+```blood
+/// Uses the scanner as a library: scans the current folder and prints what was found.
+namespace scan_example
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let snapshot = try { blood_scanner.collect_snapshot(".")? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot read this folder")
+            return 2
+        },
+    }
+    let now = std.sys.Clock.wall().ns
+    let options = blood_scanner.ScanOptions { now_ns: if now < 0 { 0 } else { now.to_u64() } }
+    let report = try { blood_scanner.scan_snapshot(move snapshot, options)? } catch {
+        blood_scanner.ScanFault { why } => {
+            std.sys.Stdio.eprintln(why)
+            return 4
+        },
+    }
+    for f in report.findings { std.sys.Stdio.write_out("${f.severity.label()} ${f.rule_id} ${f.file}:${f.line}\n")? }
+    let gate = report.decision.gate.label()
+    match report.decision.score {
+        .Some(score) => std.sys.Stdio.write_out("$gate, $score/100\n")?,
+        .None => std.sys.Stdio.write_out("$gate, no score\n")?,
+    }
+    0
+}
+```
+
+A report also has `json()`, `markdown()`, `sarif()` and `text()`. To see every public name, run `blood map --sig "blood_scanner.*"`. Until version 1.0 a minor release may change the library.
+
 ## GitHub Action
 
 ```yaml
@@ -269,7 +319,7 @@ Outputs: `result`, `gate`, `score` and `grade`. `result` is `passed`, `failed`, 
 
 ## Development
 
-The repository holds two packages: the `blood_scanner` library at the root, which has no system service but files, and the command in `cli/`. Neither manifest asks for the network or for starting programs, and CI checks that adding either one stops the build.
+The repository holds four packages: the `blood_scanner` library at the root, which has no system service but files, the command in `cli/`, the commands that go online in `online/`, and the library example in `example/`. Neither the library nor the command asks for the network or for starting programs, and CI checks that adding either one stops the build.
 
 ```sh
 blood pkg fetch

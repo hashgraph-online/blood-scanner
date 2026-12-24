@@ -20,6 +20,17 @@ Lock {
       path: "pkg/regex"
     }
     LockedDep {
+      name: "repo_rules"
+      url: "https://github.com/hashgraph-online/awesome-blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/repo_rules-v0.1.0"
+      commit: "bc044b465365bad30f93c1548d07bc2460e9ac09"
+      hash: "blake3:4a5ff6be79d230c0a9ecb503bbb6c6b172f83497351ae8ec80af7f67a32dd91b"
+      path: "pkg/repo_rules"
+      deps: ["yaml"]
+      test_only: true
+    }
+    LockedDep {
       name: "toml"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

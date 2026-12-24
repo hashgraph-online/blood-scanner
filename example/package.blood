@@ -1,0 +1,10 @@
+/// The library example from the README. It sees only what the scanner makes public.
+Package {
+    name: "scan_example"
+    version: "0.1.0"
+    caps: [.Fs, .Stdio, .Clock]
+    entry: "scan_example.main"
+    deps: [
+        Dep { name: "blood_scanner", source: .Path { path: ".." }, caps: [.Fs] }
+    ]
+}

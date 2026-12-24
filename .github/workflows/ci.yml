@@ -50,6 +50,9 @@ jobs:
           "$RUNNER_TEMP/blood-scanner-online" verify .
           "$RUNNER_TEMP/blood-scanner-online" submit .
 
+      - name: Run the library example
+        run: blood run --release scan_example.main
+
       - name: Rule guide is up to date
         run: |
           set -euo pipefail

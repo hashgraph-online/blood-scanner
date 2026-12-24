@@ -156,7 +156,7 @@ priv fn Project.check_lock(p: Project, path: str, lock: [LockEntry], mut out: Le
         }
         // Without an address the entry is a package in the same project.
         if e.url.is_empty() { continue }
-        if !is_hex(e.commit, 40) { out.find(rule, path, e.line, "commit>${e.name}", "`${clean_path(e.name)}` is locked without a full commit.", "") }
+        if !is_hex(e.commit, 40) && !is_hex(e.commit, 64) { out.find(rule, path, e.line, "commit>${e.name}", "`${clean_path(e.name)}` is locked without a full commit.", "") }
         if !e.hash.starts_with("blake3:") || !is_hex(e.hash[7..e.hash.len()], 64) {
             out.find(rule, path, e.line, "hash>${e.name}", "`${clean_path(e.name)}` is locked without a full hash.", "")
         }

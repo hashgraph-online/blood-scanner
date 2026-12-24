@@ -41,6 +41,8 @@ test "missing, extra, edited and mismatched entries each show" {
     assert lock_says("$moved$regex")? == "3 `thing` is locked to another tag."
     assert lock_says("${thing("path: \"sub\"")}$regex")? == "3 `thing` comes from another folder in the lock file."
     assert lock_says("${thing("")}${regex_entry("refs/tags/v0.0.21")}")? == "11 `regex` is locked for another compiler version than the pinned 0.0.22."
+    // Repositories in Git's newer object format have 64-character commits.
+    assert lock_says("${std.text.replace(thing(""), SHA, "$SHA${SHA[..24]}")}$regex")? == ""
     assert lock_says("${std.text.replace(thing(""), SHA, "0d07ddcf")}$regex")? == "3 `thing` is locked without a full commit."
     assert lock_says("${std.text.replace(thing(""), "blake3:a", "blake3:")}$regex")? == "3 `thing` is locked without a full hash."
     assert lock_says("${thing("")}${thing("")}$regex")?.contains("`thing` is in the lock file twice.")

@@ -127,12 +127,13 @@ priv fn render(r: blood_scanner.Report, format: str) -> str {
 priv fn check_identity(o: blood_scanner.ScanOptions) fails { CliError } {
     for (flag, value) in [("--commit", o.commit.clone()), ("--tool-commit", o.tool_commit.clone())] {
         if value.is_empty() { continue }
-        let good = value.len() == 40
+        // Repositories in Git's newer object format use 64 characters.
+        let good = value.len() == 40 || value.len() == 64
         for i in 0..value.len() {
             let b = value.byte(i)
             if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { good = false }
         }
-        if !good { fail CliError { message: "$flag needs a full 40-character commit hash" } }
+        if !good { fail CliError { message: "$flag needs a full commit hash" } }
     }
     let repo = o.repository
     if !repo.is_empty() && (!repo.starts_with("https://") || repo.contains("@") || repo.contains("?") || repo.contains("#") || blood_scanner.clean_path(repo) != repo) {

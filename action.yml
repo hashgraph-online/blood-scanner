@@ -1,9 +1,5 @@
-name: blood-scanner
-description: >-
-  Check a Blood project for committed secrets, unpinned dependencies and
-  actions, native code, unsafe workflows and an invalid blood-resource.json.
-  Reports a gate, a 0-100 score and every finding as text, JSON, Markdown or
-  SARIF.
+name: HOL Blood Scanner
+description: Check a Blood project for secrets, unpinned dependencies, native code and unsafe workflows. Gives a gate, score and SARIF.
 author: Hashgraph Online
 branding:
   icon: shield

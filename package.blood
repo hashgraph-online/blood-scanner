@@ -2,9 +2,12 @@
 /// Reads files under one folder. Never builds, runs or downloads the project it scans.
 Package {
     name: "blood_scanner"
-    version: "0.1.0"
+    version: "0.2.0"
     src: "src"
     deps: [
-        Dep { name: "regex", source: .Blood }
+        Dep { name: "regex", source: .Blood },
+        Dep { name: "toml", source: .Blood },
+        Dep { name: "yaml", source: .Blood },
+        Dep { name: "blood_resource", source: .Git { url: "https://github.com/hashgraph-online/awesome-blood.git", tag: "blood_resource-v1.2.0", path: "pkg/blood_resource" } }
     ]
 }

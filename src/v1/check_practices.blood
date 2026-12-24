@@ -1,6 +1,6 @@
 /// Best-practice checks: README, LICENSE, SECURITY.md, tests, and no committed
 /// environment files.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 /// README.md (or README) at the project root.
 pub fn check_readme(snap: Snapshot) -> CheckResult {

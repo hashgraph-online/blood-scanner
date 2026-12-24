@@ -1,9 +1,9 @@
 name: blood-scanner
 description: >-
-  Scan a Blood project for security and trust hygiene: hardcoded secrets,
-  unpinned dependencies and actions, FFI boundaries, unaudited crypto usage,
-  workflow hygiene, and an optional blood-resource.json manifest. Emits a
-  0-100 trust score with findings in text, JSON, markdown, or SARIF.
+  Check a Blood project for committed secrets, unpinned dependencies and
+  actions, native code, unsafe workflows and an invalid blood-resource.json.
+  Reports a gate, a 0-100 score and every finding as text, JSON, Markdown or
+  SARIF.
 author: Hashgraph Online
 branding:
   icon: shield
@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "."
   min_score:
-    description: Minimum trust score required to pass (0-100)
+    description: Lowest score that passes (0-100)
     required: false
     default: "80"
   fail_on_severity:
@@ -33,7 +33,7 @@ inputs:
     required: false
     default: "text"
   baseline:
-    description: Path to a baseline suppression file inside the scanned project
+    description: TOML file of accepted findings. They stop failing the step but still count in the score
     required: false
     default: ""
   output:
@@ -57,11 +57,14 @@ inputs:
 
 outputs:
   score:
-    description: Trust score (0-100) from the scan
+    description: Score from 0 to 100, or empty when the scan has no score
     value: ${{ steps.score.outputs.score }}
   grade:
-    description: Letter grade (A-F) from the scan
+    description: Grade from A to F, or empty when the scan has no score
     value: ${{ steps.score.outputs.grade }}
+  gate:
+    description: clear, review, blocked or unknown
+    value: ${{ steps.score.outputs.gate }}
 
 runs:
   using: composite
@@ -91,46 +94,39 @@ runs:
         STRICT: ${{ inputs.strict }}
         BASELINE: ${{ inputs.baseline }}
         OUTPUT: ${{ inputs.output }}
+        SARIF_FILE: ${{ inputs.upload_sarif == 'true' && inputs.sarif_file || '' }}
+        TOOL_REF: ${{ github.action_ref }}
       run: |
         set -euo pipefail
+        # One scan writes every report, so they always describe the same result.
         args=(scan "$TARGET" --format "$FORMAT" --min-score "$MIN_SCORE" --fail-on-severity "$FAIL_ON_SEVERITY")
+        args+=(--report "json=$RUNNER_TEMP/blood-scan.json" --report "markdown=$RUNNER_TEMP/blood-scan.md")
         if [ "$STRICT" = "true" ]; then args+=(--strict); fi
         if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
         if [ -n "$OUTPUT" ]; then args+=(--output "$OUTPUT"); fi
+        if [ -n "$SARIF_FILE" ]; then args+=(--report "sarif=$SARIF_FILE"); fi
+        if [[ "$TOOL_REF" =~ ^[0-9a-f]{40}$ ]]; then args+=(--tool-commit "$TOOL_REF"); fi
+        rm -f "$RUNNER_TEMP/blood-scan.json" "$RUNNER_TEMP/blood-scan.md"
         "$RUNNER_TEMP/blood-scanner" "${args[@]}"
 
-    - name: Extract score and grade
+    - name: Read the result
       id: score
       if: always() && steps.scan.conclusion != 'skipped'
       shell: bash
-      env:
-        TARGET: ${{ inputs.plugin_dir }}
       run: |
         set -euo pipefail
-        "$RUNNER_TEMP/blood-scanner" scan "$TARGET" --format json > "$RUNNER_TEMP/blood-scan.json"
-        jq -r '"score=\(.score)", "grade=\(.grade)"' "$RUNNER_TEMP/blood-scan.json" >> "$GITHUB_OUTPUT"
+        if [ ! -f "$RUNNER_TEMP/blood-scan.json" ]; then exit 0; fi
+        jq -r '.decision | "score=\(.score // "")", "grade=\(.grade // "")", "gate=\(.gate)"' "$RUNNER_TEMP/blood-scan.json" >> "$GITHUB_OUTPUT"
 
     - name: Write step summary
       if: always() && steps.scan.conclusion != 'skipped' && inputs.write_step_summary == 'true'
       shell: bash
-      env:
-        TARGET: ${{ inputs.plugin_dir }}
       run: |
         set -euo pipefail
-        "$RUNNER_TEMP/blood-scanner" scan "$TARGET" --format markdown >> "$GITHUB_STEP_SUMMARY"
-
-    - name: Emit SARIF report
-      if: inputs.upload_sarif == 'true'
-      shell: bash
-      env:
-        TARGET: ${{ inputs.plugin_dir }}
-        SARIF_FILE: ${{ inputs.sarif_file }}
-      run: |
-        set -euo pipefail
-        "$RUNNER_TEMP/blood-scanner" scan "$TARGET" --format sarif --output "$SARIF_FILE" > /dev/null
+        if [ -f "$RUNNER_TEMP/blood-scan.md" ]; then cat "$RUNNER_TEMP/blood-scan.md" >> "$GITHUB_STEP_SUMMARY"; fi
 
     - name: Upload SARIF to code scanning
-      if: inputs.upload_sarif == 'true'
+      if: always() && steps.score.outputs.gate != '' && inputs.upload_sarif == 'true'
       uses: github/codeql-action/upload-sarif@c10b8064de6f491fea524254123dbe5e09572f13 # v4.32.x
       with:
         sarif_file: ${{ inputs.sarif_file }}

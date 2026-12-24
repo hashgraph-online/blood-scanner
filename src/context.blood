@@ -1,0 +1,226 @@
+/// Splits every Blood file into layers one time, and answers whether a place in a file is test
+/// code. A file name alone never settles that.
+namespace blood_scanner
+
+pub struct SourceFile {
+    pub path: str,
+    /// Position in `Snapshot.files`.
+    pub at: u64,
+    pub layers: SourceLayers,
+    pub lines: LineIndex,
+    pub space: str,
+}
+
+pub struct Project {
+    pub sources: Vec<SourceFile>,
+    pub manifests: Vec<Manifest>,
+    pub workspace: Option<Workspace>,
+    pub workspace_file: str,
+    /// Per source: why the whole file counts as test code, or "".
+    pub test_files: Vec<str>,
+}
+
+pub fn is_manifest_path(path: str) -> bool { base_name(path) == "package.blood" }
+
+/// The namespace a code layer declares, or "".
+priv fn namespace_of(code: str) -> str {
+    for line in code.lines() {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        if !t.starts_with("namespace ") { return "" }
+        return t[10..t.len()].trim().clone()
+    }
+    ""
+}
+
+/// Whether a file name follows the pattern `blood test` looks for.
+pub fn has_test_name(path: str) -> bool {
+    let name = base_name(path)
+    name.ends_with("_tests.blood") || name.ends_with("_spec.blood") || name == "tests.blood"
+}
+
+/// Splits sources and reads manifests. A manifest that cannot be read becomes a gap and a
+/// finding, never a silent skip.
+pub fn read_project(mut snap: Snapshot, mut out: Ledger) -> Project {
+    let sources: Vec<SourceFile> = []
+    let manifests: Vec<Manifest> = []
+    let workspace: Option<Workspace> = .None
+    let workspace_file = ""
+    let unread: Vec<str> = []
+    for i in 0..snap.files.len() {
+        let path = snap.files[i].path.clone()
+        if !path.ends_with(".blood") { continue }
+        let layers = split_layers(snap.files[i].text)
+        let space = namespace_of(layers.code)
+        sources.push(SourceFile { path: path.clone(), at: i, lines: LineIndex.of(snap.files[i].text), layers, space })
+        if is_manifest_path(path) {
+            try { manifests.push(read_manifest(path, snap.files[i].text)?) } catch {
+                DataRefused { line, why } => {
+                    out.find("MANIFEST_INVALID", path, line, "unreadable", "Could not read the manifest: $why.", "")
+                    unread.push(path.clone())
+                },
+            }
+        }
+        if base_name(path) == "workspace.blood" {
+            try {
+                let found = read_workspace(snap.files[i].text)?
+                if path == "workspace.blood" {
+                    workspace = .Some(found)
+                    workspace_file = path.clone()
+                }
+            } catch {
+                DataRefused { line, why } => {
+                    out.find("MANIFEST_INVALID", path, line, "unreadable", "Could not read the workspace file: $why.", "")
+                    unread.push(path.clone())
+                },
+            }
+        }
+    }
+    for path in unread { snap.gap(.UnreadManifest, path) }
+    let project = Project { sources, manifests, workspace, workspace_file, test_files: [] }
+    project.test_files = project.find_test_files()
+    project
+}
+
+/// The nearest package folder at or above a file.
+pub fn Project.owner(p: Project, path: str) -> Option<view Manifest> {
+    let best: Option<u64> = .None
+    let depth: u64 = 0
+    for i in 0..p.manifests.len() {
+        let dir = p.manifests[i].dir
+        let holds = dir.is_empty() || path.starts_with("$dir/")
+        if holds && (best is .None || dir.len() >= depth) {
+            best = .Some(i)
+            depth = dir.len()
+        }
+    }
+    match best {
+        .Some(i) => .Some(p.manifests[i]),
+        .None => .None,
+    }
+}
+
+/// Whether the package's own `batches` put `path` in a test batch.
+priv fn in_test_batch(m: Manifest, path: str) -> bool {
+    let .Some(batches) = m.batches else { return false }
+    let short = if m.dir.is_empty() { path.clone() } else { path[m.dir.len() + 1..path.len()].clone() }
+    for b in batches {
+        let taken = false
+        for g in b.include {
+            if glob_match(g, path) || glob_match(g, short) { taken = true }
+        }
+        for g in b.exclude {
+            if glob_match(g, path) || glob_match(g, short) { taken = false }
+        }
+        if taken { return b.is_test }
+    }
+    false
+}
+
+/// Names a file declares at the start of a line.
+priv fn declared_names(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in code.lines() {
+        let t = if line.starts_with("pub ") { line[4..line.len()] } else if line.starts_with("priv ") { line[5..line.len()] } else { line }
+        for kind in ["fn ", "struct ", "enum ", "const ", "type ", "service ", "layer "] {
+            if !t.starts_with(kind) { continue }
+            let end = kind.len()
+            while end < t.len() && (is_word_byte(t.byte(end)) || t.byte(end) == '.') { end += 1 }
+            let name = t[kind.len()..end].clone()
+            if name != "main" && !name.is_empty() { out.push(name) }
+        }
+    }
+    out
+}
+
+/// Every name shipped code uses, so each question about a test file is one lookup.
+priv struct Uses {
+    /// `space` + " " + name, for files in the same space as a test file.
+    local: Set<str>,
+    /// `last part of the space.name`, from any shipped file.
+    outside: Set<str>,
+}
+
+priv fn Uses.read(mut u: Uses, code: str, space: str, spaces: Set<str>, tails: Set<str>) {
+    let near = spaces.contains(space)
+    let i: u64 = 0
+    while i < code.len() {
+        if !is_word_byte(code.byte(i)) {
+            i += 1
+            continue
+        }
+        // Up to three parts of a dotted name: `space.Type.method`.
+        let start = i
+        let first = true
+        let next = i
+        for part in 0..3 {
+            let end = i
+            while end < code.len() && is_word_byte(code.byte(end)) { end += 1 }
+            if part == 0 { next = end }
+            if near && part < 2 { u.local.insert("$space ${code[start..end]}") }
+            if part > 0 && first { u.outside.insert(code[start..end].clone()) }
+            if part == 0 { first = tails.contains(code[start..end]) }
+            if end + 1 >= code.len() || code.byte(end) != '.' || !is_word_byte(code.byte(end + 1)) { break }
+            i = end + 1
+        }
+        i = next
+    }
+}
+
+/// A file is test code when its name or its batch says so, it holds at least one test, and no
+/// shipped file uses anything it declares.
+priv fn Project.find_test_files(p: Project) -> Vec<str> {
+    let named: Vec<str> = []
+    for s in p.sources {
+        let why = ""
+        if !s.layers.tests.is_empty() && !s.layers.malformed {
+            if has_test_name(s.path) {
+                why = "a test file name"
+            } else if p.owner(s.path) is .Some(m) {
+                if in_test_batch(m, s.path) { why = "a test batch in the manifest" }
+            }
+        }
+        named.push(why)
+    }
+    let spaces: Set<str> = Set.new()
+    let tails: Set<str> = Set.new()
+    for i in 0..p.sources.len() {
+        if named[i].is_empty() { continue }
+        spaces.insert(p.sources[i].space.clone())
+        tails.insert(last_part(p.sources[i].space))
+    }
+    let uses = Uses { local: Set.new(), outside: Set.new() }
+    for i in 0..p.sources.len() {
+        if named[i].is_empty() { uses.read(p.sources[i].layers.code, p.sources[i].space, spaces, tails) }
+    }
+    let out: Vec<str> = []
+    for i in 0..p.sources.len() {
+        if named[i].is_empty() {
+            out.push("")
+            continue
+        }
+        let file = p.sources[i]
+        let tail = last_part(file.space)
+        let used = false
+        for n in declared_names(file.layers.code) {
+            if uses.local.contains("${file.space} $n") || uses.outside.contains("$tail.$n") { used = true }
+        }
+        out.push(if used { "" } else { "The file has ${named[i]}, holds tests, and no shipped file uses it." })
+    }
+    out
+}
+
+priv fn last_part(space: str) -> str {
+    let i = space.len()
+    while i > 0 {
+        i -= 1
+        if space.byte(i) == '.' { return space[i + 1..space.len()].clone() }
+    }
+    space.clone()
+}
+
+/// Why byte `at` of source `i` is test code, or "" when it is not.
+pub fn Project.test_reason(p: Project, i: u64, at: u64) -> str {
+    if !p.test_files[i].is_empty() { return p.test_files[i].clone() }
+    if inside(p.sources[i].layers.tests, at) { "Inside a `test` block." } else { "" }
+}

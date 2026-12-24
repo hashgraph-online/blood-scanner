@@ -1,149 +1,150 @@
-/// Compiled pattern tables used by the security checks. Patterns are compiled once
-/// per scan and shared; a pattern that fails to compile is skipped (tests pin that
-/// every pattern compiles).
+/// Pattern tables. Each pattern says which layer of a Blood file it reads.
 namespace blood_scanner
 
-/// A labeled, compiled matcher.
-pub struct NamedPattern {
+pub struct Pattern {
     pub id: str,
+    /// Shown to the reader in place of the matched text.
+    pub what: str,
+    pub source: str,
+    /// Lower-case texts, one of which every match contains. Empty means there is no such text.
+    pub needles: Vec<str>,
     pub m: regex.Matcher,
 }
 
-/// Compiles `pat` or returns `.None` when the engine refuses it.
-priv fn compile_one(pat: str) -> Option<regex.Matcher> {
-    try {
-        .Some(regex.Matcher.compile(pat, regex.CompileOptions {})?)
-    } catch {
-        regex.Refused { .. } => .None,
-    }
-}
-
-/// Compiles a list of `(id, pattern)` pairs, dropping refused patterns.
-pub fn compile_table(specs: Vec<(str, str)>) -> Vec<NamedPattern> {
-    let out: Vec<NamedPattern> = []
-    for spec in specs {
-        match compile_one(spec.1) {
-            .Some(m) => out.push(NamedPattern { id: spec.0.clone(), m }),
-            .None => (),
-        }
-    }
-    out
-}
-
-/// Hardcoded-secret patterns, adapted from the plugin-scanner secret table.
-/// `(?i)` marks the case-insensitive entries.
-pub fn secret_specs() -> Vec<(str, str)> {
-    [
-        ("aws-access-key", "AKIA[0-9A-Z]{16}"),
-        ("aws-secret", "(?i)aws_secret_access_key\\s*[=:]\\s*[\"']?[A-Za-z0-9/+=]{40}"),
-        ("private-key-block", "-----BEGIN (RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY( BLOCK)?-----"),
-        ("password-literal", "(?i)password\\s*[=:]\\s*[\"'][^\\s\"']{8,}"),
-        ("secret-literal", "(?i)secret\\s*[=:]\\s*[\"'][^\\s\"']{8,}"),
-        ("token-literal", "(?i)token\\s*[=:]\\s*[\"'][^\\s\"']{8,}"),
-        ("api-key-literal", "(?i)api_?key\\s*[=:]\\s*[\"'][^\\s\"']{8,}"),
-        ("private-key-literal", "(?i)private_?key\\s*[=:]\\s*[\"'][^\\s\"']{8,}"),
-        ("github-pat", "ghp_[A-Za-z0-9]{36}"),
-        ("github-oauth", "gho_[A-Za-z0-9]{36}"),
-        ("github-user-token", "ghu_[A-Za-z0-9]{36}"),
-        ("github-app-token", "(ghs|ghr)_[A-Za-z0-9]{36}"),
-        ("github-fine-grained", "github_pat_[A-Za-z0-9_]{22,}"),
-        ("gitlab-pat", "glpat-[A-Za-z0-9\\-]{20,}"),
-        ("slack-token", "xox[bpas]-[A-Za-z0-9\\-]{10,}"),
-        ("openai-key", "sk-[A-Za-z0-9]{20,}"),
-        ("anthropic-key", "sk-ant-[A-Za-z0-9\\-]{20,}"),
-        ("generic-bearer", "(?i)bearer\\s+[A-Za-z0-9\\-._~+/]{20,}"),
-    ]
-}
-
-/// Unaudited std crypto APIs per upstream's security policy.
-pub fn crypto_use_specs() -> Vec<(str, str)> {
-    [
-        ("std-crypto", "std\\.crypto\\."),
-        ("std-hash-blake3", "std\\.hash\\.(blake3|Blake3|BLAKE3)"),
-    ]
-}
-
-/// Direct low-level OS calls that bypass the granular `std.sys.*` service boundary.
-pub fn libc_bypass_specs() -> Vec<(str, str)> {
-    [
-        ("libc-service", "std\\.os\\.Libc"),
-        ("os-print", "std\\.os\\.(print|eprint|exit)\\b"),
-    ]
-}
-
-/// Unsafe constructs and FFI declarations in Blood source.
-pub fn unsafe_specs() -> Vec<(str, str)> {
-    [
-        ("std-unsafe", "std\\.Unsafe"),
-        ("ffi-attr", "@(ffi|native)\\b"),
-    ]
-}
-
-/// Child-process execution APIs in `std.sys.Process`.
-pub fn process_exec_specs() -> Vec<(str, str)> {
-    [
-        ("process-run", "std\\.sys\\.Process\\.(run|run_status|run_raw_inherit|batch_run|run_prepared_batch)\\b"),
-        ("process-spawn", "std\\.sys\\.(spawn_io|spawn_stdin|spawn_stdin_raw|spawn_stdout_raw)\\b"),
-    ]
-}
-
-/// Shell-wrapper spellings that turn a process call into a shell injection risk.
-pub fn shell_wrapper_specs() -> Vec<(str, str)> {
-    [
-        ("sh-c", "(sh|bash)\\s+-c\\b"),
-        ("windows-shell", "(cmd\\.exe\\s+/c|cmd\\s+/c|powershell\\s+-(c|Command|EncodedCommand))"),
-        ("pipe-to-shell", "(curl|wget)[^\\n|]{0,200}\\|\\s*(ba)?sh\\b"),
-    ]
-}
-
-/// Long encoded literals that can hide an embedded payload.
-pub fn encoded_blob_specs() -> Vec<(str, str)> {
-    [
-        ("base64-blob", "\"[A-Za-z0-9+/]{160,}={0,2}\""),
-        ("hex-blob", "\"(0x)?[0-9a-fA-F]{200,}\""),
-    ]
-}
-
-/// `uses:` references inside a workflow file.
-pub fn workflow_uses_spec() -> str {
-    "(?m)^\\s*(?:-\\s*)?uses:\\s*([^\\s#]+)"
-}
-
-/// One pattern hit: which pattern, and the byte span it covered.
-pub struct PatHit {
+pub struct PatternHit {
     pub id: str,
+    pub what: str,
     pub lo: u64,
     pub hi: u64,
 }
 
-/// Finds every match of `pats` in `text`.
-pub fn scan_text(pats: [NamedPattern], text: str) -> Vec<PatHit> {
-    let out: Vec<PatHit> = []
-    for p in pats {
+priv fn table(specs: Vec<(str, str, str, str)>) -> Vec<Pattern> fails { regex.Refused } {
+    let out: Vec<Pattern> = []
+    for s in specs {
+        let needles: Vec<str> = []
+        if !s.1.is_empty() { for n in s.1.split("|") { needles.push(n.clone()) } }
+        out.push(Pattern { id: s.0.clone(), what: s.2.clone(), source: s.3.clone(), needles, m: regex.Matcher.compile(s.3, regex.CompileOptions {})? })
+    }
+    out
+}
+
+/// Every table one scan needs.
+pub struct Patterns {
+    pub secrets: Vec<Pattern>,
+    pub crypto: Vec<Pattern>,
+    pub libc: Vec<Pattern>,
+    pub unsafe_code: Vec<Pattern>,
+    pub process: Vec<Pattern>,
+    pub debug: Vec<Pattern>,
+    pub shell_calls: Vec<Pattern>,
+    pub shell_text: Vec<Pattern>,
+    pub download_pipe: Vec<Pattern>,
+    pub blobs: Vec<Pattern>,
+}
+
+/// Fails only when a pattern itself is wrong, which tests rule out.
+pub fn Patterns.compile() -> Patterns fails { regex.Refused } {
+    Patterns {
+        secrets: table([
+            ("aws-access-key", "akia", "an AWS access key", r"\bAKIA[0-9A-Z]{16}\b"),
+            ("aws-secret", "aws_secret_access_key", "an AWS secret key", r#"(?i)aws_secret_access_key\s*[=:]\s*["']?[A-Za-z0-9/+=]{40}"#),
+            ("private-key-block", "private key", "a private key", r"-----BEGIN (RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY( BLOCK)?-----"),
+            ("password-literal", "password", "a password", r#"(?i)password["']?\s*[=:]\s*["'][^\s"']{8,}["']"#),
+            ("secret-literal", "secret", "a secret value", r#"(?i)secret["']?\s*[=:]\s*["'][^\s"']{8,}["']"#),
+            ("token-literal", "token", "a token", r#"(?i)token["']?\s*[=:]\s*["'][^\s"']{8,}["']"#),
+            ("api-key-literal", "api_key|apikey", "an API key", r#"(?i)api_?key["']?\s*[=:]\s*["'][^\s"']{8,}["']"#),
+            ("private-key-literal", "private_key|privatekey", "a private key value", r#"(?i)private_?key["']?\s*[=:]\s*["'][^\s"']{8,}["']"#),
+            ("github-token", "ghp_|gho_|ghu_|ghs_|ghr_", "a GitHub token", r"\bgh[pousr]_[A-Za-z0-9]{36}"),
+            ("github-fine-grained", "github_pat_", "a GitHub token", r"\bgithub_pat_[A-Za-z0-9_]{22,}"),
+            ("gitlab-pat", "glpat-", "a GitLab token", r"\bglpat-[A-Za-z0-9\-]{20,}"),
+            ("slack-token", "xox", "a Slack token", r"\bxox[bpas]-[A-Za-z0-9\-]{10,}"),
+            ("anthropic-key", "sk-ant-", "an Anthropic key", r"\bsk-ant-[A-Za-z0-9\-]{20,}"),
+            ("openai-key", "sk-", "an OpenAI key", r"\bsk-(proj-)?[A-Za-z0-9]{20,}"),
+            ("generic-bearer", "bearer", "a bearer token", r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]{20,}"),
+        ])?,
+        crypto: table([
+            ("std-crypto", "crypto", "`std.crypto`", r"\bstd\s*\.\s*crypto\s*\."),
+            ("std-hash-blake3", "blake3", "BLAKE3 from `std.hash`", r"\bstd\s*\.\s*hash\s*\.\s*(blake3|Blake3|BLAKE3)"),
+        ])?,
+        libc: table([
+            ("libc-service", "libc", "`std.os.Libc`", r"\bstd\s*\.\s*os\s*\.\s*Libc\b"),
+            ("os-print", "print|exit", "a direct `std.os` call", r"\bstd\s*\.\s*os\s*\.\s*(print|eprint|exit)\b"),
+        ])?,
+        unsafe_code: table([
+            ("std-unsafe", "unsafe", "`std.Unsafe`", r"\bstd\s*\.\s*Unsafe\b"),
+            ("ffi-attr", "ffi|native", "a native function", r"@\s*(ffi|native)\b"),
+        ])?,
+        process: table([
+            ("process-run", "process", "a `std.sys.Process` call", r"\bstd\s*\.\s*sys\s*\.\s*Process\s*\.\s*(run|run_status|run_raw_inherit|batch_run|run_prepared_batch)\b"),
+            ("process-spawn", "spawn_", "a `std.sys` spawn call", r"\bstd\s*\.\s*sys\s*\.\s*(spawn_io|spawn_stdin|spawn_stdin_raw|spawn_stdout_raw)\b"),
+        ])?,
+        debug: table([("dbg", "dbg", "`dbg()`", r"(^|[^A-Za-z0-9_.])dbg\s*\(")])?,
+        // Program and flag as separate arguments, the usual way to start a shell.
+        shell_calls: table([
+            ("sh-args", "sh\"", "a shell started with a command text", r#""(/usr/bin/|/bin/)?(ba|z|da|k)?sh"[^"]{0,40}"-[a-z]*c""#),
+            ("cmd-args", "\"cmd", "the Windows shell started with a command text", r#"(?i)"cmd(\.exe)?"[^"\n]{0,40}"/[ck]""#),
+            ("powershell-args", "\"powershell|\"pwsh", "PowerShell started with a command text", r#"(?i)"(powershell|pwsh)(\.exe)?"[^"\n]{0,40}"-(c|command|enc|encodedcommand)""#),
+        ])?,
+        shell_text: table([
+            ("sh-c", "sh", "a shell command line", r"\b(ba|z|da|k)?sh\s+-[a-z]*c\b"),
+            ("windows-shell", "cmd|powershell|pwsh", "a Windows shell command", r"(?i)(\bcmd(\.exe)?\s+/c\b|\b(powershell|pwsh)(\.exe)?\s+-(c|command|enc|encodedcommand)\b)"),
+            ("pipe-to-shell", "curl|wget", "a download piped into a shell", r"\b(curl|wget)\b[^\n|]{0,200}\|\s*(sudo\s+)?(ba|z|da|k)?sh\b"),
+        ])?,
+        download_pipe: table([
+            ("pipe-to-shell", "curl|wget", "a download piped into a shell", r"\b(curl|wget)\b[^\n|]{0,200}\|\s*(sudo\s+)?(ba|z|da|k)?sh\b"),
+        ])?,
+        blobs: table([
+            ("base64-blob", "", "long Base64 text", r#""[A-Za-z0-9+/]{160,}={0,2}""#),
+            ("hex-blob", "", "long hexadecimal text", r#""(0x)?[0-9a-fA-F]{200,}""#),
+        ])?,
+    }
+}
+
+priv fn feed(patterns: [Pattern], mut h: std.crypto.Sha256) {
+    for x in patterns { h.update("${x.id}|${x.source}\n") }
+}
+
+/// Covers the rule table and every pattern, so a changed rule cannot keep its version.
+pub fn Patterns.digest(p: Patterns) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(ruleset_digest())
+    feed(p.secrets, mut h)
+    feed(p.crypto, mut h)
+    feed(p.libc, mut h)
+    feed(p.unsafe_code, mut h)
+    feed(p.process, mut h)
+    feed(p.debug, mut h)
+    feed(p.shell_calls, mut h)
+    feed(p.shell_text, mut h)
+    feed(p.download_pipe, mut h)
+    feed(p.blobs, mut h)
+    "sha256:${hex_of(h.finish())}"
+}
+
+/// Every match, in the order of the table.
+pub fn match_all(patterns: [Pattern], text: str) -> Vec<PatternHit> {
+    let out: Vec<PatternHit> = []
+    // Most files hold none of the needles, and finding that out is far cheaper than a pattern.
+    let low = text.lower()
+    for p in patterns {
+        let possible = p.needles.is_empty()
+        for n in p.needles { if low.contains(n) { possible = true } }
+        if !possible { continue }
         let from: u64 = 0
-        loop {
-            match regex.find_at(p.m, text, from) {
-                .Some(span) => {
-                    out.push(PatHit { id: p.id.clone(), lo: span.lo, hi: span.hi })
-                    if span.hi <= from {
-                        break
-                    }
-                    from = span.hi
-                },
-                .None => break,
-            }
+        while from <= text.len() {
+            let .Some(span) = regex.find_at(p.m, text, from) else { break }
+            out.push(PatternHit { id: p.id.clone(), what: p.what.clone(), lo: span.lo, hi: span.hi })
+            from = if span.hi > from { span.hi } else { from + 1 }
         }
     }
     out
 }
 
-/// 1-based line number for byte offset `at` in `text`.
-pub fn line_of(text: str, at: u64) -> u64 {
-    let line: u64 = 1
-    let i: u64 = 0
-    while i < at && i < text.len() {
-        if text.byte(i) == 10 { line += 1 }
-        i += 1
+/// Whether a `name = "value"` match holds an obvious stand-in instead of a value.
+pub fn is_placeholder(matched: str) -> bool {
+    let low = matched.lower()
+    for sign in [r"${", "$(", "<", "()", "{{", "%s", "xxxx", "****", "....", "example", "placeholder", "changeme", "change-me", "your-", "your_", "redacted", "dummy"] {
+        if low.contains(sign) { return true }
     }
-    line
+    false
 }

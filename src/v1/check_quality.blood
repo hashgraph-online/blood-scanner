@@ -1,6 +1,6 @@
 /// Code-quality checks: no leftover `dbg` debug prints in shipped sources and no
 /// unresolved merge-conflict markers.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 /// No `dbg(` calls outside test sources.
 pub fn check_no_dbg(snap: Snapshot) -> CheckResult {

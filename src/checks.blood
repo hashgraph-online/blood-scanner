@@ -1,0 +1,472 @@
+/// Checks on file contents and project files. Each check settles its own rules in the ledger.
+namespace blood_scanner
+
+/// Runs one table over a layer of every Blood file.
+priv fn check_code(p: Project, patterns: [Pattern], rule_id: str, clean: str, mut out: Ledger) {
+    for i in 0..p.sources.len() {
+        let s = p.sources[i]
+        for h in match_all(patterns, s.layers.code) {
+            // A pattern may take in the character before the word.
+            let at = std.num.min(h.lo + 1, h.hi)
+            // Debug output in a test never reaches a user.
+            if rule_id == "DBG_LEFTOVER" && !p.test_reason(i, at).is_empty() { continue }
+            out.find(rule_id, s.path, s.lines.line(at), h.id, "Uses ${h.what}.", p.test_reason(i, at))
+        }
+    }
+    out.settle(rule_id, clean)
+}
+
+/// Secret formats that belong to one service. Being in a test does not make one harmless.
+priv fn is_exact_format(id: str) -> bool {
+    match id {
+        "password-literal" | "secret-literal" | "token-literal" | "api-key-literal" | "private-key-literal" | "generic-bearer" | "private-key-block" | "openai-key" => false,
+        _ => true,
+    }
+}
+
+priv fn check_secrets(snap: Snapshot, p: Project, patterns: [Pattern], mut out: Ledger) {
+    let source_at: u64 = 0
+    for i in 0..snap.files.len() {
+        let f = snap.files[i]
+        // `sources` keeps the order of `files`.
+        let source: Option<u64> = .None
+        if source_at < p.sources.len() && p.sources[source_at].at == i {
+            source = .Some(source_at)
+            source_at += 1
+        }
+        let hits = match_all(patterns, f.text)
+        if hits.is_empty() { continue }
+        let lines = LineIndex.of(f.text)
+        let seen: Vec<u64> = []
+        for h in hits {
+            let line = lines.line(h.lo)
+            if seen.contains(line) { continue }
+            let matched = f.text[h.lo..h.hi]
+            if is_placeholder(matched) { continue }
+            let why = ""
+            if source is .Some(s) {
+                if !is_exact_format(h.id) { why = p.test_reason(s, h.lo) }
+            }
+            seen.push(line)
+            out.find("HARDCODED_SECRET", f.path, line, h.id, "Looks like ${h.what}. The value is not shown.", why)
+        }
+    }
+    out.settle("HARDCODED_SECRET", "No credential formats found.")
+}
+
+/// Scripts where a piped download runs as part of the project.
+pub fn is_script_file(path: str) -> bool {
+    let name = base_name(path)
+    path.ends_with(".sh") || path.ends_with(".bash") || path.ends_with(".zsh") || path.ends_with(".ps1") || path.ends_with(".yml")
+        || path.ends_with(".yaml") || path.ends_with(".mk") || name == "Makefile" || name == "justfile" || name.starts_with("Dockerfile")
+}
+
+priv fn check_shell(snap: Snapshot, p: Project, pats: Patterns, mut out: Ledger) {
+    for i in 0..p.sources.len() {
+        let s = p.sources[i]
+        let seen: Vec<u64> = []
+        for h in match_all(pats.shell_text, s.layers.text) {
+            let line = s.lines.line(h.lo)
+            if seen.contains(line) { continue }
+            seen.push(line)
+            out.find("SHELL_WRAPPER", s.path, line, h.id, "Text contains ${h.what}.", p.test_reason(i, h.lo))
+        }
+        for h in match_all(pats.shell_calls, snap.files[s.at].text) {
+            // The opening quote is code; inside a comment or another string it is blank.
+            if s.layers.code.byte(h.lo) != '"' { continue }
+            let line = s.lines.line(h.lo)
+            if seen.contains(line) { continue }
+            seen.push(line)
+            out.find("SHELL_WRAPPER", s.path, line, h.id, "Contains ${h.what}.", p.test_reason(i, h.lo))
+        }
+    }
+    for f in snap.files {
+        if !is_script_file(f.path) { continue }
+        let hits = match_all(pats.download_pipe, f.text)
+        if hits.is_empty() { continue }
+        let lines = LineIndex.of(f.text)
+        for h in hits {
+            if in_yaml_comment(f.text, h.lo) { continue }
+            out.find("SHELL_WRAPPER", f.path, lines.line(h.lo), h.id, "Script contains ${h.what}.", "")
+        }
+    }
+    out.settle("SHELL_WRAPPER", "No shell command text found.")
+}
+
+priv fn check_blobs(snap: Snapshot, p: Project, patterns: [Pattern], mut out: Ledger) {
+    for i in 0..p.sources.len() {
+        let s = p.sources[i]
+        // Hex text is also Base64 text. One literal is one finding.
+        let seen: Vec<u64> = []
+        for h in match_all(patterns, snap.files[s.at].text) {
+            if s.layers.code.byte(h.lo) != '"' || seen.contains(h.lo) { continue }
+            seen.push(h.lo)
+            out.find("ENCODED_BLOB", s.path, s.lines.line(h.lo), h.id, "Contains ${h.what}.", p.test_reason(i, h.lo))
+        }
+    }
+    out.settle("ENCODED_BLOB", "No long encoded text found.")
+}
+
+/// Upstream packages its security policy lists as not audited.
+priv const UNAUDITED_PACKAGES: [str; 9] = ["tls", "tls.io", "http.tls", "jwt", "bls", "kzg", "merkle", "secp256k1", "crypto"]
+
+priv fn is_unaudited(d: Dep) -> bool {
+    let from_path = d.path.replace("pkg/", "").replace("/", ".")
+    for name in UNAUDITED_PACKAGES {
+        if d.name == name || from_path == name { return true }
+    }
+    false
+}
+
+priv fn check_crypto(p: Project, patterns: [Pattern], mut out: Ledger) {
+    if p.manifests.is_empty() {
+        out.skip("UNAUDITED_CRYPTO_DEP", "No package manifest.")
+    } else {
+        for m in p.manifests {
+            for d in m.deps {
+                if !is_unaudited(d) { continue }
+                out.find("UNAUDITED_CRYPTO_DEP", m.path, d.line, d.name, "Depends on `${clean_path(d.name)}`.", if d.only_tests { "A test-only dependency." } else { "" })
+            }
+        }
+        out.settle("UNAUDITED_CRYPTO_DEP", "No dependency on the packages listed as unaudited.")
+    }
+    check_code(p, patterns, "UNAUDITED_CRYPTO_USE", "No use of `std.crypto` or BLAKE3.", mut out)
+}
+
+priv fn is_env_file(path: str) -> bool {
+    let name = base_name(path)
+    if name != ".env" && !name.starts_with(".env.") { return false }
+    for safe in [".example", ".sample", ".template"] {
+        if name.contains(safe) { return false }
+    }
+    true
+}
+
+priv fn check_files(snap: Snapshot, mut out: Ledger) {
+    for f in snap.files {
+        if is_env_file(f.path) { out.find("ENV_FILE_COMMITTED", f.path, 0, "env-file", "Environment file in the project.", "") }
+        if f.text.contains("<<<<<<< ") && f.text.contains("\n>>>>>>> ") {
+            let row: u64 = 0
+            for line in f.text.lines() {
+                row += 1
+                if line.starts_with("<<<<<<< ") {
+                    out.find("MERGE_CONFLICT_MARKER", f.path, row, "marker", "A conflict starts here.", "")
+                    break
+                }
+            }
+        }
+    }
+    out.settle("ENV_FILE_COMMITTED", "No environment files found.")
+    out.settle("MERGE_CONFLICT_MARKER", "No conflict markers found.")
+}
+
+priv fn check_workflows(mut snap: Snapshot, mut out: Ledger) {
+    let workflows: u64 = 0
+    let actions: u64 = 0
+    let unread: Vec<str> = []
+    for f in snap.files {
+        let flow = is_workflow_path(f.path)
+        if !flow && !is_action_path(f.path) { continue }
+        if flow { workflows += 1 } else { actions += 1 }
+        try { check_workflow(f.path, f.text, mut out)? } catch {
+            YamlRefused { .. } => unread.push(f.path.clone()),
+        }
+    }
+    for path in unread { snap.gap(.UnreadWorkflow, path) }
+    for id in ["WRITE_ALL_PERMISSIONS", "PRIVILEGED_UNTRUSTED_CHECKOUT"] {
+        if workflows == 0 { out.skip(id, "No workflows.") } else { out.settle(id, "Checked $workflows workflow(s).") }
+    }
+    for id in ["WORKFLOW_SCRIPT_INJECTION", "GITHUB_ACTION_UNPINNED"] {
+        if workflows + actions == 0 { out.skip(id, "No workflows or actions.") } else { out.settle(id, "Checked ${workflows + actions} file(s).") }
+    }
+    if actions == 0 { out.skip("ACTION_INPUT_IN_SCRIPT", "No actions.") } else { out.settle("ACTION_INPUT_IN_SCRIPT", "Checked $actions action(s).") }
+}
+
+/// Whether the caller vouches that this is a package inside the Blood compiler's own repository.
+pub struct FirstParty { pub on: bool }
+
+priv fn check_manifests(snap: Snapshot, p: Project, first: FirstParty, mut out: Ledger) {
+    let root = snap.file("package.blood") is .Some(_)
+    let has_workspace = snap.file("workspace.blood") is .Some(_)
+    if p.sources.is_empty() {
+        for id in ["MANIFEST_MISSING", "MANIFEST_INVALID", "TOOLCHAIN_UNPINNED", "VERSION_MISSING", "TESTS_MISSING", "DBG_LEFTOVER"] {
+            out.skip(id, "No Blood files.")
+        }
+        return
+    }
+    let any = false
+    for s in p.sources {
+        if is_manifest_path(s.path) { any = true }
+    }
+    if !any { out.find("MANIFEST_MISSING", "package.blood", 0, "missing", "The project has Blood files and no `package.blood`.", "") }
+    out.settle("MANIFEST_MISSING", "Found a package manifest.")
+
+    if any || has_workspace {
+        for m in p.manifests {
+            if m.name.is_empty() { out.find("MANIFEST_INVALID", m.path, 1, "name", "The manifest has no `name`.", "") }
+        }
+        out.settle("MANIFEST_INVALID", "Every manifest could be read.")
+    } else {
+        out.skip("MANIFEST_INVALID", "No package manifest.")
+    }
+
+    let pin = ""
+    let where = if has_workspace { "workspace.blood" } else { "package.blood" }
+    if p.workspace is .Some(w) { pin = w.toolchain.clone() }
+    for m in p.manifests {
+        if m.dir.is_empty() && pin.is_empty() { pin = m.toolchain.clone() }
+    }
+    if snap.enclosing is .Some(e) {
+        if pin.is_empty() { pin = e.toolchain.clone() }
+    }
+    out.toolchain = pin.clone()
+    if first.on {
+        out.skip("TOOLCHAIN_UNPINNED", "The package lives in the compiler's own repository, so it always builds with that compiler.")
+        out.skip("VERSION_MISSING", "The package lives in the compiler's own repository and shares its version.")
+    } else if !any && !has_workspace {
+        out.skip("TOOLCHAIN_UNPINNED", "No package manifest.")
+        out.skip("VERSION_MISSING", "No package manifest.")
+    } else {
+        if pin.is_empty() && (root || has_workspace) { out.find("TOOLCHAIN_UNPINNED", where, 0, "toolchain", "No `toolchain` is set.", "") }
+        if !root && !has_workspace {
+            for m in p.manifests {
+                if m.toolchain.is_empty() { out.find("TOOLCHAIN_UNPINNED", m.path, 0, "toolchain", "No `toolchain` is set.", "") }
+            }
+        }
+        out.settle("TOOLCHAIN_UNPINNED", if pin.is_empty() { "Every package pins its compiler." } else { "Pinned to ${clean_path(pin)}." })
+        for m in p.manifests {
+            // Inside a workspace only packages others can depend on need a version.
+            if m.version.is_empty() && (m.dir.is_empty() || (!root && m.entry.is_empty())) {
+                out.find("VERSION_MISSING", m.path, 0, "version", "No `version` is set.", "")
+            }
+        }
+        out.settle("VERSION_MISSING", "Every published package has a version.")
+    }
+
+    let tests: u64 = 0
+    for s in p.sources { tests += s.layers.tests.len() }
+    if tests == 0 { out.find("TESTS_MISSING", where, 0, "tests", "No `test` block in any Blood file.", "") }
+    out.settle("TESTS_MISSING", "Found $tests test(s).")
+}
+
+priv fn check_resource(snap: Snapshot, mut out: Ledger) fails { ScanFault } {
+    let .Some(f) = snap.file("blood-resource.json") else {
+        out.skip("RESOURCE_INVALID", "No `blood-resource.json`.")
+        return
+    }
+    let specs = try { blood_resource.Specs.load()? } catch {
+        _ => fail ScanFault { why: "the built-in resource specification does not load" },
+    }
+    try {
+        let doc = blood_resource.read_document(f.text)?
+        for problem in specs.check(doc) { out.find("RESOURCE_INVALID", f.path, 0, problem, clean_path(problem), "") }
+    } catch {
+        blood_resource.Unreadable { why } => out.find("RESOURCE_INVALID", f.path, 0, "unreadable", clean_path(why), ""),
+    }
+    out.settle("RESOURCE_INVALID", "The file follows the specification.")
+}
+
+/// Whether a folder at or above the manifest holds a lock file.
+priv fn has_lock(snap: Snapshot, dir: str) -> bool {
+    let at = dir.clone()
+    loop {
+        if snap.file(join_path(at, "package.lock")) is .Some(_) { return true }
+        if at.is_empty() { break }
+        at = dir_name(at)
+    }
+    match snap.enclosing {
+        .Some(e) => e.names.contains("package.lock"),
+        .None => false,
+    }
+}
+
+/// Whether this is, or is part of, the compiler's own repository.
+priv fn in_toolchain(snap: Snapshot, p: Project) -> bool {
+    if snap.enclosing is .Some(e) { return e.is_toolchain }
+    match p.workspace {
+        .Some(w) => w.members.contains("std") && w.members.contains("compiler"),
+        .None => false,
+    }
+}
+
+priv fn ignores_store(text: str) -> bool {
+    for line in text.lines() {
+        let t = line.trim()
+        let bare = if t.starts_with("**/") { t[3..t.len()].clone() } else if t.starts_with("/") { t[1..t.len()].clone() } else { t.clone() }
+        if bare == ".blood" || bare == ".blood/" || bare == ".blood*" || bare == ".blood/*" || bare == ".blood/**" { return true }
+    }
+    false
+}
+
+priv fn check_provenance(snap: Snapshot, p: Project, mut out: Ledger) {
+    if p.manifests.is_empty() {
+        for id in ["DEP_UNPINNED", "DEP_BRANCH_PIN", "LOCKFILE_MISSING"] { out.skip(id, "No package manifest that could be read.") }
+    } else {
+        let git: u64 = 0
+        let locked: u64 = 0
+        let core = in_toolchain(snap, p)
+        for m in p.manifests {
+            let needs_lock = false
+            for d in m.deps {
+                match d.source {
+                    .Git => {
+                        git += 1
+                        needs_lock = true
+                        if d.ref_kind.is_empty() && d.hash.is_empty() {
+                            out.find("DEP_UNPINNED", m.path, d.line, d.name, "`${clean_path(d.name)}` names no tag or commit.", "")
+                        } else if d.ref_kind == "branch" {
+                            out.find("DEP_BRANCH_PIN", m.path, d.line, d.name, "`${clean_path(d.name)}` follows branch `${clean_path(d.ref_value)}`.", "")
+                        }
+                    },
+                    .Toolchain => {
+                        if !core { needs_lock = true }
+                    },
+                    _ => (),
+                }
+            }
+            if !needs_lock { continue }
+            locked += 1
+            if !has_lock(snap, m.dir) { out.find("LOCKFILE_MISSING", m.path, 0, "lock", "The package has dependencies from outside and no `package.lock`.", "") }
+        }
+        if git == 0 {
+            out.skip("DEP_UNPINNED", "No Git dependencies.")
+            out.skip("DEP_BRANCH_PIN", "No Git dependencies.")
+        } else {
+            out.settle("DEP_UNPINNED", "All $git Git dependencies name a tag or commit.")
+            out.settle("DEP_BRANCH_PIN", "No Git dependency follows a branch.")
+        }
+        if locked == 0 { out.skip("LOCKFILE_MISSING", "No dependencies from outside.") } else { out.settle("LOCKFILE_MISSING", "Found `package.lock`.") }
+    }
+
+    if p.sources.is_empty() {
+        out.skip("BLOOD_STORE_NOT_IGNORED", "No Blood files.")
+        return
+    }
+    let ignored = false
+    for f in snap.files {
+        if f.path == ".gitignore" && ignores_store(f.text) { ignored = true }
+    }
+    if snap.enclosing is .Some(e) {
+        if ignores_store(e.ignores) { ignored = true }
+    }
+    if !ignored { out.find("BLOOD_STORE_NOT_IGNORED", ".gitignore", 0, "store", "No `.gitignore` entry for `.blood/`.", "") }
+    out.settle("BLOOD_STORE_NOT_IGNORED", "`.blood` is ignored.")
+}
+
+priv fn check_ffi(p: Project, mut out: Ledger) {
+    if p.manifests.is_empty() {
+        out.skip("FFI_SELF", "No package manifest that could be read.")
+        out.skip("FFI_DEP", "No package manifest that could be read.")
+        return
+    }
+    let deps: u64 = 0
+    for m in p.manifests {
+        if m.ffi_line > 0 {
+            let names = if m.ffi_symbols.is_empty() { "native symbols" } else { "${m.ffi_symbols.len()} native symbol(s)" }
+            out.find("FFI_SELF", m.path, m.ffi_line, "ffi", "`ffi` declares $names.", "")
+        }
+        for d in m.deps {
+            deps += 1
+            if d.allow_ffi || !d.callbacks.is_empty() {
+                out.find("FFI_DEP", m.path, d.line, d.name, "`${clean_path(d.name)}` is granted native calls.", if d.only_tests { "A test-only dependency." } else { "" })
+            }
+        }
+        for g in m.grants {
+            if g.allow_ffi { out.find("FFI_DEP", m.path, g.line, std.text.join(g.via, ">"), "A grant allows native calls through `${clean_path(std.text.join(g.via, " > "))}`.", "") }
+        }
+    }
+    if p.workspace is .Some(w) {
+        for g in w.grants {
+            if g.allow_ffi { out.find("FFI_DEP", p.workspace_file, g.line, std.text.join(g.via, ">"), "A grant allows native calls through `${clean_path(std.text.join(g.via, " > "))}`.", "") }
+        }
+    }
+    out.settle("FFI_SELF", "No `ffi` block.")
+    if deps == 0 { out.skip("FFI_DEP", "No dependencies.") } else { out.settle("FFI_DEP", "No dependency is granted native calls.") }
+}
+
+priv fn has_root_file(snap: Snapshot, names: [str], folders: [str]) -> bool {
+    for f in snap.files {
+        let name = base_name(f.path).lower()
+        let dir = dir_name(f.path)
+        for folder in folders {
+            if dir != folder { continue }
+            for n in names {
+                if name == n { return true }
+            }
+        }
+    }
+    if snap.enclosing is .Some(e) {
+        for n in e.names {
+            for want in names {
+                if base_name(n).lower() == want { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn check_documents(snap: Snapshot, mut out: Ledger) {
+    if snap.files.is_empty() {
+        for id in ["README_MISSING", "LICENSE_MISSING", "SECURITY_MD_MISSING"] { out.skip(id, "The project is empty.") }
+        return
+    }
+    if !has_root_file(snap, ["readme", "readme.md", "readme.markdown", "readme.txt", "readme.rst"], ["", ".github", "docs"]) {
+        out.find("README_MISSING", "README.md", 0, "missing", "No README in the project folder.", "")
+    }
+    if !has_root_file(snap, ["license", "license.md", "license.txt", "licence", "licence.md", "license-apache", "license-mit", "copying"], [""]) {
+        out.find("LICENSE_MISSING", "LICENSE", 0, "missing", "No licence file in the project folder.", "")
+    }
+    if !has_root_file(snap, ["security.md", "security"], ["", ".github", "docs"]) {
+        out.find("SECURITY_MD_MISSING", "SECURITY.md", 0, "missing", "No SECURITY.md in the project, `.github` or `docs` folder.", "")
+    }
+    out.settle("README_MISSING", "Found a README.")
+    out.settle("LICENSE_MISSING", "Found a licence.")
+    out.settle("SECURITY_MD_MISSING", "Found a security policy.")
+}
+
+/// Runs every check once.
+pub fn run_checks(mut snap: Snapshot, first: FirstParty) -> Ledger fails { ScanFault } {
+    let out = Ledger.new()
+    let pats = try { Patterns.compile()? } catch {
+        regex.Refused { .. } => fail ScanFault { why: "a built-in pattern does not compile" },
+    }
+    out.rules_digest = pats.digest()
+    let p = read_project(mut snap, mut out)
+    if snap.files.is_empty() {
+        out.skip("HARDCODED_SECRET", "The project is empty.")
+        out.skip("ENV_FILE_COMMITTED", "The project is empty.")
+        out.skip("MERGE_CONFLICT_MARKER", "The project is empty.")
+        out.skip("SHELL_WRAPPER", "The project is empty.")
+    } else {
+        check_secrets(snap, p, pats.secrets, mut out)
+        check_files(snap, mut out)
+        check_shell(snap, p, pats, mut out)
+    }
+    check_workflows(mut snap, mut out)
+    if p.sources.is_empty() {
+        for id in ["PROCESS_EXEC", "ENCODED_BLOB", "UNAUDITED_CRYPTO_DEP", "UNAUDITED_CRYPTO_USE", "UNSAFE_CODE", "LIBC_BYPASS"] {
+            out.skip(id, "No Blood files.")
+        }
+    } else {
+        check_code(p, pats.process, "PROCESS_EXEC", "Starts no other programs.", mut out)
+        check_blobs(snap, p, pats.blobs, mut out)
+        check_crypto(p, pats.crypto, mut out)
+        check_code(p, pats.unsafe_code, "UNSAFE_CODE", "No unsafe or native code.", mut out)
+        check_code(p, pats.libc, "LIBC_BYPASS", "No direct operating system calls.", mut out)
+        check_code(p, pats.debug, "DBG_LEFTOVER", "No `dbg()` calls.", mut out)
+    }
+    check_manifests(snap, p, first, mut out)
+    check_resource(snap, mut out)?
+    check_provenance(snap, p, mut out)
+    check_ffi(p, mut out)
+    check_documents(snap, mut out)
+    if snap.files.is_empty() {
+        out.skip("RELEASE_HISTORY", "The project is empty.")
+    } else {
+        out.not_run("RELEASE_HISTORY", "A folder on disk holds no release evidence, so these points stay at zero.")
+    }
+    for s in p.sources {
+        if s.layers.malformed { out.malformed += 1 }
+    }
+    out
+}

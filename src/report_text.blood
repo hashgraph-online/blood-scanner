@@ -1,97 +1,117 @@
-/// Text and markdown report renderers, mirroring the plugin-scanner layout.
+/// Reports for people: plain text and Markdown.
 namespace blood_scanner
 
-/// Pad `s` right with spaces to `width` display columns (ASCII approximation).
-priv fn pad(s: str, width: u64) -> str {
-    let out = s.clone()
-    while out.len() < width { out.push(" ") }
-    out
+/// Findings printed before the rest are only counted. JSON always holds all of them.
+pub const TEXT_FINDINGS: u64 = 50
+
+pub fn Decision.headline(d: Decision) -> str {
+    match d.score {
+        .Some(s) => if d.grade is .Some(g) { "$s/100 ($g)" } else { "$s/100" },
+        .None => "No score",
+    }
 }
 
-/// The standard maturity footer for human-facing reports.
-priv fn maturity_note() -> str {
-    "Note: Blood is early pre-alpha — no backward compatibility before 1.0, and its crypto/TLS are unaudited."
+priv fn gate_words(g: Gate) -> str {
+    match g {
+        .Clear => "Clear",
+        .Review => "Needs review",
+        .Blocked => "Blocked",
+        .Unknown => "Unknown",
+    }
 }
 
-/// Renders the report as plugin-scanner-style text.
-pub fn format_text(r: ScanReport) -> str {
+priv fn Finding.place(f: Finding) -> str { if f.line == 0 { f.file.clone() } else { "${f.file}:${f.line}" } }
+
+priv fn accepted_note(f: Finding) -> str {
+    match f.suppression {
+        .Some(s) => "accepted by ${s.owner} until ${s.expires}: ${s.reason}",
+        .None => "",
+    }
+}
+
+pub fn Report.text(r: Report) -> str {
     let out = ""
-    out.push("🩸 Blood Scanner v$TOOL_VERSION\n")
-    out.push("Scanning: ${r.target}\n")
-    if r.package_name.len() > 0 { out.push("Package: ${r.package_name}\n") }
-    if r.toolchain_pin.len() > 0 { out.push("Toolchain pin: ${r.toolchain_pin}\n") }
-    out.push("Files: ${r.scanned_files} scanned, ${r.skipped_files} skipped\n\n")
-
-    for c in r.categories {
-        let cat_score: u64 = 0
-        let cat_max: u64 = 0
-        for ch in c.checks { cat_score += ch.points; cat_max += ch.max_points }
-        out.push("── ${c.name} ($cat_score/$cat_max) ──\n")
-        for ch in c.checks {
-            if !ch.applicable {
-                out.push("  ➖ ${pad(ch.name, 48)} n/a   ${ch.message}\n")
-                continue
-            }
-            let icon = if ch.passed { "✅" } else { "⚠️ " }
-            let pts = if ch.passed { "+${ch.points}" } else { "+0" }
-            out.push("  $icon ${pad(ch.name, 48)} ${pad(pts, 4)} ${ch.message}\n")
-        }
-        out.push("\n")
-    }
-
-    let sc = r.severity_counts
-    out.push("Findings: critical:${sc.critical}, high:${sc.high}, medium:${sc.medium}, low:${sc.low}, info:${sc.info}\n\n")
-    if r.findings.len() > 0 {
-        out.push("Top findings:\n")
-        let shown = std.num.min(r.findings.len(), 10)
-        for i in 0..shown {
-            let f = r.findings[i]
-            let loc = if f.file_path.len() > 0 {
-                if f.line_number > 0 { " (${f.file_path}:${f.line_number})" } else { " (${f.file_path})" }
-            } else { "" }
-            out.push("  [${f.severity.label()}] ${f.title}$loc\n")
-        }
-        out.push("\n")
-    }
-    let sep = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    out.push("$sep\nFinal Score: ${r.score}/100 (${r.grade} - ${grade_label(r.grade)})\n$sep\n")
-    out.push(maturity_note())
+    let d = r.decision
+    out.push("Blood scan: ${d.headline()}\n")
+    out.push("Gate: ${gate_words(d.gate)}. Confidence: ${d.confidence.label()}. Checked ${r.files_checked} of ${r.files_seen} files.\n")
+    if !r.complete { out.push("Partial scan: this result is incomplete.\n") }
+    for reason in d.reasons { out.push("  - $reason\n") }
     out.push("\n")
+    for x in d.dimensions {
+        let mark = if x.possible == 0 { "not applicable" } else { "${x.earned} of ${x.possible} points, weight ${x.dimension.weight()}" }
+        out.push("  ${x.dimension.title()}: $mark\n")
+    }
+    if r.findings.is_empty() {
+        out.push("\nNo findings.\n")
+    } else {
+        out.push("\nFindings: ${r.findings.len()}\n")
+        let shown: u64 = 0
+        for f in r.findings {
+            if shown == TEXT_FINDINGS { break }
+            shown += 1
+            out.push("  [${f.severity.label()}] ${f.rule_id} ${f.place()}\n      ${f.message}\n")
+            if !f.test_reason.is_empty() { out.push("      Test code: ${f.test_reason}\n") }
+            if f.suppression is .Some(_) { out.push("      Still counts in the score; ${accepted_note(f)}\n") }
+        }
+        if r.findings.len() > shown { out.push("  ${r.findings.len() - shown} more not shown. Use --format json for all of them.\n") }
+    }
+    if !r.gaps.is_empty() {
+        out.push("\nNot checked:\n")
+        for g in r.gaps { out.push("  ${g.reason.label()}: ${g.count}${if g.reason.required() { " (makes the scan partial)" } else { "" }}. ${g.reason.meaning()}\n") }
+    }
+    out.push("\n$TOOL_NAME $TOOL_VERSION, rules $RULESET_VERSION. A static check of the files, not a security audit.\n")
     out
 }
 
-/// Renders the report as a markdown summary (step summaries, PR comments).
-pub fn format_markdown(r: ScanReport) -> str {
+/// Text that cannot open Markdown, HTML, mentions or links.
+pub fn md_text(s: str) -> str {
     let out = ""
-    out.push("# Blood Scanner Report\n\n")
-    out.push("- Target: `${r.target}`\n")
-    out.push("- Score: **${r.score}/100**\n")
-    out.push("- Grade: **${r.grade} - ${grade_label(r.grade)}**\n")
-    if r.package_name.len() > 0 { out.push("- Package: `${r.package_name}`\n") }
-    if r.toolchain_pin.len() > 0 { out.push("- Toolchain pin: `${r.toolchain_pin}`\n") }
-    out.push("\n## Findings Summary\n\n")
-    let sc = r.severity_counts
-    out.push("- Critical: ${sc.critical}\n- High: ${sc.high}\n- Medium: ${sc.medium}\n- Low: ${sc.low}\n- Info: ${sc.info}\n")
-    out.push("\n## Categories\n\n")
-    for c in r.categories {
-        let cat_score: u64 = 0
-        let cat_max: u64 = 0
-        for ch in c.checks { cat_score += ch.points; cat_max += ch.max_points }
-        out.push("- **${c.name}**: $cat_score/$cat_max\n")
-    }
-    out.push("\n## Top Findings\n\n")
-    if r.findings.len() == 0 {
-        out.push("- No findings detected.\n")
-    } else {
-        let shown = std.num.min(r.findings.len(), 10)
-        for i in 0..shown {
-            let f = r.findings[i]
-            let loc = if f.file_path.len() > 0 { " (`${f.file_path}`)" } else { "" }
-            out.push("- **${f.severity.label()}** ${f.title}$loc\n")
-            out.push("  - ${f.description}\n")
-            if f.remediation.len() > 0 { out.push("  - Remediation: ${f.remediation}\n") }
+    for c in clean_path(s).chars() {
+        if c == '&' { out.push("&amp;") }
+        else if c == '<' { out.push("&lt;") }
+        else if c == '>' { out.push("&gt;") }
+        else if c == '@' { out.push("&#64;") }
+        else if c == '#' { out.push("&#35;") }
+        else if c == ':' { out.push("&#58;") }
+        else if c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' || c == '(' || c == ')' || c == '|' || c == '~' || c == '!' {
+            out.push("\\")
+            out.push_scalar(c)
         }
+        else { out.push_scalar(c) }
     }
-    out.push("\n---\n${maturity_note()}\n")
+    out
+}
+
+pub fn Report.markdown(r: Report) -> str {
+    let out = ""
+    let d = r.decision
+    out.push("## Blood scan: ${d.headline()}\n\n")
+    out.push("**Gate:** ${gate_words(d.gate)} · **Confidence:** ${d.confidence.label()} · **Checked:** ${r.files_checked} of ${r.files_seen} files\n\n")
+    if !r.complete { out.push("**Partial scan.** Part of the project was not checked.\n\n") }
+    for reason in d.reasons { out.push("- ${md_text(reason)}\n") }
+    if !d.reasons.is_empty() { out.push("\n") }
+    out.push("| Part | Points | Weight |\n| --- | --- | --- |\n")
+    for x in d.dimensions {
+        let mark = if x.possible == 0 { "not applicable" } else { "${x.earned} of ${x.possible}" }
+        out.push("| ${x.dimension.title()} | $mark | ${x.dimension.weight()} |\n")
+    }
+    if r.findings.is_empty() {
+        out.push("\nNo findings.\n")
+    } else {
+        out.push("\n### Findings (${r.findings.len()})\n\n| Severity | Rule | Place | What |\n| --- | --- | --- | --- |\n")
+        let shown: u64 = 0
+        for f in r.findings {
+            if shown == TEXT_FINDINGS { break }
+            shown += 1
+            let extra = if !f.test_reason.is_empty() { " (test code)" } else if f.suppression is .Some(_) { " (${accepted_note(f)}; still counts in the score)" } else { "" }
+            out.push("| ${f.severity.label()} | ${md_text(f.rule_id)} | ${md_text(f.place())} | ${md_text("${f.message}$extra")} |\n")
+        }
+        if r.findings.len() > shown { out.push("\n${r.findings.len() - shown} more not shown. The JSON report has all of them.\n") }
+    }
+    if !r.gaps.is_empty() {
+        out.push("\n### Not checked\n\n")
+        for g in r.gaps { out.push("- ${g.reason.label()}: ${g.count}${if g.reason.required() { ", makes the scan partial" } else { "" }}. ${md_text(g.reason.meaning())}\n") }
+    }
+    out.push("\n$TOOL_NAME $TOOL_VERSION, rules $RULESET_VERSION. A static check of the files, not a security audit.\n")
     out
 }

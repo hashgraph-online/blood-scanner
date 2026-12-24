@@ -1,5 +1,5 @@
 /// Core smoke tests for model, snapshot helpers, patterns and scoring.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 /// A minimal healthy-project snapshot for reuse in tests.
 pub fn healthy_snapshot() -> Snapshot {

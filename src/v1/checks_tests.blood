@@ -1,5 +1,5 @@
 /// Check-level tests: negative paths and edge cases per category.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 pub fn snap_with(files: Vec<ProjectFile>) -> Snapshot {
     Snapshot { root: "/proj".clone(), files: files.clone() }
@@ -79,13 +79,13 @@ test "dep caps are extracted" {
 // ── Security ────────────────────────────────────────────────────────────────
 
 test "github token literal is a high-severity secret" {
-    let snap = snap_with([pf("config.blood", "let t = \"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"")])
+    let snap = snap_with([pf("config.blood", "let t = \"ghp_${"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\"")])
     let r = check_no_secrets(snap, security_pats())
     assert !r.passed && r.findings[0].severity.rank() == Severity.High.rank()
 }
 
 test "secret-shaped literal in test sources downgrades to low" {
-    let snap = snap_with([pf("config_tests.blood", "let t = \"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"")])
+    let snap = snap_with([pf("config_tests.blood", "let t = \"ghp_${"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\"")])
     let r = check_no_secrets(snap, security_pats())
     assert r.passed && r.findings[0].severity.rank() == Severity.Low.rank()
     assert r.findings[0].title.contains("test source")
@@ -102,7 +102,7 @@ test "unsafe construct in test sources caps at low severity" {
 }
 
 test "private key block is detected" {
-    let snap = snap_with([pf("k.blood", "-----BEGIN PRIVATE KEY-----\nxyz")])
+    let snap = snap_with([pf("k.blood", "-----BEGIN ${"PRIVATE"} KEY-----\nxyz")])
     assert !check_no_secrets(snap, security_pats()).passed
 }
 

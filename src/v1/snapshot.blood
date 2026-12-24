@@ -1,7 +1,7 @@
 /// Project snapshot: the static, read-only view of a scanned directory.
 /// All checks run against this in-memory picture so scanning never executes
 /// or mutates anything in the target project.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 /// Largest single file read into memory; bigger files are counted as skipped.
 pub const MAX_FILE_BYTES: u64 = 1_048_576

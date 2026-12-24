@@ -1,7 +1,7 @@
 /// Ecosystem manifest checks: the reusable `blood-resource.json` spec from
 /// awesome-blood. Author-supplied metadata is validated for shape and honesty but
 /// treated as unverified.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 /// Sub-objects of the v1 resource manifest (only fields the checks need).
 @derive(std.Json)

@@ -1,0 +1,7 @@
+/// Every built-in pattern compiles.
+namespace blood_scanner
+
+test "every pattern compiles" {
+    let all = Patterns.compile()?
+    assert all.secrets.len() > 10
+}

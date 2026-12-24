@@ -1,0 +1,142 @@
+/// `blood-scan-score.v2`: six weighted parts, then caps that a good average cannot undo.
+namespace blood_scanner
+
+pub const SCORE_VERSION: str = "blood-scan-score.v2"
+
+@derive(Copy, Eq)
+pub enum Gate {
+    Clear,
+    Review,
+    Blocked,
+    Unknown,
+}
+
+pub fn Gate.label(g: Gate) -> str {
+    match g {
+        .Clear => "clear",
+        .Review => "review",
+        .Blocked => "blocked",
+        .Unknown => "unknown",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Confidence {
+    High,
+    Medium,
+    Low,
+}
+
+pub fn Confidence.label(c: Confidence) -> str {
+    match c {
+        .High => "high",
+        .Medium => "medium",
+        .Low => "low",
+    }
+}
+
+pub struct DimensionScore {
+    pub dimension: Dimension,
+    pub earned: u64,
+    /// 0 when no rule in this part applies. The part is then left out of the score.
+    pub possible: u64,
+}
+
+pub struct Decision {
+    pub gate: Gate,
+    /// `.None` when nothing applied or part of the project was not checked.
+    pub score: Option<u64>,
+    pub grade: Option<str>,
+    pub confidence: Confidence,
+    pub reasons: Vec<str>,
+    pub dimensions: Vec<DimensionScore>,
+}
+
+pub const HIGH_CAP: u64 = 69
+
+pub fn grade_of(score: u64) -> str {
+    if score >= 90 { "A" } else if score >= 80 { "B" } else if score >= 70 { "C" } else if score >= 60 { "D" } else { "F" }
+}
+
+/// Points per part. Rules that did not apply are left out.
+priv fn dimension_scores(results: [RuleResult]) -> Vec<DimensionScore> {
+    let table = rule_table()
+    let out: Vec<DimensionScore> = []
+    for d in DIMENSIONS {
+        let earned: u64 = 0
+        let possible: u64 = 0
+        for r in results {
+            for t in table {
+                if t.id != r.rule_id || t.dimension != d { continue }
+                match r.outcome {
+                    .Passed => {
+                        earned += t.points
+                        possible += t.points
+                    },
+                    .Failed | .NotRun => possible += t.points,
+                    .NotApplicable => (),
+                }
+            }
+        }
+        out.push(DimensionScore { dimension: d, earned, possible })
+    }
+    out
+}
+
+/// Weighted total from 0 to 100, rounded down. `.None` when no rule was actually answered.
+priv fn weighted(dims: [DimensionScore], results: [RuleResult]) -> Option<u64> {
+    let answered = false
+    for r in results {
+        if r.outcome is .Passed || r.outcome is .Failed { answered = true }
+    }
+    if !answered { return .None }
+    // Whole numbers over one shared denominator, so only the final result is rounded.
+    let shared: u64 = 1
+    for d in dims { if d.possible > 0 { shared *= d.possible } }
+    let sum: u64 = 0
+    let weights: u64 = 0
+    for d in dims {
+        if d.possible == 0 { continue }
+        sum += d.dimension.weight() * d.earned * (shared / d.possible)
+        weights += d.dimension.weight()
+    }
+    if weights == 0 { .None } else { .Some(sum * 100 / (weights * shared)) }
+}
+
+/// Turns rule results and findings into a decision. `unmet` names required rules or policies that
+/// failed.
+pub fn decide(results: [RuleResult], findings: [Finding], complete: bool, narrow: bool, unmet: [str]) -> Decision {
+    let dims = dimension_scores(results)
+    let score = weighted(dims, results)
+    let critical: u64 = 0
+    let high: u64 = 0
+    for f in findings {
+        if f.severity is .Critical { critical += 1 }
+        if f.severity is .High { high += 1 }
+    }
+    let reasons: Vec<str> = []
+    let gate = Gate.Clear
+    if high > 0 {
+        gate = .Review
+        reasons.push("${high} high severity finding(s). The score cannot be above $HIGH_CAP.")
+        if score is .Some(s) { score = .Some(std.num.min(s, HIGH_CAP)) }
+    }
+    if !complete {
+        gate = .Unknown
+        reasons.push("Partial scan. Part of the project was not checked, so there is no grade.")
+        score = .None
+    } else if score is .None {
+        gate = .Unknown
+        reasons.push("No check applied to this project.")
+    }
+    if critical > 0 || unmet.len > 0 {
+        gate = .Blocked
+        score = .Some(0)
+        if critical > 0 { reasons.push("${critical} critical finding(s).") }
+        for u in unmet { reasons.push("Required check failed: $u.") }
+    }
+    let confidence = if !complete { Confidence.Low } else if narrow { Confidence.Medium } else { Confidence.High }
+    let grade: Option<str> = .None
+    if complete && score is .Some(s) { grade = .Some(grade_of(s)) }
+    Decision { gate, score, grade, confidence, reasons, dimensions: dims }
+}

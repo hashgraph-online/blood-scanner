@@ -1,60 +1,138 @@
-/// Command parsing and full scans through in-memory services.
+/// Flags, exit codes and files written by the command.
 namespace blood_scanner_cli
 
-// ── CLI parse ───────────────────────────────────────────────────────────────
+const GOOD: str = "/// Demo.\nPackage {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.22\"\n    src: \"src\"\n}\n"
 
-test "scan subcommand parses all flags" {
-    let a: ScannerCmd = cli.parse<ScannerCmd>(["scan", "some/dir", "--format", "json", "--min-score", "80", "--fail-on-severity", "high", "--strict", "--baseline", "b.txt", "-o", "out.json"])?
-    match a {
-        ScannerCmd.Scan { target, format, output, min_score, fail_on_severity, strict, baseline } => {
-            assert target == "some/dir"
-            assert format == "json"
-            assert min_score == 80
-            assert fail_on_severity == "high"
-            assert strict
-            match output {
-                .Some(o) => assert o == "out.json",
-                .None => assert false,
-            }
-            match baseline {
-                .Some(b) => assert b == "b.txt",
-                .None => assert false,
-            }
-        },
+/// A project folder with nothing to report.
+fn project() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/work/demo/src")?
+    std.sys.write_text("/work/demo/package.blood", GOOD)?
+    std.sys.write_text("/work/demo/README.md", "# Demo\n")?
+    std.sys.write_text("/work/demo/LICENSE", "MIT License\n")?
+    std.sys.write_text("/work/demo/SECURITY.md", "# Security\n")?
+    std.sys.write_text("/work/demo/.gitignore", ".blood/\n")?
+    std.sys.write_text("/work/demo/src/demo.blood", "namespace demo\n\npub fn one() -> u64 { 1 }\n\ntest \"one\" { assert one() == 1 }\n")?
+}
+
+fn planted() -> str { "ghp_${"Zk3vQ8sT1xW6bN4mR7cY2dF5gH9jL0pAeUiO"}" }
+
+fn leak() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("/work/demo/src/leak.blood", "namespace demo\n\nconst K: str = \"${planted()}\"\n")?
+}
+
+/// The exit code of a scan, whether it ends normally or with a message.
+fn code(q: ScanRequest) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try { run_scan(q)? } catch {
+        CliError { code, .. } => code,
     }
 }
 
-// ── End-to-end via in-memory services ───────────────────────────────────────
+fn req() -> ScanRequest { ScanRequest { target: "/work/demo" } }
 
-test "run_scan end-to-end on MemFs returns gate failure on low score" {
+test "exit 0 when nothing fails" {
     provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
-        std.sys.Fs.make_dir_all("/t")?
-        std.sys.write_text("/t/package.blood", "Package { name: \"x\" }\n")?
-        std.sys.write_text("/t/leak.blood", "let k = \"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"")?
-        let rc = run_scan("/t", "json", .None, 90, "none", false, .None)?
-        assert rc == 1
+        project()?
+        assert code(req()) == PASSED
+        assert code(ScanRequest { target: "/work/demo", min_score: 90, fail_on_severity: "info", strict: true }) == PASSED
     }
 }
 
-test "run_scan passes a clean project" {
+test "exit 1 when a chosen limit fails" {
     provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
-        std.sys.Fs.make_dir_all("/t")?
-        std.sys.write_text("/t/package.blood", "Package { name: \"demo\" version: \"0.1.0\" toolchain: \"0.0.22\" }\n")?
-        std.sys.write_text("/t/main.blood", "namespace demo\n")?
-        let rc = run_scan("/t", "text", .None, 0, "none", false, .None)?
-        assert rc == 0
+        project()?
+        leak()?
+        assert code(req()) == PASSED
+        assert code(ScanRequest { target: "/work/demo", min_score: 70 }) == POLICY_FAILED
+        assert code(ScanRequest { target: "/work/demo", fail_on_severity: "high" }) == POLICY_FAILED
+        assert code(ScanRequest { target: "/work/demo", fail_on_severity: "critical" }) == PASSED
+        assert code(ScanRequest { target: "/work/demo", strict: true }) == POLICY_FAILED
     }
 }
 
-test "run_scan rejects bad format and missing dir" {
+test "exit 2 on bad usage" {
     provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
-        let bad_fmt = try { run_scan("/t", "yaml", .None, 0, "none", false, .None)?; 99u8 } catch {
-            CliError { .. } => 2,
+        project()?
+        assert code(ScanRequest { target: "/work/nothing" }) == BAD_USAGE
+        assert code(ScanRequest { target: "/work/demo", format: "yaml" }) == BAD_USAGE
+        assert code(ScanRequest { target: "/work/demo", fail_on_severity: "hgih" }) == BAD_USAGE
+        assert code(ScanRequest { target: "/work/demo", min_score: 101 }) == BAD_USAGE
+        assert code(ScanRequest { target: "/work/demo", reports: ["json"] }) == BAD_USAGE
+        assert code(ScanRequest { target: "/work/demo", reports: ["yaml=/work/x"] }) == BAD_USAGE
+        assert code(ScanRequest { target: "/work/demo", options: blood_scanner.ScanOptions { commit: "main" } }) == BAD_USAGE
+        assert code(ScanRequest { target: "/work/demo", options: blood_scanner.ScanOptions { repository: "http://a.example" } }) == BAD_USAGE
+        assert code(ScanRequest { target: "/work/demo", options: blood_scanner.ScanOptions { package_path: "../x" } }) == BAD_USAGE
+        assert code(ScanRequest { target: "/work/demo", options: blood_scanner.ScanOptions { profile: .FirstParty } }) == BAD_USAGE
+    }
+}
+
+test "exit 3 when part of the project was not checked" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        project()?
+        std.sys.Fs.make_dir_all("/work/demo/.github/workflows")?
+        std.sys.write_text("/work/demo/.github/workflows/ci.yml", "a: [\n")?
+        assert code(req()) == PARTIAL_SCAN
+        assert code(ScanRequest { target: "/work/demo", min_score: 1 }) == PARTIAL_SCAN
+        assert std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).contains("Partial scan")
+        assert !std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).contains("/100")
+    }
+}
+
+test "exit 3 when there is nothing to check" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/work/demo")?
+        assert code(req()) == PARTIAL_SCAN
+    }
+}
+
+test "exit 4 when a report cannot be written" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        assert code(ScanRequest { target: "/work/demo", output: .Some("/no/such/folder/report.json") }) == SCANNER_ERROR
+        assert code(ScanRequest { target: "/work/demo", reports: ["json=/no/such/folder/report.json"] }) == SCANNER_ERROR
+    }
+}
+
+test "a missing or broken baseline is an error" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        assert code(ScanRequest { target: "/work/demo", baseline: .Some("/work/none.toml") }) == BAD_USAGE
+        std.sys.write_text("/work/old", "HARDCODED_SECRET:src/leak.blood\n")?
+        assert code(ScanRequest { target: "/work/demo", baseline: .Some("/work/old") }) == BAD_USAGE
+    }
+}
+
+test "an accepted finding passes locally and still lowers the score" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        leak()?
+        std.sys.write_text("/work/ok.toml", "[[suppress]]\nrule = \"HARDCODED_SECRET\"\npath = \"src/leak.blood\"\nreason = \"Revoked\"\nowner = \"demo\"\nexpires = \"2999-01-01\"\n")?
+        let q = ScanRequest { target: "/work/demo", baseline: .Some("/work/ok.toml"), min_score: 90, fail_on_severity: "high", strict: true, reports: ["json=/work/r.json"] }
+        assert code(q) == PASSED
+        let doc = std.json.Value.parse(std.sys.Fs.read_text("/work/r.json")?)?
+        let score: u64 = doc.get("decision")?.get("score")?.as_u64() ?? 100
+        assert score <= 69
+    }
+}
+
+test "neither a credential nor the folder on disk reaches any report" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        project()?
+        leak()?
+        for format in ["text", "json", "markdown", "sarif"] {
+            let _ = code(ScanRequest { target: "/work/demo", format: format.clone(), reports: ["$format=/work/out"] })
+            let file = std.sys.Fs.read_text("/work/out")?
+            assert file.contains("HARDCODED")
+            assert !file.contains(planted()) && !file.contains("Zk3vQ8")
+            assert !file.contains("/work")
         }
-        assert bad_fmt == 2
-        let missing = try { run_scan("/nope", "text", .None, 0, "none", false, .None)?; 99u8 } catch {
-            CliError { .. } => 2,
-        }
-        assert missing == 2
+        let printed = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+        assert !printed.contains("Zk3vQ8") && !printed.contains("/work")
     }
+}
+
+test "flags reach the request" {
+    let cmd = cli.parse<ScannerCmd>(["scan", ".", "--report", "json=a", "--report", "sarif=b", "--min-score", "80", "--baseline", "x"])?
+    let ScannerCmd.Scan { report, min_score, baseline, schema, profile, .. } = cmd
+    assert report.len() == 2 && min_score == 80 && baseline == Option.Some("x")
+    assert schema == "v2" && profile == "default"
 }

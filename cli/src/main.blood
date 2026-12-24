@@ -1,9 +1,8 @@
-/// blood-scanner CLI: `scan <dir>` with plugin-scanner-compatible flags,
-/// formats and exit codes.
+/// The `blood-scanner` command.
 namespace blood_scanner_cli
 
 @derive(cli.Command)
-@cli.Command(name: "blood-scanner", about: "Static security scanner and trust scoring for Blood projects", version: "0.1.0")
+@cli.Command(name: "blood-scanner", about: "Static checks and a trust score for Blood projects", version: "0.2.0")
 pub enum ScannerCmd {
     /// Scan a Blood project directory
     Scan {
@@ -13,123 +12,262 @@ pub enum ScannerCmd {
         /// Output format: text, json, markdown, sarif
         @cli.Command(long: "format", default: "text", value_name: "FMT")
         format: str,
-        /// Write the report to this file as well
+        /// Also write the report to this file
         @cli.Command(long: "output", short: "o", value_name: "FILE")
         output: Option<str>,
-        /// Fail if the score is below this threshold (0-100)
+        /// Also write a report as FMT=FILE; can be given more than once
+        @cli.Command(long: "report", value_name: "FMT=FILE")
+        report: Vec<str>,
+        /// Fail if the score is below this number (0-100)
         @cli.Command(long: "min-score", default: "0", value_name: "N")
         min_score: u64,
-        /// Fail if any finding meets or exceeds this severity
+        /// Fail if any finding has this severity or a higher one
         @cli.Command(long: "fail-on-severity", default: "none", value_name: "SEV")
         fail_on_severity: str,
-        /// Fail when any finding is present
+        /// Fail when there is any finding
         @cli.Command(long: "strict")
         strict: bool,
-        /// Baseline suppression file (RULE_ID or RULE_ID:path-substring per line)
+        /// TOML file of accepted findings; they still count in the score
         @cli.Command(long: "baseline", value_name: "FILE")
         baseline: Option<str>,
+        /// Rule profile: default or first-party
+        @cli.Command(long: "profile", default: "default", value_name: "NAME")
+        profile: str,
+        /// Repository to record in the report
+        @cli.Command(long: "repository", default: "", value_name: "URL")
+        repository: str,
+        /// Commit to record in the report
+        @cli.Command(long: "commit", default: "", value_name: "SHA")
+        commit: str,
+        /// Path of the package inside the repository, to record in the report
+        @cli.Command(long: "package-path", default: "", value_name: "PATH")
+        package_path: str,
+        /// Commit of the scanner itself, to record in the report
+        @cli.Command(long: "tool-commit", default: "", value_name: "SHA")
+        tool_commit: str,
+        /// Report format version: v2, or v1 until the next minor release
+        @cli.Command(long: "schema", default: "v2", value_name: "VERSION")
+        schema: str,
     },
 }
 
-/// Validates the `--format` value.
-priv fn valid_format(f: str) -> bool {
-    f == "text" || f == "json" || f == "markdown" || f == "sarif"
-}
+pub const PASSED: u8 = 0
+pub const POLICY_FAILED: u8 = 1
+pub const BAD_USAGE: u8 = 2
+pub const PARTIAL_SCAN: u8 = 3
+pub const SCANNER_ERROR: u8 = 4
 
-/// Error text reported to stderr with exit code 2.
+/// A message for stderr and the exit code that goes with it.
 pub struct CliError {
-    message: str,
+    pub message: str,
+    pub code: u8 = BAD_USAGE,
 }
 
-/// Runs a scan and returns the process exit code:
-/// 0 pass, 1 gate failure (score/severity/strict), 2 usage or IO error.
-pub fn run_scan(target: str, format: str, output: Option<str>, min_score: u64, fail_on_severity: str, strict: bool, baseline: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { CliError } {
-    if !valid_format(format) {
-        fail CliError { message: "invalid --format \"$format\" (expected text, json, markdown or sarif)" }
+pub struct ScanRequest {
+    pub target: str,
+    pub format: str = "text",
+    pub output: Option<str> = .None,
+    pub reports: Vec<str> = [],
+    pub min_score: u64 = 0,
+    pub fail_on_severity: str = "none",
+    pub strict: bool = false,
+    pub baseline: Option<str> = .None,
+    pub options: blood_scanner.ScanOptions = blood_scanner.ScanOptions {},
+}
+
+priv fn render(r: blood_scanner.Report, format: str) -> str {
+    match format {
+        "json" => r.json(),
+        "sarif" => r.sarif(),
+        "markdown" => r.markdown(),
+        _ => r.text(),
     }
-    let threshold = if fail_on_severity == "none" { blood_scanner.Severity.Info } else {
-        match blood_scanner.severity_from_text(fail_on_severity) {
-            .Some(s) => s,
-            .None => fail CliError { message: "invalid --fail-on-severity \"$fail_on_severity\"" },
+}
+
+/// A commit is a full hash or nothing. A repository is a plain web address.
+priv fn check_identity(o: blood_scanner.ScanOptions) fails { CliError } {
+    for (flag, value) in [("--commit", o.commit.clone()), ("--tool-commit", o.tool_commit.clone())] {
+        if value.is_empty() { continue }
+        let good = value.len() == 40
+        for i in 0..value.len() {
+            let b = value.byte(i)
+            if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { good = false }
+        }
+        if !good { fail CliError { message: "$flag needs a full 40-character commit hash" } }
+    }
+    let repo = o.repository
+    if !repo.is_empty() && (!repo.starts_with("https://") || repo.contains("@") || repo.contains("?") || repo.contains("#") || blood_scanner.clean_path(repo) != repo) {
+        fail CliError { message: "--repository needs a plain https address" }
+    }
+    let path = o.package_path
+    if path.starts_with("/") || path.contains("..") || path.contains("\\") || blood_scanner.clean_path(path) != path {
+        fail CliError { message: "--package-path needs a path inside the repository" }
+    }
+}
+
+priv fn write_file(path: str, body: str) needs { std.sys.Fs } fails { CliError } {
+    try { std.sys.write_text(path, body)? } catch {
+        std.sys.IoError { .. } => fail CliError { message: "cannot write the report to \"$path\"", code: SCANNER_ERROR },
+    }
+}
+
+/// Whether `path` lies inside `folder`, after links are followed.
+priv fn lies_inside(path: str, folder: str) -> bool needs { std.sys.Fs } {
+    let real = try std.sys.Fs.resolve(path)
+    let root = try std.sys.Fs.resolve(folder)
+    match real {
+        .Ok(p) => match root {
+            .Ok(f) => f == "/" || p.starts_with("$f/"),
+            .Err(_) => true,
+        },
+        .Err(_) => true,
+    }
+}
+
+/// Runs a scan and returns the exit code.
+pub fn run_scan(q: ScanRequest) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let formats = ["text", "json", "markdown", "sarif"]
+    let known = false
+    for f in formats { if f == q.format { known = true } }
+    if !known { fail CliError { message: "invalid --format \"${q.format}\" (expected text, json, markdown or sarif)" } }
+    let extra: Vec<(str, str)> = []
+    for item in q.reports {
+        let at = std.text.find(item, "=") ?? 0
+        let name = item[0..at].clone()
+        let path = item[at + 1..item.len()].clone()
+        let ok = false
+        for f in formats { if f == name { ok = true } }
+        if !ok || path.is_empty() { fail CliError { message: "--report needs FMT=FILE, with text, json, markdown or sarif as FMT" } }
+        extra.push((name, path))
+    }
+    let threshold: Option<blood_scanner.Severity> = .None
+    if q.fail_on_severity != "none" {
+        threshold = blood_scanner.Severity.parse(q.fail_on_severity)
+        if threshold is .None { fail CliError { message: "invalid --fail-on-severity \"${q.fail_on_severity}\"" } }
+    }
+    if q.min_score > 100 { fail CliError { message: "--min-score must be between 0 and 100" } }
+    check_identity(q.options)?
+
+    // A missing or broken baseline is an error. Skipping it would hide a typing mistake.
+    let accepted: Option<str> = .None
+    if q.baseline is .Some(path) {
+        accepted = .Some(try { std.sys.Fs.read_text(path)? } catch {
+            _ => fail CliError { message: "cannot read the baseline file \"$path\"" },
+        })
+    }
+
+    let wall = std.sys.Clock.wall().ns
+    let options = q.options.clone()
+    options.now_ns = if wall < 0 { 0 } else { wall.to_u64() }
+    let snap = try { blood_scanner.collect_snapshot(q.target)? } catch {
+        std.sys.IoError { .. } => fail CliError { message: "cannot read target directory \"${q.target}\"" },
+    }
+    if options.profile is .FirstParty {
+        let core = false
+        if snap.enclosing is .Some(e) { core = e.is_toolchain }
+        if !core { fail CliError { message: "--profile first-party only fits a package inside the Blood compiler's own workspace" } }
+    }
+    let r = try { blood_scanner.scan_snapshot(move snap, options)? } catch {
+        blood_scanner.ScanFault { why } => fail CliError { message: "scanner error: $why", code: SCANNER_ERROR },
+    }
+    if accepted is .Some(text) {
+        let path = q.baseline ?? ""
+        try { r.accept(text, lies_inside(path, q.target))? } catch {
+            blood_scanner.SuppressionRefused { why } => fail CliError { message: "baseline \"$path\": $why" },
+        }
+        if r.policy is .Some(p) {
+            if p.expired > 0 { std.sys.Stdio.eprintln("baseline: ${p.expired} entry(ies) are past their end date and were not used") }
+            if p.unused > 0 { std.sys.Stdio.eprintln("baseline: ${p.unused} entry(ies) matched nothing") }
         }
     }
-    if min_score > 100 {
-        fail CliError { message: "--min-score must be between 0 and 100" }
-    }
 
-    // Wall-clock nanoseconds for the report timestamp: `Clock.now()` is the
-    // monotonic clock, which renders as a 1970 date in scan reports.
-    let wall = std.sys.Clock.wall().ns
-    let now_ns = if wall < 0 { 0u64 } else { wall.to_u64() }
-    let report = try {
-        blood_scanner.scan_directory(target, now_ns)?
-    } catch {
-        std.sys.IoError { .. } => fail CliError { message: "cannot read target directory \"$target\"" },
-    }
-
-    match blood_scanner.load_baseline(baseline) {
-        .Some(btext) => {
-            let n = blood_scanner.apply_baseline(mut report, btext)
-            if n > 0 { std.sys.Stdio.eprintln("baseline: ${n} finding(s) suppressed") }
-        },
-        .None => (),
-    }
-
-    let body = try {
-        if format == "json" { blood_scanner.format_json(report)? }
-        else if format == "sarif" { blood_scanner.format_sarif(report)? }
-        else if format == "markdown" { blood_scanner.format_markdown(report) }
-        else { blood_scanner.format_text(report) }
-    } catch {
-        std.json.Bad { .. } => fail CliError { message: "failed to render $format report" },
-    }
-
+    let body = render(r, q.format)
     try {
         std.sys.Stdio.write_out(body)?
-        std.sys.Stdio.write_out("\n")?
+        if !body.ends_with("\n") { std.sys.Stdio.write_out("\n")? }
     } catch {
-        std.sys.IoError { .. } => fail CliError { message: "failed to write report to stdout" },
+        std.sys.IoError { .. } => fail CliError { message: "cannot write the report to stdout", code: SCANNER_ERROR },
     }
+    if q.output is .Some(path) { write_file(path, body)? }
+    for (name, path) in extra { write_file(path, render(r, name))? }
+    judge(r, q, threshold)
+}
 
-    match output {
-        .Some(path) => {
-            try {
-                std.sys.write_text(path, body)?
-            } catch {
-                std.sys.IoError { .. } => fail CliError { message: "cannot write report to \"$path\"" },
+/// Turns a report into an exit code. Accepted findings are left out here and only here.
+priv fn judge(r: blood_scanner.Report, q: ScanRequest, threshold: Option<blood_scanner.Severity>) -> u8 needs { std.sys.Stdio } {
+    let open = r.open_findings()
+    let local = r.local_decision()
+    let failed = false
+    if threshold is .Some(limit) {
+        let n: u64 = 0
+        for f in open { if f.severity.rank() >= limit.rank() { n += 1 } }
+        if n > 0 {
+            std.sys.Stdio.eprintln("Failed: $n finding(s) at \"${q.fail_on_severity}\" or above.")
+            failed = true
+        }
+    }
+    if q.strict && !open.is_empty() {
+        std.sys.Stdio.eprintln("Failed: strict mode allows no findings and there are ${open.len()}.")
+        failed = true
+    }
+    if local.gate is .Blocked {
+        std.sys.Stdio.eprintln("Failed: a critical finding blocks this project.")
+        failed = true
+    }
+    if q.min_score > 0 {
+        if local.score is .Some(s) {
+            if s < q.min_score {
+                let note = if open.len() < r.findings.len() { " with accepted findings left out" } else { "" }
+                std.sys.Stdio.eprintln("Failed: the score$note is below ${q.min_score}.")
+                failed = true
             }
-            std.sys.Stdio.eprintln("Report written to $path")
-        },
-        .None => (),
+        }
     }
-
-    if report.score < min_score {
-        std.sys.Stdio.eprintln("Score ${report.score} is below threshold $min_score")
-        return 1
+    if failed { return POLICY_FAILED }
+    if !r.complete {
+        std.sys.Stdio.eprintln("Partial scan: part of the project was not checked, so it did not pass.")
+        return PARTIAL_SCAN
     }
-    if fail_on_severity != "none" && blood_scanner.severity_gate_failed(report.findings, threshold) {
-        std.sys.Stdio.eprintln("Findings met or exceeded the \"$fail_on_severity\" severity threshold.")
-        return 1
+    if r.decision.gate is .Unknown {
+        std.sys.Stdio.eprintln("No result: there is nothing here to check.")
+        return PARTIAL_SCAN
     }
-    if strict && report.findings.len() > 0 {
-        std.sys.Stdio.eprintln("Strict mode failed because findings were present.")
-        return 1
+    if q.min_score > 0 && local.score is .None {
+        std.sys.Stdio.eprintln("Failed: there is no score to compare with ${q.min_score}.")
+        return POLICY_FAILED
     }
-    0
+    PASSED
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let cmd: ScannerCmd = try { cli.try_parse_env_as<ScannerCmd>("blood-scanner", blood_scanner.TOOL_VERSION)? } catch {
         u => return cli.report(u),
     }
-    match cmd {
-        ScannerCmd.Scan { target, format, output, min_score, fail_on_severity, strict, baseline } => {
-            try { run_scan(target, format, output, min_score, fail_on_severity, strict, baseline)? } catch {
-                CliError { message } => {
-                    std.sys.Stdio.eprintln("blood-scanner: $message")
-                    2
-                },
+    let ScannerCmd.Scan { target, format, output, report, min_score, fail_on_severity, strict, baseline, profile, repository, commit, package_path, tool_commit, schema } = cmd
+    try {
+        if schema == "v1" {
+            if !report.is_empty() || profile != "default" || !repository.is_empty() || !commit.is_empty() || !package_path.is_empty() || !tool_commit.is_empty() {
+                fail CliError { message: "--schema v1 does not support --report, --profile, --repository, --commit, --package-path or --tool-commit" }
             }
+            std.sys.Stdio.eprintln("--schema v1 is deprecated and goes away in the next minor release")
+            run_v1(target, format, output, min_score, fail_on_severity, strict, baseline)?
+        } else if schema != "v2" {
+            fail CliError { message: "invalid --schema \"$schema\" (expected v2 or v1)" }
+        } else {
+            let chosen = match profile {
+                "default" => blood_scanner.Profile.Default,
+                "first-party" => blood_scanner.Profile.FirstParty,
+                _ => fail CliError { message: "invalid --profile \"$profile\" (expected default or first-party)" },
+            }
+            run_scan(ScanRequest {
+                target, format, output, reports: report, min_score, fail_on_severity, strict, baseline,
+                options: blood_scanner.ScanOptions { profile: chosen, repository, commit, package_path, tool_commit },
+            })?
+        }
+    } catch {
+        CliError { message, code } => {
+            std.sys.Stdio.eprintln("blood-scanner: $message")
+            code
         },
     }
 }

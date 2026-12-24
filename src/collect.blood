@@ -1,0 +1,418 @@
+/// Reads a project folder into memory and counts everything it could not read. Files are read
+/// one time, links are never followed, and nothing in the project is run.
+namespace blood_scanner
+
+/// Largest Blood source or manifest read.
+pub const MAX_SOURCE_BYTES: u64 = 4_194_304
+/// Largest other text file read.
+pub const MAX_TEXT_BYTES: u64 = 1_048_576
+pub const MAX_FILES: u64 = 100_000
+pub const MAX_TOTAL_BYTES: u64 = 536_870_912
+pub const MAX_DEPTH: u64 = 64
+/// Example paths listed for each kind of gap. The count is always complete.
+pub const MAX_GAP_EXAMPLES: u64 = 10
+
+/// Why part of a project was not checked.
+@derive(Copy, Eq)
+pub enum GapReason {
+    UnreadableFolder,
+    UnreadableFile,
+    DepthLimit,
+    FileLimit,
+    LargeSource,
+    LargeFile,
+    SourceNotText,
+    NotText,
+    Binary,
+    Link,
+    OutsideLink,
+    SpecialFile,
+    IgnoredFolder,
+    PackageStore,
+    UnreadManifest,
+    UnreadWorkflow,
+}
+
+pub const GAP_REASONS: [GapReason; 16] = [
+    .UnreadableFolder, .UnreadableFile, .DepthLimit, .FileLimit, .LargeSource, .LargeFile, .SourceNotText,
+    .NotText, .Binary, .Link, .OutsideLink, .SpecialFile, .IgnoredFolder, .PackageStore, .UnreadManifest,
+    .UnreadWorkflow,
+]
+
+pub fn GapReason.label(r: GapReason) -> str {
+    match r {
+        .UnreadableFolder => "unreadable-folder",
+        .UnreadableFile => "unreadable-file",
+        .DepthLimit => "depth-limit",
+        .FileLimit => "file-limit",
+        .LargeSource => "large-source",
+        .LargeFile => "large-file",
+        .SourceNotText => "source-not-text",
+        .NotText => "not-text",
+        .Binary => "binary-file",
+        .Link => "link",
+        .OutsideLink => "outside-link",
+        .SpecialFile => "special-file",
+        .IgnoredFolder => "ignored-folder",
+        .PackageStore => "package-store",
+        .UnreadManifest => "unread-manifest",
+        .UnreadWorkflow => "unread-workflow",
+    }
+}
+
+pub fn GapReason.meaning(r: GapReason) -> str {
+    match r {
+        .UnreadableFolder => "A folder could not be listed.",
+        .UnreadableFile => "A file could not be read.",
+        .DepthLimit => "Folders were nested deeper than the scanner follows.",
+        .FileLimit => "The project has more files or data than one scan reads.",
+        .LargeSource => "A Blood file, script or workflow is larger than the scanner reads.",
+        .LargeFile => "A data file is larger than the scanner reads.",
+        .SourceNotText => "A Blood file, script or workflow is not valid UTF-8.",
+        .NotText => "A file is not UTF-8 text.",
+        .Binary => "Binary files are counted, not inspected.",
+        .Link => "Links are not followed. Their targets are inside the project and checked there.",
+        .OutsideLink => "A link leads outside the project.",
+        .SpecialFile => "A device, socket or pipe was not opened.",
+        .IgnoredFolder => "In build and tool folders only Blood files are checked.",
+        .PackageStore => "The `.blood` store and the `.git` folder are not scanned.",
+        .UnreadManifest => "A package or workspace manifest could not be understood.",
+        .UnreadWorkflow => "A workflow file could not be understood.",
+    }
+}
+
+/// Whether this gap leaves the result incomplete. An incomplete scan gets no grade.
+pub fn GapReason.required(r: GapReason) -> bool {
+    match r {
+        .LargeFile | .NotText | .Binary | .Link | .SpecialFile | .IgnoredFolder | .PackageStore => false,
+        _ => true,
+    }
+}
+
+pub struct Gap {
+    pub reason: GapReason,
+    pub count: u64,
+    pub examples: Vec<str>,
+}
+
+pub struct ProjectFile {
+    pub path: str,
+    pub text: str,
+}
+
+/// The workspace around the scanned folder, when that folder is one of its members.
+pub struct Enclosing {
+    pub toolchain: str,
+    /// The workspace is the one the Blood compiler itself lives in.
+    pub is_toolchain: bool,
+    /// File names directly inside the workspace folder.
+    pub names: Vec<str> = [],
+    /// Its `.gitignore`, or "".
+    pub ignores: str = "",
+}
+
+pub struct Snapshot {
+    pub files: Vec<ProjectFile>,
+    pub gaps: Vec<Gap>,
+    pub files_seen: u64,
+    pub total_bytes: u64,
+    pub tree_digest: str,
+    /// Set when the scanned folder is a member of a larger workspace.
+    pub enclosing: Option<Enclosing>,
+    digest: std.crypto.Sha256,
+}
+
+pub fn Snapshot.empty() -> Snapshot {
+    Snapshot {
+        files: [], gaps: [], files_seen: 0, total_bytes: 0, tree_digest: "", enclosing: .None,
+        digest: std.crypto.Sha256.new(),
+    }
+}
+
+/// Builds a snapshot from text already in memory.
+pub fn snapshot_of(files: Vec<(str, str)>) -> Snapshot {
+    let snap = Snapshot.empty()
+    let ordered: Vec<(str, str)> = []
+    for f in files { ordered.push((f.0.clone(), f.1.clone())) }
+    ordered.sort_by_key(|f| f.0.clone())
+    for f in ordered {
+        snap.files_seen += 1
+        snap.note_file(f.0, f.1)
+        snap.files.push(ProjectFile { path: f.0.clone(), text: f.1.clone() })
+    }
+    snap.seal()
+    snap
+}
+
+pub fn Snapshot.gap(mut snap: Snapshot, reason: GapReason, path: str) {
+    for g in mut snap.gaps {
+        if g.reason == reason {
+            g.count += 1
+            if g.examples.len() < MAX_GAP_EXAMPLES { g.examples.push(clean_path(path)) }
+            return
+        }
+    }
+    snap.gaps.push(Gap { reason, count: 1, examples: [clean_path(path)] })
+}
+
+pub fn Snapshot.complete(snap: Snapshot) -> bool {
+    for g in snap.gaps {
+        if g.reason.required() { return false }
+    }
+    true
+}
+
+pub fn Snapshot.file(snap: Snapshot, path: str) -> Option<view ProjectFile> {
+    for f in snap.files {
+        if f.path == path { return .Some(f) }
+    }
+    .None
+}
+
+/// Adds one file to the tree digest: path, length and SHA-256 of the contents.
+priv fn Snapshot.note_file(mut snap: Snapshot, path: str, content: [u8]) {
+    let h = std.crypto.Sha256.new()
+    h.update(content)
+    snap.note("file", path, hex_of(h.finish()))
+}
+
+priv fn Snapshot.note(mut snap: Snapshot, kind: str, path: str, value: str) {
+    snap.digest.update("$kind\0$path\0$value\n")
+}
+
+priv fn Snapshot.seal(mut snap: Snapshot) {
+    let bytes = snap.digest.finish()
+    snap.tree_digest = "sha256:${hex_of(bytes)}"
+}
+
+/// Keeps control and direction-changing characters out of report text.
+pub fn clean_path(path: str) -> str {
+    let out = ""
+    for c in path.chars() {
+        let hidden = c < 32 || (c >= 127 && c < 160) || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E)
+            || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF
+        if hidden { out.push("?") } else { out.push_scalar(c) }
+    }
+    out
+}
+
+pub fn dir_name(path: str) -> str {
+    match last_slash(path) {
+        .Some(at) => path[0..at].clone(),
+        .None => "",
+    }
+}
+
+priv fn last_slash(path: str) -> Option<u64> {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' { return .Some(i) }
+    }
+    .None
+}
+
+pub fn base_name(path: str) -> str {
+    match last_slash(path) {
+        .Some(at) => path[at + 1..path.len()].clone(),
+        .None => path.clone(),
+    }
+}
+
+pub fn join_path(dir: str, leaf: str) -> str {
+    if dir.is_empty() { leaf.clone() } else { "$dir/$leaf" }
+}
+
+/// Folders of generated or installed files. Blood files in them are still checked.
+pub fn is_build_folder(name: str) -> bool {
+    match name {
+        "target" | "node_modules" | ".cache" | ".next" | "dist" | "coverage" | "__pycache__" | ".venv" | "venv" => true,
+        _ => false,
+    }
+}
+
+priv const BINARY_ENDINGS: [str; 38] = [
+    ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".avif", ".woff", ".woff2", ".ttf", ".eot", ".otf", ".zip",
+    ".tar", ".gz", ".xz", ".zst", ".bz2", ".7z", ".rar", ".wasm", ".pyc", ".so", ".dylib", ".a", ".o", ".pdf",
+    ".jar", ".class", ".exe", ".dll", ".bin", ".mp3", ".mp4", ".mov", ".webm", ".wav", ".lib",
+]
+
+pub fn is_binary_name(name: str) -> bool {
+    let low = name.lower()
+    for e in BINARY_ENDINGS {
+        if low.ends_with(e) { return true }
+    }
+    false
+}
+
+priv fn is_source_name(name: str) -> bool { name.ends_with(".blood") || name == "package.lock" }
+
+/// Where a link inside `dir` leads, as a project path. `.None` when it leaves the project.
+pub fn resolve_link(dir: str, target: str) -> Option<str> {
+    if target.starts_with("/") || target.contains("\\") || target.contains(":") { return .None }
+    let parts: Vec<str> = []
+    if !dir.is_empty() {
+        for p in dir.split("/") { parts.push(p.clone()) }
+    }
+    for p in target.split("/") {
+        if p.is_empty() || p == "." { continue }
+        if p == ".." {
+            if parts.is_empty() { return .None }
+            let _ = try { parts.pop()? } catch { _ => "" }
+            continue
+        }
+        parts.push(p.clone())
+    }
+    .Some(std.text.join(parts, "/"))
+}
+
+/// How much one scan reads. Reaching a limit makes the scan partial.
+pub struct Limits {
+    pub files: u64 = MAX_FILES,
+    pub total_bytes: u64 = MAX_TOTAL_BYTES,
+    pub depth: u64 = MAX_DEPTH,
+}
+
+priv struct Walk {
+    root: str,
+    limits: Limits,
+}
+
+priv fn Walk.at(w: Walk, rel: str) -> str { if rel.is_empty() { w.root.clone() } else { "${w.root}/$rel" } }
+
+priv fn Walk.folder(w: Walk, rel: str, depth: u64, in_build: bool, mut snap: Snapshot) needs { std.sys.Fs } {
+    if depth > w.limits.depth {
+        snap.gap(.DepthLimit, rel)
+        return
+    }
+    let listing = try { std.sys.Fs.list_lossless(w.at(rel))? } catch {
+        std.sys.IoError { .. } => {
+            snap.gap(.UnreadableFolder, if rel.is_empty() { "." } else { rel })
+            return
+        },
+    }
+    for _ in 0..listing.invalid.len() { snap.gap(.UnreadableFile, join_path(rel, "(name is not UTF-8)")) }
+    for e in listing.entries {
+        let path = join_path(rel, e.name)
+        match e.kind {
+            .Dir => {
+                if e.name == ".git" || e.name == ".blood" {
+                    if e.name == ".blood" { snap.gap(.PackageStore, path) }
+                } else {
+                    let build = in_build || is_build_folder(e.name)
+                    if build && !in_build { snap.gap(.IgnoredFolder, path) }
+                    w.folder(path, depth + 1, build, mut snap)
+                }
+            },
+            .File => w.file(path, e.name, in_build, mut snap),
+            .Symlink => {
+                let target = try { std.sys.Fs.read_link(w.at(path))? } catch { _ => "/" }
+                snap.note("link", path, target)
+                if in_build { continue }
+                snap.files_seen += 1
+                snap.gap(if resolve_link(rel, target) is .Some(_) { .Link } else { .OutsideLink }, path)
+            },
+            .Other => snap.gap(.SpecialFile, path),
+        }
+    }
+}
+
+priv fn Walk.file(w: Walk, path: str, name: str, in_build: bool, mut snap: Snapshot) needs { std.sys.Fs } {
+    // Files the rules read closely. Leaving one out has to show in the result.
+    let source = is_source_name(name) || is_script_file(path) || name == "blood-resource.json"
+    if in_build && !is_source_name(name) { return }
+    snap.files_seen += 1
+    if is_binary_name(name) {
+        snap.gap(.Binary, path)
+        let size = try { std.sys.Fs.stat(w.at(path))?.len } catch { _ => 0u64 }
+        snap.note("binary", path, "$size")
+        return
+    }
+    if snap.files.len() >= w.limits.files || snap.total_bytes >= w.limits.total_bytes {
+        snap.gap(.FileLimit, path)
+        return
+    }
+    let limit = if is_source_name(name) { MAX_SOURCE_BYTES } else { MAX_TEXT_BYTES }
+    let size = try { std.sys.Fs.stat(w.at(path))?.len } catch {
+        _ => {
+            snap.gap(.UnreadableFile, path)
+            return
+        },
+    }
+    if size > limit {
+        snap.gap(if source { .LargeSource } else { .LargeFile }, path)
+        snap.note("large", path, "$size")
+        return
+    }
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(w.at(path), limit)? } catch {
+        _ => {
+            snap.gap(.UnreadableFile, path)
+            return
+        },
+    }
+    snap.note_file(path, bytes)
+    let text = try { std.text.from_utf8_slice(bytes)? } catch {
+        _ => {
+            snap.gap(if source { .SourceNotText } else { .NotText }, path)
+            return
+        },
+    }
+    snap.total_bytes += text.len()
+    snap.files.push(ProjectFile { path: path.clone(), text })
+}
+
+/// Files a workspace keeps one time for all its members.
+pub const SHARED_NAMES: [str; 12] = [
+    "LICENSE", "LICENSE.md", "LICENSE.txt", "LICENSE-APACHE", "LICENSE-MIT", "COPYING", "SECURITY.md", "SECURITY",
+    ".github/SECURITY.md", "docs/SECURITY.md", "package.lock", ".gitignore",
+]
+
+/// The workspace above `root` that names this folder as a member.
+priv fn find_enclosing(root: str) -> Option<Enclosing> needs { std.sys.Fs } {
+    let full = try { std.sys.Fs.resolve(root)? } catch { _ => return .None }
+    let dir = dir_name(full)
+    let levels: u64 = 0
+    while !dir.is_empty() && levels < 8 {
+        let bytes: Option<std.bytes.Bytes> = try { Option.Some(std.sys.Fs.read_regular_bounded_nofollow("$dir/workspace.blood", MAX_TEXT_BYTES)?) } catch { _ => .None }
+        if bytes is .Some(b) {
+            let ws: Option<Workspace> = try { Option.Some(read_workspace(std.text.from_utf8_lossy(b))?) } catch { _ => .None }
+            let .Some(found) = ws else { return .None }
+            let rel = full[dir.len() + 1..full.len()]
+            for m in found.members {
+                if glob_match(m, rel) {
+                    let core = found.members.contains("std") && found.members.contains("compiler")
+                    let names: Vec<str> = []
+                    for name in SHARED_NAMES {
+                        let there = try { std.sys.Fs.exists("$dir/$name")? } catch { _ => false }
+                        if there { names.push(name.clone()) }
+                    }
+                    let ignores = try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$dir/.gitignore", MAX_TEXT_BYTES)?) } catch { _ => "" }
+                    return .Some(Enclosing { toolchain: found.toolchain.clone(), is_toolchain: core, names, ignores })
+                }
+            }
+            return .None
+        }
+        dir = dir_name(dir)
+        levels += 1
+    }
+    .None
+}
+
+/// Reads the project under `root`. Fails only when `root` itself cannot be listed.
+pub fn collect_snapshot(root: str) -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError } { collect_within(root, Limits {})? }
+
+pub fn collect_within(root: str, limits: Limits) -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError } {
+    let base = if root.len() > 1 && root.ends_with("/") { root[0..root.len() - 1].clone() } else { root.clone() }
+    let _ = std.sys.Fs.list(base)?
+    let snap = Snapshot.empty()
+    snap.enclosing = find_enclosing(base)
+    Walk { root: base, limits: limits.clone() }.folder("", 0, false, mut snap)
+    snap.seal()
+    snap
+}
+
+pub fn hex_of(bytes: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in bytes { out.push_hex(b.to_u64(), 2, .Lower) }
+    std.text.from_utf8_lossy(out)
+}

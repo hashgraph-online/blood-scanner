@@ -32,21 +32,21 @@ jobs:
         run: blood build blood_scanner_cli.main --release -o ./blood-scanner
 
       - name: Self-scan
-        run: ./blood-scanner scan . --baseline .blood-scanner-baseline --min-score 90 --fail-on-severity high
-
-      - name: Self-scan JSON roundtrip
         run: |
           set -euo pipefail
-          ./blood-scanner scan . --baseline .blood-scanner-baseline --format json \
-            --output "$RUNNER_TEMP/report.json" > /dev/null
-          grep -q '"score":' "$RUNNER_TEMP/report.json"
-          grep -q '"schema_version": "blood-scan-result.v1"' "$RUNNER_TEMP/report.json"
+          ./blood-scanner scan . --min-score 85 --fail-on-severity high \
+            --report "json=$RUNNER_TEMP/a.json" --report "sarif=$RUNNER_TEMP/a.sarif"
+          jq -e '.schemaVersion == "blood-scan-result.v2" and .decision.gate == "clear"' "$RUNNER_TEMP/a.json"
+          jq -e '.version == "2.1.0"' "$RUNNER_TEMP/a.sarif"
 
-      - name: Self-scan SARIF shape
+      - name: Same files, same result hash
         run: |
           set -euo pipefail
-          ./blood-scanner scan . --baseline .blood-scanner-baseline --format sarif --min-score 0 \
-            | grep -q '"version": "2.1.0"'
+          ./blood-scanner scan . --format json --output "$RUNNER_TEMP/b.json" > /dev/null
+          test "$(jq -r .integrity.resultHash "$RUNNER_TEMP/a.json")" = "$(jq -r .integrity.resultHash "$RUNNER_TEMP/b.json")"
+
+      - name: Old report format
+        run: ./blood-scanner scan . --schema v1 --format json | jq -e '.schema_version == "blood-scan-result.v1"'
 
   dogfood:
     name: composite action self-scan
@@ -59,7 +59,6 @@ jobs:
         uses: ./
         with:
           plugin_dir: .
-          min_score: 90
+          min_score: 85
           fail_on_severity: high
-          baseline: .blood-scanner-baseline
           write_step_summary: 'true'

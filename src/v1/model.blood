@@ -1,0 +1,170 @@
+/// Core scan model: severities, findings, check results and the scored report,
+/// mirroring the plugin-scanner funnel for Blood projects.
+namespace blood_scanner.v1
+
+pub const TOOL_NAME: str = "blood-scanner"
+pub const TOOL_VERSION: str = "0.1.0"
+pub const SCHEMA_VERSION: str = "blood-scan-result.v1"
+
+@derive(std.Eq, std.Ord, Copy)
+pub enum Severity {
+    Critical,
+    High,
+    Medium,
+    Low,
+    Info,
+}
+
+/// Numeric rank used for threshold comparisons (`fail_on_severity`): higher is worse.
+pub fn Severity.rank(s: Severity) -> u64 {
+    match s {
+        Severity.Critical => 5,
+        Severity.High => 4,
+        Severity.Medium => 3,
+        Severity.Low => 2,
+        Severity.Info => 1,
+    }
+}
+
+/// Lowercase wire label shared by the text, JSON and SARIF renderers.
+pub fn Severity.label(s: Severity) -> str {
+    match s {
+        Severity.Critical => "critical",
+        Severity.High => "high",
+        Severity.Medium => "medium",
+        Severity.Low => "low",
+        Severity.Info => "info",
+    }
+}
+
+/// Parses a `--fail-on-severity` value; `.None` rejects unknown text.
+pub fn severity_from_text(text: str) -> Option<Severity> {
+    if text == "critical" { return .Some(Severity.Critical) }
+    if text == "high" { return .Some(Severity.High) }
+    if text == "medium" { return .Some(Severity.Medium) }
+    if text == "low" { return .Some(Severity.Low) }
+    if text == "info" { return .Some(Severity.Info) }
+    .None
+}
+
+/// One structured finding emitted by a check.
+pub struct Finding {
+    pub rule_id: str,
+    pub severity: Severity,
+    pub category: str,
+    pub title: str,
+    pub description: str,
+    pub remediation: str = "",
+    pub file_path: str = "",
+    /// 1-based line number, or 0 when the finding is not line-anchored.
+    pub line_number: u64 = 0,
+}
+
+/// The result of a single check: pass/fail, awarded and possible points, and its findings.
+pub struct CheckResult {
+    pub name: str,
+    pub passed: bool,
+    pub points: u64,
+    pub max_points: u64,
+    pub message: str,
+    pub findings: Vec<Finding> = [],
+    pub applicable: bool = true,
+}
+
+/// A named group of checks, mirroring a plugin-scanner category.
+pub struct CategoryResult {
+    pub name: str,
+    pub checks: Vec<CheckResult>,
+}
+
+/// Counts of findings per severity bucket, in fixed order.
+@derive(std.Json)
+pub struct SeverityCounts {
+    pub critical: u64 = 0,
+    pub high: u64 = 0,
+    pub medium: u64 = 0,
+    pub low: u64 = 0,
+    pub info: u64 = 0,
+}
+
+/// The full scored scan report.
+pub struct ScanReport {
+    pub score: u64,
+    pub grade: str,
+    pub categories: Vec<CategoryResult>,
+    pub findings: Vec<Finding>,
+    pub severity_counts: SeverityCounts,
+    pub target: str,
+    pub timestamp: str,
+    pub scanned_files: u64,
+    pub skipped_files: u64,
+    pub package_name: str = "",
+    pub toolchain_pin: str = "",
+}
+
+/// Letter grade for a normalized 0-100 score, matching plugin-scanner bands.
+pub fn grade_of(score: u64) -> str {
+    if score >= 90 { "A" } else if score >= 80 { "B" } else if score >= 70 { "C" } else if score >= 60 { "D" } else { "F" }
+}
+
+/// Human label for a grade band.
+pub fn grade_label(grade: str) -> str {
+    if grade == "A" { return "Excellent" }
+    if grade == "B" { return "Good" }
+    if grade == "C" { return "Acceptable" }
+    if grade == "D" { return "Needs Improvement" }
+    if grade == "F" { return "Failing" }
+    "Unknown"
+}
+
+/// A passing check worth `pts`.
+pub fn check_pass(name: str, pts: u64, message: str) -> CheckResult {
+    CheckResult { name: name.clone(), passed: true, points: pts, max_points: pts, message: message.clone() }
+}
+
+/// A failing check worth nothing out of `pts`, carrying `findings`.
+pub fn check_fail(name: str, pts: u64, message: str, move findings: Vec<Finding>) -> CheckResult {
+    CheckResult { name: name.clone(), passed: false, points: 0, max_points: pts, message: message.clone(), findings }
+}
+
+/// A check that does not apply to this project and scores 0/0.
+pub fn check_na(name: str, message: str) -> CheckResult {
+    CheckResult { name: name.clone(), passed: true, points: 0, max_points: 0, message: message.clone(), applicable: false }
+}
+
+/// Counts findings per severity.
+pub fn count_severities(findings: [Finding]) -> SeverityCounts {
+    let counts = SeverityCounts {}
+    for f in findings {
+        match f.severity {
+            Severity.Critical => counts.critical += 1,
+            Severity.High => counts.high += 1,
+            Severity.Medium => counts.medium += 1,
+            Severity.Low => counts.low += 1,
+            Severity.Info => counts.info += 1,
+        }
+    }
+    counts
+}
+
+/// Normalized 0-100 score over applicable checks only.
+pub fn normalized_score(categories: [CategoryResult]) -> u64 {
+    let earned: u64 = 0
+    let possible: u64 = 0
+    for c in categories {
+        for ch in c.checks {
+            earned += ch.points
+            possible += ch.max_points
+        }
+    }
+    if possible == 0 { return 100 }
+    (earned * 100 + possible / 2) / possible
+}
+
+/// Whether any finding meets or beats `threshold` severity.
+pub fn severity_gate_failed(findings: [Finding], threshold: Severity) -> bool {
+    for f in findings {
+        if f.severity.rank() >= threshold.rank() { return true }
+    }
+    false
+}

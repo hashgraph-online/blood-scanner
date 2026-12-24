@@ -1,0 +1,316 @@
+/// Reads Blood source the way the compiler's own lexer does, far enough to tell code apart from
+/// comments and string contents. Nothing here builds or runs the source.
+namespace blood_scanner
+
+/// A half-open byte range `lo..hi`.
+@derive(Copy, Eq)
+pub struct ByteSpan {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+/// One source text split into two layers of the same length as the original, so a byte offset in
+/// either layer is the same offset in the file. Bytes that belong to the other layer are spaces.
+pub struct SourceLayers {
+    /// Everything except comments and string contents. Code inside `${...}` stays.
+    pub code: str,
+    /// String and character contents only.
+    pub text: str,
+    /// Bodies of `test "..." { ... }` blocks.
+    pub tests: Vec<ByteSpan>,
+    /// The text did not follow the lexical rules. `code` is then the whole original text, so
+    /// broken quoting can never hide anything.
+    pub malformed: bool,
+}
+
+/// Deepest `${...}` nesting followed before the text counts as malformed.
+pub const MAX_HOLE_DEPTH: u64 = 32
+
+priv struct Layers {
+    code: Vec<u8>,
+    text: Vec<u8>,
+    bad: bool = false,
+}
+
+pub fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128
+}
+
+priv fn is_break(b: u8) -> bool { b == 10 || b == 13 }
+
+/// Moves `lo..hi` out of the code layer. `keep` puts it in the text layer.
+priv fn take(mut out: Layers, src: [u8], lo: u64, hi: u64, keep: bool) {
+    let i = lo
+    while i < hi {
+        let b = src[i]
+        if !is_break(b) {
+            out.code[i] = ' '
+            if keep { out.text[i] = b }
+        }
+        i += 1
+    }
+}
+
+/// Follows the inside of a string that starts at `at`. Answers the offset of the closing quote,
+/// or `src.len` when there is none.
+priv fn scan_string(src: [u8], mut out: Layers, at: u64, block: bool, depth: u64) -> u64 {
+    let i = at
+    let start = at
+    let fresh_line = block
+    while i < src.len {
+        let b = src[i]
+        if block && fresh_line && b == '"' && i + 2 < src.len && src[i + 1] == '"' && src[i + 2] == '"' {
+            take(mut out, src, start, i, true)
+            return i
+        }
+        if !block && b == '"' {
+            take(mut out, src, start, i, true)
+            return i
+        }
+        if is_break(b) {
+            fresh_line = true
+            i += 1
+            continue
+        }
+        if b != ' ' && b != 9 { fresh_line = false }
+        if b == 92 {
+            i += 2
+            continue
+        }
+        if b == '$' && i + 1 < src.len {
+            if src[i + 1] == '$' {
+                i += 2
+                continue
+            }
+            if src[i + 1] == '{' {
+                take(mut out, src, start, i + 1, true)
+                if depth >= MAX_HOLE_DEPTH {
+                    out.bad = true
+                    return src.len
+                }
+                i = scan_code(src, mut out, i + 2, true, depth + 1)
+                start = i
+                continue
+            }
+        }
+        i += 1
+    }
+    out.bad = true
+    take(mut out, src, start, src.len, true)
+    src.len
+}
+
+/// Follows code from `at`. Inside a `${...}` hole it answers the offset just past the closing
+/// brace; otherwise it runs to the end.
+priv fn scan_code(src: [u8], mut out: Layers, at: u64, hole: bool, depth: u64) -> u64 {
+    let i = at
+    let braces: u64 = 0
+    while i < src.len {
+        let b = src[i]
+        if hole {
+            if b == '{' {
+                braces += 1
+                i += 1
+                continue
+            }
+            if b == '}' {
+                if braces == 0 { return i + 1 }
+                braces -= 1
+                i += 1
+                continue
+            }
+        }
+        if b == '/' && !hole && i + 1 < src.len && src[i + 1] == '/' {
+            let end = i
+            while end < src.len && !is_break(src[end]) { end += 1 }
+            take(mut out, src, i, end, false)
+            i = end
+            continue
+        }
+        if b == '"' {
+            if opens_block(src, i) {
+                let end = scan_string(src, mut out, i + 3, true, depth)
+                i = std.num.min(end + 3, src.len)
+            } else {
+                let end = scan_string(src, mut out, i + 1, false, depth)
+                i = std.num.min(end + 1, src.len)
+            }
+            continue
+        }
+        if b == 39 {
+            i = scan_char(src, mut out, i)
+            continue
+        }
+        if b == 'r' && (i == 0 || !is_word_byte(src[i - 1])) {
+            let hashes: u64 = 0
+            while i + 1 + hashes < src.len && src[i + 1 + hashes] == '#' { hashes += 1 }
+            if i + 1 + hashes < src.len && src[i + 1 + hashes] == '"' {
+                i = scan_raw(src, mut out, i + 2 + hashes, hashes)
+                continue
+            }
+        }
+        i += 1
+    }
+    if hole { out.bad = true }
+    src.len
+}
+
+/// Whether the quote at `at` opens a `"""` block string: only blanks may follow on that line.
+priv fn opens_block(src: [u8], at: u64) -> bool {
+    if at + 2 >= src.len || src[at + 1] != '"' || src[at + 2] != '"' { return false }
+    let i = at + 3
+    while i < src.len {
+        if is_break(src[i]) { return true }
+        if src[i] != ' ' && src[i] != 9 { return false }
+        i += 1
+    }
+    false
+}
+
+/// A raw string body from `at`, closed by a quote and `hashes` hash marks.
+priv fn scan_raw(src: [u8], mut out: Layers, at: u64, hashes: u64) -> u64 {
+    let i = at
+    while i < src.len {
+        if src[i] == '"' {
+            let n: u64 = 0
+            while n < hashes && i + 1 + n < src.len && src[i + 1 + n] == '#' { n += 1 }
+            if n == hashes {
+                take(mut out, src, at, i, true)
+                return i + 1 + hashes
+            }
+        }
+        i += 1
+    }
+    out.bad = true
+    take(mut out, src, at, src.len, true)
+    src.len
+}
+
+/// A character literal. A stray quote mark is left as code.
+priv fn scan_char(src: [u8], mut out: Layers, at: u64) -> u64 {
+    let i = at + 1
+    if i >= src.len { return src.len }
+    if src[i] == 92 {
+        i += 2
+        while i < src.len && src[i] != 39 && !is_break(src[i]) && i < at + 14 { i += 1 }
+    } else {
+        i += 1
+        while i < src.len && src[i] >= 128 && src[i] < 192 { i += 1 }
+    }
+    if i < src.len && src[i] == 39 {
+        take(mut out, src, at + 1, i, true)
+        return i + 1
+    }
+    at + 1
+}
+
+/// Splits `source` into its layers. Never fails, whatever the input.
+pub fn split_layers(source: str) -> SourceLayers {
+    let src: [u8] = source
+    let out = Layers { code: std.bytes.of_str(source), text: blank_copy(src) }
+    let at: u64 = 0
+    if src.len >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF { at = 3 }
+    if at + 1 < src.len && src[at] == '#' && src[at + 1] == '!' {
+        let end = at
+        while end < src.len && !is_break(src[end]) { end += 1 }
+        take(mut out, src, at, end, false)
+        at = end
+    }
+    let _ = scan_code(src, mut out, at, false, 0)
+    let code = if out.bad { source.clone() } else { std.text.from_utf8_lossy(out.code) }
+    let tests = if out.bad { [] } else { test_blocks(code) }
+    SourceLayers { code, text: std.text.from_utf8_lossy(out.text), tests, malformed: out.bad }
+}
+
+/// Spaces the length of `src`, with its line breaks kept.
+priv fn blank_copy(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(src.len)
+    for b in src { out.push(if is_break(b) { b } else { ' ' }) }
+    out
+}
+
+/// Bodies of the `test "name" { ... }` blocks in a code layer.
+priv fn test_blocks(code: str) -> Vec<ByteSpan> {
+    let out: Vec<ByteSpan> = []
+    let at: u64 = 0
+    loop {
+        let hit = try { code.find_from("test", at)? } catch { _ => break }
+        at = hit + 4
+        if hit > 0 && is_word_byte(code.byte(hit - 1)) { continue }
+        if !starts_statement(code, hit) { continue }
+        let i = skip_blank(code, at)
+        if i == at || i >= code.len() || code.byte(i) != '"' { continue }
+        // The name's contents are blank in the code layer, so the next quote closes it.
+        let close = try { code.find_from("\"", i + 1)? } catch { _ => break }
+        let open = try { code.find_from("{", close + 1)? } catch { _ => break }
+        let end = matching_brace(code, open)
+        out.push(ByteSpan { lo: open, hi: end })
+        at = end
+    }
+    out
+}
+
+/// Whether only blanks stand between `at` and the start of its line.
+priv fn starts_statement(code: str, at: u64) -> bool {
+    let i = at
+    while i > 0 {
+        let b = code.byte(i - 1)
+        if is_break(b) { return true }
+        if b != ' ' && b != 9 { return false }
+        i -= 1
+    }
+    true
+}
+
+pub fn skip_blank(text: str, at: u64) -> u64 {
+    let i = at
+    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == 9 || is_break(text.byte(i))) { i += 1 }
+    i
+}
+
+/// Offset just past the brace that closes the one at `open`, or the end of the text.
+priv fn matching_brace(code: str, open: u64) -> u64 {
+    let depth: u64 = 0
+    let i = open
+    while i < code.len() {
+        let b = code.byte(i)
+        if b == '{' { depth += 1 }
+        if b == '}' {
+            depth -= 1
+            if depth == 0 { return i + 1 }
+        }
+        i += 1
+    }
+    i
+}
+
+/// Whether `at` falls inside one of `spans`.
+pub fn inside(spans: [ByteSpan], at: u64) -> bool {
+    for s in spans {
+        if at >= s.lo && at < s.hi { return true }
+    }
+    false
+}
+
+/// Line starts of one text, for turning many offsets into line numbers.
+pub struct LineIndex { starts: Vec<u64> }
+
+pub fn LineIndex.of(text: str) -> LineIndex {
+    let starts: Vec<u64> = [0]
+    let bytes: [u8] = text
+    for i in 0..bytes.len {
+        if bytes[i] == 10 { starts.push(i + 1) }
+    }
+    LineIndex { starts }
+}
+
+/// 1-based line holding byte `at`.
+pub fn LineIndex.line(index: LineIndex, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = index.starts.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if index.starts[mid] <= at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}

@@ -1,0 +1,144 @@
+/// Tests for lock files, names that pass for others, hidden text and the committed store.
+namespace blood_scanner
+
+const SHA: str = "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+
+fn locked(name: str, url: str, at: str, more: str) -> str {
+    "    LockedDep {\n      name: \"$name\"\n      url: \"$url\"\n      ref: \"$at\"\n      commit: \"$SHA\"\n      hash: \"blake3:${std.text.repeat("a", 64)}\"\n      $more\n    }\n"
+}
+
+fn thing(more: str) -> str { locked("thing", "https://github.com/example/thing.git", "refs/tags/v1.0.0", more) }
+
+fn regex_entry(at: str) -> str { locked("regex", "https://github.com/anomalyco/blood.git", at, "path: \"pkg/regex\"") }
+
+fn all_of(r: Report, rule_id: str) -> str {
+    let out: Vec<str> = []
+    for f in r.findings { if f.rule_id == rule_id { out.push("${f.line} ${f.message}") } }
+    out.sort_by_key(|s| s.clone())
+    std.text.join(out, "|")
+}
+
+/// Every message about the lock file of an app that uses `thing` from Git and the official `regex`.
+fn lock_says(entries: str) -> str fails { ScanFault } {
+    let r = look([
+        app("Dep { name: \"thing\", $GIT }\n        Dep { name: \"regex\", source: .Blood }", ""),
+        ("package.lock", "Lock {\n  deps: [\n$entries  ]\n}\n"),
+    ])?
+    all_of(r, "LOCKFILE_MISMATCH")
+}
+
+test "a lock file that agrees" {
+    assert lock_says("${thing("deps: [\"deep\"]")}${regex_entry("refs/tags/v0.0.22")}${locked("deep", "https://github.com/x/deep.git", "refs/tags/v2", "")}")? == ""
+}
+
+test "missing, extra, edited and mismatched entries each show" {
+    let regex = regex_entry("refs/tags/v0.0.22")
+    assert lock_says(regex)? == "0 `thing` is in `package.blood` and not in the lock file."
+    assert lock_says("${thing("")}$regex${locked("ghost", "https://github.com/x/g.git", "refs/tags/v2", "")}")? == "19 `ghost` is in the lock file and nothing depends on it."
+    let other = locked("thing", "https://github.com/evil/thing.git", "refs/tags/v1.0.0", "")
+    assert lock_says("$other$regex")? == "3 `thing` comes from another address in the lock file."
+    let moved = locked("thing", "https://github.com/example/thing.git", "refs/tags/v1.0.1", "")
+    assert lock_says("$moved$regex")? == "3 `thing` is locked to another tag."
+    assert lock_says("${thing("path: \"sub\"")}$regex")? == "3 `thing` comes from another folder in the lock file."
+    assert lock_says("${thing("")}${regex_entry("refs/tags/v0.0.21")}")? == "11 `regex` is locked for another compiler version than the pinned 0.0.22."
+    assert lock_says("${std.text.replace(thing(""), SHA, "0d07ddcf")}$regex")? == "3 `thing` is locked without a full commit."
+    assert lock_says("${std.text.replace(thing(""), "blake3:a", "blake3:")}$regex")? == "3 `thing` is locked without a full hash."
+    assert lock_says("${thing("")}${thing("")}$regex")?.contains("`thing` is in the lock file twice.")
+    assert lock_says("${thing("deps: [\"gone\"]")}$regex")? == "3 `thing` needs `gone`, which is not in the lock file."
+    assert lock_says("}")?.contains("Could not read the lock file")
+}
+
+test "a commit in the manifest binds the lock file" {
+    let r = look([
+        app("Dep { name: \"thing\", source: .Git { url: \"https://github.com/example/thing.git\", rev: \"${std.text.repeat("1", 40)}\" } }", ""),
+        ("package.lock", "Lock { deps: [\n${thing("")}] }\n"),
+    ])?
+    assert all_of(r, "LOCKFILE_MISMATCH") == "2 `thing` is locked to another commit."
+}
+
+test "a lock file covers workspace members and nothing else" {
+    let r = look([
+        ("workspace.blood", "Workspace { members: [\"cli\"], toolchain: \"0.0.22\" }\n"),
+        ("cli/package.blood", "Package { name: \"cli\", deps: [Dep { name: \"thing\", $GIT }] }\n"),
+        ("sample/package.blood", "Package { name: \"sample\", deps: [Dep { name: \"other\", $GIT }] }\n"),
+        ("package.lock", "Lock { deps: [\n${thing("")}] }\n"),
+    ])?
+    assert outcome(r, "LOCKFILE_MISMATCH") == "passed"
+    assert outcome(look([app("", "")])?, "LOCKFILE_MISMATCH") == "not-applicable"
+}
+
+fn from_url(name: str, url: str) -> Report fails { ScanFault } {
+    look([app("Dep { name: \"$name\", source: .Git { url: \"$url\", tag: \"v1\" } }", "")])?
+}
+
+test "names that pass for others" {
+    assert all_of(from_url("http", "https://github.com/example/http.git")?, "DEP_NAME_IMPERSONATES") == "5 `http` has the name of an official package and comes from another repository."
+    let official = from_url("yaml", "ssh://github.com/Anomalyco/blood/")?
+    assert outcome(official, "DEP_NAME_IMPERSONATES") == "passed" && outcome(official, "LOOKALIKE_NAME") == "passed"
+    for (url, part) in [
+        ("https://github.com/anomaIyco/blood.git", "one letter away from `anomalyco`"),
+        ("https://github.com/anomalycoo/blood.git", "one letter away from `anomalyco`"),
+        ("https://gihtub.com/a/b.git", "one letter away from `github.com`"),
+        ("https://github.com/аnomalyco/blood.git", "outside plain ASCII"),
+        ("https://xn--githb-n4a.com/a/b.git", "shows as other letters"),
+    ] {
+        assert all_of(from_url("x", url)?, "LOOKALIKE_NAME").contains(part)
+    }
+    assert outcome(from_url("rеgex", "https://github.com/a/b.git")?, "LOOKALIKE_NAME") == "failed"
+    assert outcome(look([("src/mаin.blood", "namespace a\n")])?, "LOOKALIKE_NAME") == "failed"
+    assert outcome(look([("docs/описание.md", "text\n"), ("docs/a-описание.md", "text\n")])?, "LOOKALIKE_NAME") == "passed"
+}
+
+test "hidden characters in code and workflows" {
+    let rule = "HIDDEN_TEXT"
+    let r = look([("src/a.blood", "namespace a\nfn f() { let s = \"\u{202E}x\" }\n"), (".github/workflows/a.yml", "on: push\nna\u{200B}me: x\n"), ("run.sh", "echo \u{E0041}\n")])?
+    assert all_of(r, rule) == "1 The line holds an invisible tag character.|2 The line holds a character that changes the order of the text on screen.|2 The line holds a character without width inside a word."
+    // Prose, a byte order mark, joined emoji, joined Persian and the Scottish flag are ordinary.
+    let fine = look([("README.md", "\u{202E}x\n"), ("src/a.blood", "\u{FEFF}namespace a\n// 👩\u{200D}💻 می\u{200C}خواهم \u{1F3F4}\u{E0067}\u{E0062}\u{E007F}\n")])?
+    assert outcome(fine, rule) == "passed"
+}
+
+/// A list of tracked files with these names, as Git writes it.
+fn index_of(version: u8, names: Vec<str>) -> Vec<u8> {
+    let b: Vec<u8> = [0x44u8, 0x49u8, 0x52u8, 0x43u8, 0u8, 0u8, 0u8, version, 0u8, 0u8, 0u8]
+    b.push(names.len().to_u8())
+    for n in names {
+        let start = b.len()
+        for _ in 0..62 { b.push(0u8) }
+        for i in 0..n.len() { b.push(n.byte(i)) }
+        b.push(0u8)
+        while (b.len() - start) % 8 != 0 { b.push(0u8) }
+    }
+    b
+}
+
+fn store_label(s: StoreState) -> str {
+    match s {
+        .Absent => "absent",
+        .Untracked => "untracked",
+        .Tracked(p) => "tracked $p",
+        .Unknown => "unknown",
+    }
+}
+
+test "the committed store is found in the list of tracked files" {
+    assert store_label(store_in_index(index_of(2, ["a.blood", "src/b.blood"]), "")) == "untracked"
+    assert store_label(store_in_index(index_of(2, ["a.blood", ".blood/deps/x/x.blood"]), "")) == "tracked .blood/deps/x/x.blood"
+    assert store_label(store_in_index(index_of(2, ["other/.blood/x", "mine/a"]), "mine/")) == "untracked"
+    assert store_label(store_in_index(index_of(4, ["a"]), "")) == "unknown"
+    let cut = index_of(2, ["a.blood", "b"])
+    for n in 0..cut.len() { let _ = store_in_index(cut[0..n], "") }
+    assert store_label(store_in_index(cut[0..100], "")) == "unknown"
+}
+
+test "a tracked store fails and an ignored one passes" {
+    for (names, want) in [("", "not-run"), ("package.blood", "passed"), (".blood/deps/x.blood", "failed")] {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/p/.blood/deps")?
+            std.sys.Fs.make_dir_all("/p/.git")?
+            std.sys.Fs.write("/p/package.blood", [b for b in std.bytes.of_str(CLEAN_MANIFEST)])?
+            if !names.is_empty() { std.sys.Fs.write("/p/.git/index", index_of(2, [names.clone()]))? }
+            assert outcome(scan_snapshot(collect_snapshot("/p")?, ScanOptions {})?, "STORE_COMMITTED") == want
+        }
+    }
+}

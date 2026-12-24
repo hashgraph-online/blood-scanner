@@ -511,14 +511,18 @@ priv fn Inventory.entries(inv: Inventory) -> Vec<(str, PowerChange)> {
 priv fn gained(now: Inventory, before: Inventory) -> Vec<PowerChange> {
     let out: Vec<PowerChange> = []
     let old = before.entries()
-    let listed: std.Map<str, u64> = std.Map.new()
-    for i in 0..old.len() { listed.insert(old[i].0.clone(), i) }
-    let seen: Set<str> = Set.new()
-    for (key, entry) in now.entries() {
-        if seen.contains(key) { continue }
-        seen.insert(key.clone())
+    // Sorted lists instead of maps: the names come from the project.
+    let listed: Vec<(str, u64)> = []
+    for i in 0..old.len() { listed.push((old[i].0.clone(), i)) }
+    listed.sort_by_key(|x| x.0.clone())
+    let current = now.entries()
+    current.sort_by_key(|x| x.0.clone())
+    for i in 0..current.len() {
+        let key = current[i].0.clone()
+        let entry = current[i].1.clone()
+        if i > 0 && current[i - 1].0 == key { continue }
         let change = entry.clone()
-        let at = listed.get(key) ?? old.len()
+        let at = find_name(listed, key) ?? old.len()
         if at == old.len() {
             change.is_new = true
         } else {

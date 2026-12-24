@@ -1,0 +1,270 @@
+/// `package.lock` against the manifests it stands for, and the names dependencies go by.
+namespace blood_scanner
+
+pub struct LockEntry {
+    pub name: str,
+    pub url: str,
+    /// "refs/tags/v1.0.0"
+    pub at: str,
+    pub commit: str,
+    pub hash: str,
+    pub path: str,
+    pub deps: Vec<str>,
+    pub line: u64,
+}
+
+pub fn read_lock(source: str) -> Vec<LockEntry> fails { DataRefused } {
+    let root = read_data(source)?
+    if root.text != "Lock" { fail DataRefused { line: root.line, why: "expected `Lock { ... }`" } }
+    let out: Vec<LockEntry> = []
+    if root.field("deps") is .Some(list) {
+        for d in list.items {
+            // The compiler has written both names for the commit.
+            let commit = d.string("commit")
+            if commit.is_empty() { commit = d.string("rev") }
+            out.push(LockEntry {
+                name: d.string("name"), url: d.string("url"), at: d.string("ref"), commit, hash: d.string("hash"),
+                path: d.string("path"), deps: d.words("deps") ?? [], line: d.line,
+            })
+        }
+    }
+    out
+}
+
+const OFFICIAL_URL: str = "github.com/anomalyco/blood"
+
+/// A repository address without the parts that do not change where it leads.
+pub fn plain_url(url: str) -> str {
+    let u = url.lower()
+    for start in ["https://", "http://", "ssh://", "git://", "git@"] {
+        if u.starts_with(start) { u = u[start.len()..u.len()].clone() }
+    }
+    if u.starts_with("www.") { u = u[4..u.len()].clone() }
+    if u.starts_with("git@") { u = u[4..u.len()].clone() }
+    u = std.text.replace(u, "github.com:", "github.com/")
+    while u.ends_with("/") { u = u[0..u.len() - 1].clone() }
+    if u.ends_with(".git") { u = u[0..u.len() - 4].clone() }
+    u
+}
+
+priv fn is_hex(text: str, len: u64) -> bool {
+    if text.len() != len { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// Why a lock entry does not say what the manifest says, or "".
+priv fn entry_problem(d: Dep, e: LockEntry, toolchain: str) -> str {
+    if d.source is .Toolchain {
+        if plain_url(e.url) != OFFICIAL_URL { return "is an official package and the lock file takes it from somewhere else" }
+        if !toolchain.is_empty() && e.at != "refs/tags/v$toolchain" { return "is locked for another compiler version than the pinned $toolchain" }
+        return ""
+    }
+    if e.url != d.url { return "comes from another address in the lock file" }
+    if e.path != d.path { return "comes from another folder in the lock file" }
+    match d.ref_kind {
+        "tag" => if e.at != "refs/tags/${d.ref_value}" { return "is locked to another tag" },
+        "branch" => if e.at != "refs/heads/${d.ref_value}" { return "is locked to another branch" },
+        "rev" => if !e.commit.starts_with(d.ref_value) { return "is locked to another commit" },
+        _ => {},
+    }
+    if !d.hash.is_empty() && d.hash != e.hash { return "has another hash in the lock file" }
+    ""
+}
+
+/// Whether the lock file in `dir` is the one the compiler writes for `m`.
+priv fn Project.lock_covers(p: Project, dir: str, m: Manifest) -> bool {
+    if m.dir == dir { return true }
+    if !dir.is_empty() { return false }
+    match p.workspace {
+        .Some(w) => {
+            for pattern in w.members { if glob_match(pattern, m.dir) { return true } }
+            false
+        },
+        .None => false,
+    }
+}
+
+pub fn check_locks(snap: Snapshot, p: Project, mut out: Ledger) {
+    let read: u64 = 0
+    for f in snap.files {
+        if base_name(f.path) != "package.lock" { continue }
+        read += 1
+        let lock: Vec<LockEntry> = []
+        try { lock = read_lock(f.text)? } catch {
+            DataRefused { line, why } => {
+                out.find("LOCKFILE_MISMATCH", f.path, line, "unreadable", "Could not read the lock file: $why.", "")
+                continue
+            },
+        }
+        p.check_lock(f.path, lock, mut out)
+    }
+    if read == 0 { out.skip("LOCKFILE_MISMATCH", "No `package.lock` in the scanned folder.") } else { out.settle("LOCKFILE_MISMATCH", "The lock file agrees with the manifests.") }
+}
+
+priv fn Project.check_lock(p: Project, path: str, lock: [LockEntry], mut out: Ledger) {
+    let rule = "LOCKFILE_MISMATCH"
+    let dir = dir_name(path)
+    // Position of each entry by name. Sorted, so a long hostile file stays cheap.
+    let names: Vec<(str, u64)> = []
+    for i in 0..lock.len() { names.push((lock[i].name.clone(), i)) }
+    names.sort_by_key(|n| n.0.clone())
+    for i in 1..std.num.max(names.len(), 1) {
+        if names[i].0 == names[i - 1].0 { out.find(rule, path, lock[names[i].1].line, "twice>${names[i].0}", "`${clean_path(names[i].0)}` is in the lock file twice.", "") }
+    }
+    let reached = [false for _ in 0..lock.len()]
+    let queue: Vec<u64> = []
+    let covered: u64 = 0
+    for m in p.manifests {
+        let covers = p.lock_covers(dir, m)
+        if covers { covered += 1 }
+        let pin = m.toolchain.clone()
+        if pin.is_empty() && p.workspace is .Some(w) { pin = w.toolchain.clone() }
+        for d in m.deps {
+            let at = find_name(names, d.name)
+            if at is .Some(i) {
+                queue.push(i)
+                if !covers || !(d.source is .Git || d.source is .Toolchain) { continue }
+                let why = entry_problem(d, lock[i], pin)
+                if !why.is_empty() { out.find(rule, path, lock[i].line, "differs>${m.path}>${d.name}", "`${clean_path(d.name)}` $why.", "") }
+            } else if covers && (d.source is .Git || d.source is .Toolchain) {
+                out.find(rule, path, 0, "missing>${m.path}>${d.name}", "`${clean_path(d.name)}` is in `${clean_path(m.path)}` and not in the lock file.", "")
+            }
+        }
+    }
+    let next: u64 = 0
+    while next < queue.len() {
+        let i = queue[next]
+        next += 1
+        if reached[i] { continue }
+        reached[i] = true
+        for name in lock[i].deps {
+            if find_name(names, name) is .Some(j) {
+                if !reached[j] { queue.push(j) }
+            } else if !p.has_package(name) {
+                out.find(rule, path, lock[i].line, "needs>${lock[i].name}>$name", "`${clean_path(lock[i].name)}` needs `${clean_path(name)}`, which is not in the lock file.", "")
+            }
+        }
+    }
+    for i in 0..lock.len() {
+        let e = lock[i]
+        if covered > 0 && !reached[i] && !p.has_package(e.name) {
+            out.find(rule, path, e.line, "extra>${e.name}", "`${clean_path(e.name)}` is in the lock file and nothing depends on it.", "")
+        }
+        // Without an address the entry is a package in the same project.
+        if e.url.is_empty() { continue }
+        if !is_hex(e.commit, 40) { out.find(rule, path, e.line, "commit>${e.name}", "`${clean_path(e.name)}` is locked without a full commit.", "") }
+        if !e.hash.starts_with("blake3:") || !is_hex(e.hash[7..e.hash.len()], 64) {
+            out.find(rule, path, e.line, "hash>${e.name}", "`${clean_path(e.name)}` is locked without a full hash.", "")
+        }
+    }
+}
+
+priv fn Project.has_package(p: Project, name: str) -> bool {
+    for m in p.manifests { if m.name == name { return true } }
+    false
+}
+
+priv fn find_name(names: [(str, u64)], want: str) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = names.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if names[mid].0 < want { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < names.len() {
+        if names[lo].0 == want { return .Some(names[lo].1) }
+    }
+    .None
+}
+
+/// One letter changed, added, left out, or two neighbours swapped.
+pub fn is_near(a: str, b: str) -> bool {
+    if a == b { return false }
+    let short = if a.len() < b.len() { a.clone() } else { b.clone() }
+    let long = if a.len() < b.len() { b.clone() } else { a.clone() }
+    if long.len() - short.len() > 1 { return false }
+    let i: u64 = 0
+    while i < short.len() && short.byte(i) == long.byte(i) { i += 1 }
+    let bs = std.bytes.of_str(short)
+    let bl = std.bytes.of_str(long)
+    if bl.len() > bs.len() { return bs[i..bs.len()] == bl[i + 1..bl.len()] }
+    if bs[i + 1..bs.len()] == bl[i + 1..bl.len()] { return true }
+    i + 1 < bs.len() && bs[i] == bl[i + 1] && bs[i + 1] == bl[i] && bs[i + 2..bs.len()] == bl[i + 2..bl.len()]
+}
+
+priv fn is_ascii(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) >= 128u8 { return false } }
+    true
+}
+
+/// What makes an address look like another one, or "".
+priv fn url_problem(url: str) -> str {
+    if url.is_empty() { return "" }
+    if !is_ascii(url) { return "has letters outside plain ASCII in its address" }
+    let plain = plain_url(url)
+    let parts = std.text.split(plain, "/")
+    let host = parts[0].clone()
+    if host.contains("xn--") { return "has an address that shows as other letters than it holds" }
+    if is_near(host, "github.com") { return "comes from `${clean_path(host)}`, one letter away from `github.com`" }
+    if host == "github.com" && parts.len() > 1 {
+        if is_near(parts[1], "anomalyco") { return "comes from `${clean_path(parts[1])}`, one letter away from `anomalyco`" }
+    }
+    ""
+}
+
+/// Dependencies whose name or address passes for something it is not.
+pub fn check_names(snap: Snapshot, p: Project, mut out: Ledger) {
+    let deps: u64 = 0
+    let git: u64 = 0
+    for m in p.manifests {
+        for d in m.deps {
+            deps += 1
+            let label = clean_path(d.name)
+            if !is_ascii(d.name) { out.find("LOOKALIKE_NAME", m.path, d.line, "name>${d.name}", "Dependency `$label` has letters outside plain ASCII in its name.", "") }
+            let why = url_problem(d.url)
+            if !why.is_empty() { out.find("LOOKALIKE_NAME", m.path, d.line, "url>${d.name}", "`$label` $why.", "") }
+            if !(d.source is .Git) { continue }
+            git += 1
+            if official_package(d.name) is .Some(_) && plain_url(d.url) != OFFICIAL_URL {
+                out.find("DEP_NAME_IMPERSONATES", m.path, d.line, d.name, "`$label` has the name of an official package and comes from another repository.", "")
+            }
+        }
+    }
+    for f in snap.files {
+        if mixes_scripts(f.path) { out.find("LOOKALIKE_NAME", f.path, 0, "path", "The file name mixes Latin letters with look-alike letters from another script.", "") }
+    }
+    if snap.files_seen == 0 { out.skip("LOOKALIKE_NAME", "The project is empty.") } else { out.settle("LOOKALIKE_NAME", "Checked $deps dependency names and every file name.") }
+    if git == 0 { out.skip("DEP_NAME_IMPERSONATES", "No Git dependencies.") } else { out.settle("DEP_NAME_IMPERSONATES", "No Git dependency has the name of an official package.") }
+}
+
+/// Whether one word holds Latin letters next to Greek, Cyrillic or full-width ones.
+priv fn mixes_scripts(text: str) -> bool {
+    if is_ascii(text) { return false }
+    let latin = false
+    let other = false
+    let b = std.bytes.of_str(text)
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c < 128u8 {
+            let letter = (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8)
+            if letter {
+                latin = true
+            } else {
+                latin = false
+                other = false
+            }
+        } else if c >= 0xCEu8 && c <= 0xD3u8 {
+            other = true
+        } else if c == 0xEFu8 && i + 1 < b.len() {
+            if b[i + 1] == 0xBCu8 || b[i + 1] == 0xBDu8 { other = true }
+        }
+        if latin && other { return true }
+        i += 1
+    }
+    false
+}

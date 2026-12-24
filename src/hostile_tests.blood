@@ -1,0 +1,48 @@
+/// Projects built to break or slow the scan. Every one has to finish with an honest answer.
+namespace blood_scanner
+
+test "deeply nested data is refused, not followed" {
+    let deep = std.text.repeat("[", 20000)
+    let r = look([("package.blood", "Package { deps: $deep"), ("package.lock", "Lock { deps: $deep"), (".github/workflows/a.yml", "a: $deep"), ("blood-resource.json", deep.clone())])?
+    assert !r.complete && r.decision.score is .None
+}
+
+test "a YAML alias bomb" {
+    let text: str = "a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n"
+    for i in 1..30 {
+        let old = "*a${i - 1}"
+        text.push("a$i: &a$i [$old, $old, $old, $old, $old, $old, $old, $old, $old, $old]\n")
+    }
+    let r = look([(".github/workflows/a.yml", text)])?
+    assert !r.complete && r.decision.score is .None
+}
+
+test "long lists of names stay cheap" {
+    let deps: str = ""
+    let lock: str = ""
+    for i in 0..3000 {
+        deps.push("Dep { name: \"d$i\", source: .Git { url: \"https://github.com/a/d$i.git\", tag: \"v1\" } }\n")
+        lock.push("LockedDep { name: \"d$i\", url: \"https://github.com/a/d$i.git\", ref: \"refs/tags/v1\", commit: \"$SHA\", hash: \"blake3:${std.text.repeat("0", 64)}\", deps: [\"d${(i + 1) % 3000}\"] }\n")
+    }
+    let r = look([app(deps, ""), ("package.lock", "Lock { deps: [$lock] }")])?
+    assert outcome(r, "LOCKFILE_MISMATCH") == "passed"
+}
+
+test "long lines and unclosed text" {
+    let line = std.text.repeat("std.sys.Fs.x(\"", 40000)
+    let r = look([("src/a.blood", "namespace a\n$line"), ("run.sh", std.text.repeat("curl ", 100000)), (".github/workflows/a.yml", "run: ${std.text.repeat("$${{", 50000)}\n")])?
+    assert r.results.len() > 0
+}
+
+test "links that point at each other end" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "scan-loop")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        std.sys.Fs.symlink("b", "$root/a")?
+        std.sys.Fs.symlink("a", "$root/b")?
+        std.sys.Fs.symlink(".", "$root/here")?
+        assert collect_snapshot(root)?.files.is_empty()
+    }
+}

@@ -78,7 +78,7 @@ pub fn read_project(mut snap: Snapshot, mut out: Ledger) -> Project {
     }
     for path in unread { snap.gap(.UnreadManifest, path) }
     let project = Project { sources, manifests, workspace, workspace_file, test_files: [] }
-    project.test_files = project.find_test_files()
+    project.test_files = project.find_test_files(snap)
     project
 }
 
@@ -141,13 +141,13 @@ priv fn declared_names(code: str) -> Vec<str> {
 /// Every name shipped code uses, so each question about a test file is one lookup.
 priv struct Uses {
     /// `space` + " " + name, for files in the same space as a test file.
-    local: Set<str>,
+    local: std.SecureMap<str, ()>,
     /// `last part of the space.name`, from any shipped file.
-    outside: Set<str>,
+    outside: std.SecureMap<str, ()>,
 }
 
-priv fn Uses.read(mut u: Uses, code: str, space: str, spaces: Set<str>, tails: Set<str>) {
-    let near = spaces.contains(space)
+priv fn Uses.read(mut u: Uses, code: str, space: str, spaces: std.SecureMap<str, ()>, tails: std.SecureMap<str, ()>) {
+    let near = spaces.contains_str(space)
     let i: u64 = 0
     while i < code.len() {
         if !is_word_byte(code.byte(i)) {
@@ -162,9 +162,9 @@ priv fn Uses.read(mut u: Uses, code: str, space: str, spaces: Set<str>, tails: S
             let end = i
             while end < code.len() && is_word_byte(code.byte(end)) { end += 1 }
             if part == 0 { next = end }
-            if near && part < 2 { u.local.insert("$space ${code[start..end]}") }
-            if part > 0 && first { u.outside.insert(code[start..end].clone()) }
-            if part == 0 { first = tails.contains(code[start..end]) }
+            if near && part < 2 { u.local.insert("$space ${code[start..end]}", ()) }
+            if part > 0 && first { u.outside.insert(code[start..end].clone(), ()) }
+            if part == 0 { first = tails.contains_str(code[start..end]) }
             if end + 1 >= code.len() || code.byte(end) != '.' || !is_word_byte(code.byte(end + 1)) { break }
             i = end + 1
         }
@@ -174,7 +174,7 @@ priv fn Uses.read(mut u: Uses, code: str, space: str, spaces: Set<str>, tails: S
 
 /// A file is test code when its name or its batch says so, it holds at least one test, and no
 /// shipped file uses anything it declares.
-priv fn Project.find_test_files(p: Project) -> Vec<str> {
+priv fn Project.find_test_files(p: Project, snap: Snapshot) -> Vec<str> {
     let named: Vec<str> = []
     for s in p.sources {
         let why = ""
@@ -187,14 +187,14 @@ priv fn Project.find_test_files(p: Project) -> Vec<str> {
         }
         named.push(why)
     }
-    let spaces: Set<str> = Set.new()
-    let tails: Set<str> = Set.new()
+    let spaces: std.SecureMap<str, ()> = std.SecureMap.with_key(snap.map_key())
+    let tails: std.SecureMap<str, ()> = std.SecureMap.with_key(snap.map_key())
     for i in 0..p.sources.len() {
         if named[i].is_empty() { continue }
-        spaces.insert(p.sources[i].space.clone())
-        tails.insert(last_part(p.sources[i].space))
+        spaces.insert(p.sources[i].space.clone(), ())
+        tails.insert(last_part(p.sources[i].space), ())
     }
-    let uses = Uses { local: Set.new(), outside: Set.new() }
+    let uses = Uses { local: std.SecureMap.with_key(snap.map_key()), outside: std.SecureMap.with_key(snap.map_key()) }
     for i in 0..p.sources.len() {
         if named[i].is_empty() { uses.read(p.sources[i].layers.code, p.sources[i].space, spaces, tails) }
     }
@@ -208,7 +208,7 @@ priv fn Project.find_test_files(p: Project) -> Vec<str> {
         let tail = last_part(file.space)
         let used = false
         for n in declared_names(file.layers.code) {
-            if uses.local.contains("${file.space} $n") || uses.outside.contains("$tail.$n") { used = true }
+            if uses.local.contains_str("${file.space} $n") || uses.outside.contains_str("$tail.$n") { used = true }
         }
         out.push(if used { "" } else { "The file has ${named[i]}, holds tests, and no shipped file uses it." })
     }

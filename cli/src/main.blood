@@ -252,7 +252,7 @@ priv fn judge(r: blood_scanner.Report, q: ScanRequest, threshold: Option<blood_s
     PASSED
 }
 
-pub fn main() -> u8 needs { std.sys.Host } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     let cmd: ScannerCmd = try { cli.try_parse_env_as<ScannerCmd>("blood-scanner", blood_scanner.TOOL_VERSION)? } catch {
         u => return cli.report(u),
     }

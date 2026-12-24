@@ -28,6 +28,17 @@ jobs:
       - name: blood test
         run: blood test --release
 
+      - name: Reaching the network or starting programs does not compile
+        run: |
+          set -euo pipefail
+          for service in Net Process; do
+            cp cli/src/main.blood "$RUNNER_TEMP/main.blood"
+            sed -i "s/^pub fn main() -> u8 needs { /&std.sys.$service, /" cli/src/main.blood
+            if blood check > "$RUNNER_TEMP/check.log" 2>&1; then echo "$service was accepted" >&2; exit 1; fi
+            grep -q "does not declare capability .\.$service" "$RUNNER_TEMP/check.log"
+            cp "$RUNNER_TEMP/main.blood" cli/src/main.blood
+          done
+
       - name: Build scanner binary
         run: blood build blood_scanner_cli.main --release -o ./blood-scanner
 

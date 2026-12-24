@@ -3,8 +3,9 @@ Package {
     name: "blood_scanner_cli"
     version: "0.2.0"
     src: "src"
+    caps: [.Fs, .Env, .Stdio, .Clock]
     entry: "blood_scanner_cli.main"
     deps: [
-        Dep { name: "blood_scanner", source: .Path { path: ".." } }
+        Dep { name: "blood_scanner", source: .Path { path: ".." }, caps: [.Fs] }
     ]
 }

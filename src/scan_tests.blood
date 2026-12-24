@@ -129,7 +129,7 @@ test "dependencies, lock file and native grants" {
     assert hits(r, "DEP_UNPINNED", .High) == 1 && hits(r, "DEP_BRANCH_PIN", .Medium) == 1
     assert hits(r, "FFI_DEP", .High) == 1 && hits(r, "LOCKFILE_MISSING", .Medium) == 1
     let pinned = "${head}Dep { name: \"a\", source: .Git { url: \"https://github.com/a/a.git\", tag: \"v1\" } }]\n}\n"
-    let good = scan([("package.blood", pinned), ("package.lock", "Lock {}\n")])?
+    let good = scan([("package.blood", pinned), ("package.lock", "Lock { deps: [LockedDep { name: \"a\", url: \"https://github.com/a/a.git\", ref: \"refs/tags/v1\", commit: \"$SHA\", hash: \"blake3:${std.text.repeat("0", 64)}\" }] }\n")])?
     assert outcome(good, "DEP_UNPINNED") == "passed" && outcome(good, "LOCKFILE_MISSING") == "passed" && outcome(good, "FFI_DEP") == "passed"
 }
 
@@ -191,6 +191,28 @@ test "workflow and action checks" {
     assert hits(r, "ACTION_INPUT_IN_SCRIPT", .Medium) == 1
     for f in r.findings { if f.rule_id == "WRITE_ALL_PERMISSIONS" { assert f.line == 3 } }
     assert !scan([(".github/workflows/x.yml", "a: [\n")])?.complete
+}
+
+/// Lines of one rule's findings.
+fn lines_of(r: Report, rule_id: str) -> str {
+    let out: Vec<str> = []
+    for f in r.findings { if f.rule_id == rule_id { out.push("${f.line}") } }
+    std.text.join(out, ",")
+}
+
+test "workflow findings point at their line" {
+    let flow = "on: [pull_request]\njobs:\n  a:\n    permissions: write-all\n    uses: a/b/.github/workflows/c.yml@main\n  b:\n    steps:\n      - run: |\n          echo one\n          echo $${{ github.event.pull_request.title }}\n      - uses: 'docker://alpine:3'\n      - {uses: \"a/b@v1\"}\n"
+    let r = scan([(".github/workflows/x.yml", flow)])?
+    assert lines_of(r, "WRITE_ALL_PERMISSIONS") == "4"
+    assert lines_of(r, "GITHUB_ACTION_UNPINNED") == "5,11,12"
+    assert lines_of(r, "WORKFLOW_SCRIPT_INJECTION") == "10"
+}
+
+test "the first Action of this scanner fails" {
+    // Steps of the Action published as action-v0.1.0.
+    let old = "name: old\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: |\n        sh \"$$RUNNER_TEMP/blood-install.sh\" --version \"$${{ inputs.blood_version }}\"\n    - shell: bash\n      run: |\n        args=(scan \"$${{ inputs.plugin_dir }}\" --format \"$${{ inputs.format }}\")\n"
+    let r = scan([("action.yml", old)])?
+    assert outcome(r, "ACTION_INPUT_IN_SCRIPT") == "failed" && lines_of(r, "ACTION_INPUT_IN_SCRIPT").starts_with("7,")
 }
 
 test "fingerprints survive moved lines and never repeat" {

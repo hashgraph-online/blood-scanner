@@ -1,0 +1,10 @@
+/// The `blood-scanner` command.
+Package {
+    name: "blood_scanner_cli"
+    version: "0.1.0"
+    src: "src"
+    entry: "blood_scanner_cli.main"
+    deps: [
+        Dep { name: "blood_scanner", source: .Path { path: ".." } }
+    ]
+}

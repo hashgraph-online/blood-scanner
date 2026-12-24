@@ -1,6 +1,6 @@
 /// blood-scanner CLI: `scan <dir>` with plugin-scanner-compatible flags,
 /// formats and exit codes.
-namespace blood_scanner
+namespace blood_scanner_cli
 
 @derive(cli.Command)
 @cli.Command(name: "blood-scanner", about: "Static security scanner and trust scoring for Blood projects", version: "0.1.0")
@@ -41,36 +41,14 @@ pub struct CliError {
     message: str,
 }
 
-/// Walks upward from the scan target for an enclosing workspace root, bounded
-/// to three levels. Returns the parent workspace's toolchain pin and whether
-/// the target is a workspace member. A scan root carrying its own
-/// workspace.blood is the workspace root itself, never a member.
-priv fn detect_parent_workspace(target: str) -> (str, bool) needs { std.sys.Fs } {
-    let norm = if target.ends_with("/") && target.len() > 1 { target[0..target.len() - 1] } else { target }
-    let own = try { std.sys.Fs.read_text(join_rel(norm, "workspace.blood"))? } catch { _ => "" }
-    if own.len() > 0 { return ("", false) }
-    let suffix = "/.."
-    let levels: u64 = 0
-    while levels < 3 {
-        let candidate = "${norm}${suffix}/workspace.blood"
-        let text = try { std.sys.Fs.read_text(candidate)? } catch { _ => "" }
-        if text.len() > 0 {
-            return (workspace_toolchain(text), true)
-        }
-        suffix = "${suffix}/.."
-        levels += 1
-    }
-    ("", false)
-}
-
 /// Runs a scan and returns the process exit code:
 /// 0 pass, 1 gate failure (score/severity/strict), 2 usage or IO error.
 pub fn run_scan(target: str, format: str, output: Option<str>, min_score: u64, fail_on_severity: str, strict: bool, baseline: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     if !valid_format(format) {
         fail CliError { message: "invalid --format \"$format\" (expected text, json, markdown or sarif)" }
     }
-    let threshold = if fail_on_severity == "none" { Severity.Info } else {
-        match severity_from_text(fail_on_severity) {
+    let threshold = if fail_on_severity == "none" { blood_scanner.Severity.Info } else {
+        match blood_scanner.severity_from_text(fail_on_severity) {
             .Some(s) => s,
             .None => fail CliError { message: "invalid --fail-on-severity \"$fail_on_severity\"" },
         }
@@ -79,31 +57,29 @@ pub fn run_scan(target: str, format: str, output: Option<str>, min_score: u64, f
         fail CliError { message: "--min-score must be between 0 and 100" }
     }
 
-    let snap = try {
-        collect_snapshot(target)?
+    // Wall-clock nanoseconds for the report timestamp: `Clock.now()` is the
+    // monotonic clock, which renders as a 1970 date in scan reports.
+    let wall = std.sys.Clock.wall().ns
+    let now_ns = if wall < 0 { 0u64 } else { wall.to_u64() }
+    let report = try {
+        blood_scanner.scan_directory(target, now_ns)?
     } catch {
         std.sys.IoError { .. } => fail CliError { message: "cannot read target directory \"$target\"" },
     }
-    // Wall-clock nanoseconds for the report timestamp: `Clock.now()` is the
-    // monotonic clock, which renders as a 1970 date in scan reports.
-    let (ws_pin, ws_member) = detect_parent_workspace(target)
-    let wall = std.sys.Clock.wall().ns
-    let now_ns = if wall < 0 { 0u64 } else { wall.to_u64() }
-    let report = scan_snapshot_ws(snap, now_ns, move ws_pin, ws_member)
 
-    match load_baseline(baseline) {
+    match blood_scanner.load_baseline(baseline) {
         .Some(btext) => {
-            let n = apply_baseline(mut report, btext)
+            let n = blood_scanner.apply_baseline(mut report, btext)
             if n > 0 { std.sys.Stdio.eprintln("baseline: ${n} finding(s) suppressed") }
         },
         .None => (),
     }
 
     let body = try {
-        if format == "json" { format_json(report)? }
-        else if format == "sarif" { format_sarif(report)? }
-        else if format == "markdown" { format_markdown(report) }
-        else { format_text(report) }
+        if format == "json" { blood_scanner.format_json(report)? }
+        else if format == "sarif" { blood_scanner.format_sarif(report)? }
+        else if format == "markdown" { blood_scanner.format_markdown(report) }
+        else { blood_scanner.format_text(report) }
     } catch {
         std.json.Bad { .. } => fail CliError { message: "failed to render $format report" },
     }
@@ -131,7 +107,7 @@ pub fn run_scan(target: str, format: str, output: Option<str>, min_score: u64, f
         std.sys.Stdio.eprintln("Score ${report.score} is below threshold $min_score")
         return 1
     }
-    if fail_on_severity != "none" && severity_gate_failed(report.findings, threshold) {
+    if fail_on_severity != "none" && blood_scanner.severity_gate_failed(report.findings, threshold) {
         std.sys.Stdio.eprintln("Findings met or exceeded the \"$fail_on_severity\" severity threshold.")
         return 1
     }
@@ -143,7 +119,7 @@ pub fn run_scan(target: str, format: str, output: Option<str>, min_score: u64, f
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    let cmd: ScannerCmd = try { cli.try_parse_env_as<ScannerCmd>("blood-scanner", TOOL_VERSION)? } catch {
+    let cmd: ScannerCmd = try { cli.try_parse_env_as<ScannerCmd>("blood-scanner", blood_scanner.TOOL_VERSION)? } catch {
         u => return cli.report(u),
     }
     match cmd {

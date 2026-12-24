@@ -41,6 +41,28 @@ pub struct CliError {
     message: str,
 }
 
+/// Walks upward from the scan target for an enclosing workspace root, bounded
+/// to three levels. Returns the parent workspace's toolchain pin and whether
+/// the target is a workspace member. A scan root carrying its own
+/// workspace.blood is the workspace root itself, never a member.
+priv fn detect_parent_workspace(target: str) -> (str, bool) needs { std.sys.Fs } {
+    let norm = if target.ends_with("/") && target.len() > 1 { target[0..target.len() - 1] } else { target }
+    let own = try { std.sys.Fs.read_text(join_rel(norm, "workspace.blood"))? } catch { _ => "" }
+    if own.len() > 0 { return ("", false) }
+    let suffix = "/.."
+    let levels: u64 = 0
+    while levels < 3 {
+        let candidate = "${norm}${suffix}/workspace.blood"
+        let text = try { std.sys.Fs.read_text(candidate)? } catch { _ => "" }
+        if text.len() > 0 {
+            return (workspace_toolchain(text), true)
+        }
+        suffix = "${suffix}/.."
+        levels += 1
+    }
+    ("", false)
+}
+
 /// Runs a scan and returns the process exit code:
 /// 0 pass, 1 gate failure (score/severity/strict), 2 usage or IO error.
 pub fn run_scan(target: str, format: str, output: Option<str>, min_score: u64, fail_on_severity: str, strict: bool, baseline: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { CliError } {
@@ -62,7 +84,12 @@ pub fn run_scan(target: str, format: str, output: Option<str>, min_score: u64, f
     } catch {
         std.sys.IoError { .. } => fail CliError { message: "cannot read target directory \"$target\"" },
     }
-    let report = scan_snapshot(snap, std.sys.Clock.now())
+    // Wall-clock nanoseconds for the report timestamp: `Clock.now()` is the
+    // monotonic clock, which renders as a 1970 date in scan reports.
+    let (ws_pin, ws_member) = detect_parent_workspace(target)
+    let wall = std.sys.Clock.wall().ns
+    let now_ns = if wall < 0 { 0u64 } else { wall.to_u64() }
+    let report = scan_snapshot_ws(snap, now_ns, move ws_pin, ws_member)
 
     match load_baseline(baseline) {
         .Some(btext) => {

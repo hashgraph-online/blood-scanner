@@ -51,6 +51,17 @@ test "unpinned git dep is high severity" {
     assert !r.passed && r.findings[0].severity.rank() == Severity.High.rank()
 }
 
+test "workspace member inherits parent pin and skips member lockfile" {
+    let manifest = "Package { name: \"x\" deps: [Dep { name: \"regex\", source: .Blood }] }"
+    let member = scan_snapshot_ws(snap_with([pf("package.blood", manifest)]), 0, "0.0.20", true)
+    // without workspace context the pin fails; with the parent pin it passes
+    assert scan_snapshot(snap_with([pf("package.blood", manifest)]), 0).categories[0].checks[1].passed == false
+    assert member.categories[0].checks[1].passed
+    // the lockfile check is n/a for members because the workspace root owns it
+    let lock = member.categories[0].checks[3]
+    assert lock.applicable == false
+}
+
 test "deps without package.lock fail the lockfile check" {
     let snap = snap_with([
         pf("package.blood", "Package { name: \"x\" deps: [Dep { name: \"regex\", source: .Blood }] }"),
@@ -76,17 +87,18 @@ test "github token literal is a high-severity secret" {
 test "secret-shaped literal in test sources downgrades to low" {
     let snap = snap_with([pf("config_tests.blood", "let t = \"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"")])
     let r = check_no_secrets(snap, security_pats())
-    assert !r.passed && r.findings[0].severity.rank() == Severity.Low.rank()
+    assert r.passed && r.findings[0].severity.rank() == Severity.Low.rank()
     assert r.findings[0].title.contains("test source")
+    assert r.message.contains("test sources")
 }
 
 test "unsafe construct in test sources caps at low severity" {
     let snap = snap_with([pf("cap_tests.blood", "fn t() { std.Unsafe.pin(1) }")])
     let r = check_no_unsafe(snap, security_pats())
-    assert !r.passed && r.findings[0].severity.rank() == Severity.Low.rank()
+    assert r.passed && r.findings[0].severity.rank() == Severity.Low.rank()
     let shipped = snap_with([pf("cap.blood", "fn t() { std.Unsafe.pin(1) }")])
     let r2 = check_no_unsafe(shipped, security_pats())
-    assert r2.findings[0].severity.rank() == Severity.High.rank()
+    assert !r2.passed && r2.findings[0].severity.rank() == Severity.High.rank()
 }
 
 test "private key block is detected" {

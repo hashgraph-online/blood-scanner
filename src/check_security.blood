@@ -42,6 +42,35 @@ pub fn test_aware_severity(path: str, base: Severity) -> Severity {
     base
 }
 
+/// Scores a source-pattern check honestly: findings confined to test sources
+/// do not fail the check (compiler and runtime suites deliberately exercise
+/// dangerous constructs to verify rejection), but they stay attached to the
+/// result as low-severity evidence. Any finding in shipped sources fails the
+/// check exactly as before. `unit` is the noun used in result messages, e.g.
+/// "unsafe/FFI construct(s)".
+pub fn source_check_verdict(
+    name: str,
+    pts: u64,
+    move findings: Vec<Finding>,
+    pass_message: str,
+    unit: str,
+) -> CheckResult {
+    let total = findings.len()
+    if total == 0 {
+        return check_pass(name, pts, pass_message)
+    }
+    let shipped: u64 = 0
+    for f in findings {
+        if !is_test_source(f.file_path) { shipped += 1 }
+    }
+    if shipped == 0 {
+        let c = check_pass(name, pts, "${total} ${unit} confined to test sources")
+        c.findings = findings
+        return c
+    }
+    check_fail(name, pts, "${shipped} ${unit} in shipped sources", move findings)
+}
+
 /// No hardcoded secrets in any scanned text file. Matches inside `*_tests.blood`
 /// fixtures are reported at low severity instead of high: test vectors dominate
 /// there, but a real secret in a fixture still surfaces instead of disappearing.
@@ -68,14 +97,12 @@ pub fn check_no_secrets(snap: Snapshot, pats: SecurityPats) -> CheckResult {
             if findings.len() >= FINDINGS_CAP { break }
         }
     }
-    if findings.len() == 0 {
-        return check_pass("No hardcoded secrets", 8, "No hardcoded secrets detected")
-    }
-    check_fail(
+    return source_check_verdict(
         "No hardcoded secrets",
         8,
-        "hardcoded secret material in ${findings.len()} location(s)",
         move findings,
+        "No hardcoded secrets detected",
+        "secret-shaped literal(s)",
     )
 }
 
@@ -185,10 +212,13 @@ pub fn check_no_unsafe(snap: Snapshot, pats: SecurityPats) -> CheckResult {
             if findings.len() >= FINDINGS_CAP { break }
         }
     }
-    if findings.len() == 0 {
-        return check_pass("No unsafe constructs", 4, "no std.Unsafe or FFI attribute usage in sources")
-    }
-    check_fail("No unsafe constructs", 4, "${findings.len()} unsafe/FFI construct(s) in sources", move findings)
+    return source_check_verdict(
+        "No unsafe constructs",
+        4,
+        move findings,
+        "no std.Unsafe or FFI attribute usage in sources",
+        "unsafe/FFI construct(s)",
+    )
 }
 
 /// No `allow_ffi` / `allow_callbacks` / `ffi` on the package or its deps.
@@ -244,10 +274,13 @@ pub fn check_no_libc_bypass(snap: Snapshot, pats: SecurityPats) -> CheckResult {
             if findings.len() >= FINDINGS_CAP { break }
         }
     }
-    if findings.len() == 0 {
-        return check_pass("No low-level OS bypass", 4, "all OS access goes through std.sys services")
-    }
-    check_fail("No low-level OS bypass", 4, "${findings.len()} low-level OS call(s)", move findings)
+    return source_check_verdict(
+        "No low-level OS bypass",
+        4,
+        move findings,
+        "all OS access goes through std.sys services",
+        "low-level OS call(s)",
+    )
 }
 
 /// No child-process execution APIs (`std.sys.Process.run`, spawn_*).
@@ -270,10 +303,13 @@ pub fn check_no_process_exec(snap: Snapshot, pats: SecurityPats) -> CheckResult 
             if findings.len() >= FINDINGS_CAP { break }
         }
     }
-    if findings.len() == 0 {
-        return check_pass("No child-process execution", 4, "no std.sys.Process run/spawn calls")
-    }
-    check_fail("No child-process execution", 4, "${findings.len()} process execution call(s)", move findings)
+    return source_check_verdict(
+        "No child-process execution",
+        4,
+        move findings,
+        "no std.sys.Process run/spawn calls",
+        "process execution call(s)",
+    )
 }
 
 /// No shell wrappers or pipe-to-shell installers anywhere in the tree.
@@ -295,10 +331,13 @@ pub fn check_no_shell_wrappers(snap: Snapshot, pats: SecurityPats) -> CheckResul
             if findings.len() >= FINDINGS_CAP { break }
         }
     }
-    if findings.len() == 0 {
-        return check_pass("No shell execution patterns", 4, "no shell -c / pipe-to-shell patterns")
-    }
-    check_fail("No shell execution patterns", 4, "${findings.len()} shell wrapper pattern(s)", move findings)
+    return source_check_verdict(
+        "No shell execution patterns",
+        4,
+        move findings,
+        "no shell -c / pipe-to-shell patterns",
+        "shell wrapper pattern(s)",
+    )
 }
 
 /// No long base64/hex literals that could embed hidden payloads.

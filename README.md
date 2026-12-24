@@ -318,8 +318,15 @@ The Action downloads one released scanner file, checks it against the digest in 
 | `baseline` | | Accepted findings |
 | `write_step_summary` | `true` | Add the report to the job summary |
 | `upload_sarif`, `sarif_file` | `false`, `scan.sarif` | Send findings to GitHub code scanning. The job needs `security-events: write` |
+| `report_to_hol` | `false` | Send the result to hol.org, see below |
 
 Outputs: `result`, `gate`, `score` and `grade`. `result` is `passed`, `failed`, `partial` or `error`. Score and grade are empty when a scan has none, so read `result` and `gate` first.
+
+### Send your result to HOL
+
+Set `report_to_hol: true` and give the job `id-token: write`. After a push, the Action scans again as JSON and sends that report to hol.org: file paths, line numbers and findings, never file contents. It uses a short-lived GitHub token that names your repository and the digest of that one report, so there is no secret to store. Pull requests and private repositories are never sent, and a failed send does not fail your job.
+
+HOL shows it as "Reported by the project". It does not change HOL's own result.
 
 ## Development
 

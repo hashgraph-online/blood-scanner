@@ -64,8 +64,8 @@ pub fn is_plain_name(text: str) -> bool {
 }
 
 pub fn is_commit(text: str) -> bool {
-    if text.len() != 40 { return false }
-    for i in 0..40 {
+    if text.len() != 40 && text.len() != 64 { return false }
+    for i in 0..text.len() {
         let b = text.byte(i)
         if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
     }

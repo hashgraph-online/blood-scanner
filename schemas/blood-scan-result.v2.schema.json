@@ -49,7 +49,7 @@
             "string",
             "null"
           ],
-          "pattern": "^[0-9a-f]{40}$"
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
         },
         "packagePath": {
           "type": [
@@ -96,7 +96,7 @@
             "string",
             "null"
           ],
-          "pattern": "^[0-9a-f]{40}$"
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
         },
         "rulesetVersion": {
           "type": "string",

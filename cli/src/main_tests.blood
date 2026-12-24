@@ -58,6 +58,9 @@ test "exit 2 on bad usage" {
         assert code(ScanRequest { target: "/work/demo", min_score: 101 }) == BAD_USAGE
         assert code(ScanRequest { target: "/work/demo", reports: ["json"] }) == BAD_USAGE
         assert code(ScanRequest { target: "/work/demo", reports: ["yaml=/work/x"] }) == BAD_USAGE
+        for good in ["0123456789012345678901234567890123456789", "0123456789012345678901234567890123456789012345678901234567890123"] {
+            assert code(ScanRequest { target: "/work/demo", options: blood_scanner.ScanOptions { commit: good.clone() } }) != BAD_USAGE
+        }
         assert code(ScanRequest { target: "/work/demo", options: blood_scanner.ScanOptions { commit: "main" } }) == BAD_USAGE
         assert code(ScanRequest { target: "/work/demo", options: blood_scanner.ScanOptions { repository: "http://a.example" } }) == BAD_USAGE
         assert code(ScanRequest { target: "/work/demo", options: blood_scanner.ScanOptions { package_path: "../x" } }) == BAD_USAGE

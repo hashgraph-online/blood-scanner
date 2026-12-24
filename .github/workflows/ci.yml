@@ -16,12 +16,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Install Blood toolchain
-        run: |
-          set -euo pipefail
-          curl -fsSL https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version 0.0.20
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install Blood
+        uses: hashgraph-online/awesome-blood/.github/actions/setup-blood@b666ba8922bd60d458d94d125edadd3918f48ea3 # Blood 0.0.22
 
       - name: Fetch locked dependencies
         run: blood pkg fetch
@@ -30,10 +26,10 @@ jobs:
         run: blood check --all-errors
 
       - name: blood test
-        run: blood test
+        run: blood test --release
 
       - name: Build scanner binary
-        run: blood build blood_scanner.main -o ./blood-scanner
+        run: blood build blood_scanner_cli.main --release -o ./blood-scanner
 
       - name: Self-scan
         run: ./blood-scanner scan . --baseline .blood-scanner-baseline --min-score 90 --fail-on-severity high
@@ -66,5 +62,4 @@ jobs:
           min_score: 90
           fail_on_severity: high
           baseline: .blood-scanner-baseline
-          scanner_ref: ${{ github.head_ref || github.ref_name }}
           write_step_summary: 'true'

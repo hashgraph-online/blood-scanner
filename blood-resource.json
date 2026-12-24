@@ -12,9 +12,9 @@
   },
   "license": "Apache-2.0",
   "blood": {
-    "minVersion": "0.0.20",
-    "testedVersions": ["0.0.20"],
-    "notes": "Built and tested against the pinned 0.0.20 toolchain."
+    "minVersion": "0.0.22",
+    "testedVersions": ["0.0.22"],
+    "notes": "Built and tested against the pinned 0.0.22 toolchain."
   },
   "platforms": ["macos", "linux"],
   "maturity": "alpha",
@@ -30,7 +30,7 @@
     "commands": [
       {
         "label": "Build the scanner",
-        "command": "blood build blood_scanner.main -o ./blood-scanner"
+        "command": "blood build blood_scanner_cli.main -o ./blood-scanner"
       },
       {
         "label": "Scan a project directory",

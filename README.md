@@ -8,12 +8,10 @@ It walks a project directory without executing anything, runs six check categori
 
 ## Install
 
-Requires a Blood toolchain (`0.0.20`):
+Blood is still early, so the scanner is built and tested with one exact version: `0.0.22`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.22), then check that the download matches the signed release record:
 
 ```sh
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh &&
-  sh install.sh --version 0.0.20
-export PATH="$HOME/.blood/bin:$PATH"
+gh release verify-asset v0.0.22 <downloaded-file> --repo anomalyco/blood
 ```
 
 Then build the scanner:
@@ -21,7 +19,7 @@ Then build the scanner:
 ```sh
 git clone https://github.com/hashgraph-online/blood-scanner
 cd blood-scanner
-blood build blood_scanner.main -o ./blood-scanner
+blood build blood_scanner_cli.main -o ./blood-scanner
 ```
 
 ## Usage
@@ -35,7 +33,7 @@ $ blood-scanner scan .
 🩸 Blood Scanner v0.1.0
 Scanning: .
 Package: blood_scanner
-Toolchain pin: 0.0.20
+Toolchain pin: 0.0.22
 Files: 22 scanned, 2 skipped
 
 ── Manifest & Packaging (18/18) ──
@@ -144,21 +142,23 @@ Each check has equal weight within its own pass/fail; non-applicable checks are 
 This repo ships a composite action at its root, so consumers can gate contributions without installing anything by hand:
 
 ```yaml
-- uses: hashgraph-online/blood-scanner@v0.1.0
+- uses: hashgraph-online/blood-scanner@<full-commit-sha>
   with:
     plugin_dir: .
     min_score: 80
     fail_on_severity: high
 ```
 
-Inputs: `plugin_dir`, `min_score` (default `80`), `fail_on_severity` (default `high`), `strict`, `format`, `baseline`, `blood_version` (default `0.0.20`), `scanner_ref` (build source, default `main`), `write_step_summary` (default `true`), `upload_sarif` (default `false`), `sarif_file` (default `scan.sarif`). The action installs the pinned Blood toolchain, builds the scanner at `scanner_ref`, scans `plugin_dir`, and exposes `score` as an output.
+Inputs: `plugin_dir`, `min_score` (default `80`), `fail_on_severity` (default `high`), `strict`, `format`, `baseline`, `write_step_summary` (default `true`), `upload_sarif` (default `false`), `sarif_file` (default `scan.sarif`). The action installs one checksum-pinned Blood toolchain, builds the scanner from the same commit you pin the action to, scans `plugin_dir`, and exposes `score` and `grade` as outputs.
 
 ## Development
+
+The repository holds two packages: the `blood_scanner` library at the root, which needs only file access, and the command-line tool in `cli/`.
 
 ```sh
 blood check        # type/effect checks
 blood test         # the suite
-blood build blood_scanner.main -o ./blood-scanner.exe
+blood build blood_scanner_cli.main -o ./blood-scanner
 ```
 
 On macOS with the 27.x SDK you may need `BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang` (brew `llvm`) or `SDKROOT` pointed at an older Xcode SDK — the system toolchain's `libSystem.tbd` breaks `ld` for Blood's emitter output. CI on Linux uses the stock compiler.

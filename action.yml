@@ -42,14 +42,6 @@ inputs:
       addition to stdout; useful for artifacts and downstream jobs
     required: false
     default: ""
-  blood_version:
-    description: Blood toolchain version to install
-    required: false
-    default: "0.0.20"
-  scanner_ref:
-    description: Git ref of hashgraph-online/blood-scanner to build and run
-    required: false
-    default: "main"
   write_step_summary:
     description: Append a markdown trust report to the step summary
     required: false
@@ -74,71 +66,68 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Install Blood toolchain
-      shell: bash
-      run: |
-        set -euo pipefail
-        curl -fsSL https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh -o "$RUNNER_TEMP/blood-install.sh"
-        sh "$RUNNER_TEMP/blood-install.sh" --version "${{ inputs.blood_version }}"
-        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+    - name: Install Blood
+      uses: hashgraph-online/awesome-blood/.github/actions/setup-blood@b666ba8922bd60d458d94d125edadd3918f48ea3 # Blood 0.0.22
 
     - name: Build blood-scanner
       shell: bash
+      env:
+        # The Action's own checkout, so the pinned commit is the code that runs.
+        SCANNER_SOURCE: ${{ github.action_path }}
       run: |
         set -euo pipefail
-        git clone --depth 1 --branch "${{ inputs.scanner_ref }}" \
-          https://github.com/hashgraph-online/blood-scanner "$RUNNER_TEMP/blood-scanner-src"
-        cd "$RUNNER_TEMP/blood-scanner-src"
+        cd "$SCANNER_SOURCE"
         blood pkg fetch
-        blood build blood_scanner.main -o "$RUNNER_TEMP/blood-scanner"
+        blood build blood_scanner_cli.main --release -o "$RUNNER_TEMP/blood-scanner"
 
     - name: Scan project
       id: scan
       shell: bash
+      env:
+        TARGET: ${{ inputs.plugin_dir }}
+        FORMAT: ${{ inputs.format }}
+        MIN_SCORE: ${{ inputs.min_score }}
+        FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
+        STRICT: ${{ inputs.strict }}
+        BASELINE: ${{ inputs.baseline }}
+        OUTPUT: ${{ inputs.output }}
       run: |
-        set -uo pipefail
-        args=(scan "${{ inputs.plugin_dir }}" --format "${{ inputs.format }}" \
-          --min-score "${{ inputs.min_score }}" --fail-on-severity "${{ inputs.fail_on_severity }}")
-        if [ "${{ inputs.strict }}" = "true" ]; then args+=(--strict); fi
-        if [ -n "${{ inputs.baseline }}" ]; then args+=(--baseline "${{ inputs.baseline }}"); fi
-        if [ -n "${{ inputs.output }}" ]; then args+=(--output "${{ inputs.output }}"); fi
-        rc=0
-        "$RUNNER_TEMP/blood-scanner" "${args[@]}" || rc=$?
-        echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
-        exit "$rc"
+        set -euo pipefail
+        args=(scan "$TARGET" --format "$FORMAT" --min-score "$MIN_SCORE" --fail-on-severity "$FAIL_ON_SEVERITY")
+        if [ "$STRICT" = "true" ]; then args+=(--strict); fi
+        if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
+        if [ -n "$OUTPUT" ]; then args+=(--output "$OUTPUT"); fi
+        "$RUNNER_TEMP/blood-scanner" "${args[@]}"
 
     - name: Extract score and grade
       id: score
-      if: always()
+      if: always() && steps.scan.conclusion != 'skipped'
       shell: bash
+      env:
+        TARGET: ${{ inputs.plugin_dir }}
       run: |
-        set -uo pipefail
-        "$RUNNER_TEMP/blood-scanner" scan "${{ inputs.plugin_dir }}" --format json --min-score 0 \
-          > "$RUNNER_TEMP/blood-scan.json" || true
-        score="$(sed -n 's/.*"score": \([0-9]*\).*/\1/p' "$RUNNER_TEMP/blood-scan.json" | head -n1)"
-        grade="$(sed -n 's/.*"grade": "\([A-F]\)".*/\1/p' "$RUNNER_TEMP/blood-scan.json" | head -n1)"
-        echo "score=${score:-0}" >> "$GITHUB_OUTPUT"
-        echo "grade=${grade:-F}" >> "$GITHUB_OUTPUT"
+        set -euo pipefail
+        "$RUNNER_TEMP/blood-scanner" scan "$TARGET" --format json > "$RUNNER_TEMP/blood-scan.json"
+        jq -r '"score=\(.score)", "grade=\(.grade)"' "$RUNNER_TEMP/blood-scan.json" >> "$GITHUB_OUTPUT"
 
     - name: Write step summary
-      if: always() && inputs.write_step_summary == 'true'
+      if: always() && steps.scan.conclusion != 'skipped' && inputs.write_step_summary == 'true'
       shell: bash
+      env:
+        TARGET: ${{ inputs.plugin_dir }}
       run: |
-        set -uo pipefail
-        {
-          echo ""
-          "$RUNNER_TEMP/blood-scanner" scan "${{ inputs.plugin_dir }}" --format markdown --min-score 0 || true
-          echo ""
-          echo "_Scanner: blood-scanner @ ${{ inputs.scanner_ref }}, Blood ${{ inputs.blood_version }}._"
-        } >> "$GITHUB_STEP_SUMMARY"
+        set -euo pipefail
+        "$RUNNER_TEMP/blood-scanner" scan "$TARGET" --format markdown >> "$GITHUB_STEP_SUMMARY"
 
     - name: Emit SARIF report
       if: inputs.upload_sarif == 'true'
       shell: bash
+      env:
+        TARGET: ${{ inputs.plugin_dir }}
+        SARIF_FILE: ${{ inputs.sarif_file }}
       run: |
-        set -uo pipefail
-        "$RUNNER_TEMP/blood-scanner" scan "${{ inputs.plugin_dir }}" --format sarif \
-          --min-score 0 --output "${{ inputs.sarif_file }}" > /dev/null || true
+        set -euo pipefail
+        "$RUNNER_TEMP/blood-scanner" scan "$TARGET" --format sarif --output "$SARIF_FILE" > /dev/null
 
     - name: Upload SARIF to code scanning
       if: inputs.upload_sarif == 'true'

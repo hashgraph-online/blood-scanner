@@ -14,6 +14,7 @@
 HARDCODED_SECRET:core_tests.blood
 HARDCODED_SECRET:checks_tests.blood
 HARDCODED_SECRET:integration_tests.blood
+HARDCODED_SECRET:main_tests.blood
 LIBC_BYPASS:checks_tests.blood
 PROCESS_EXEC:checks_tests.blood
 SHELL_WRAPPER:checks_tests.blood

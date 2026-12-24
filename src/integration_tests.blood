@@ -1,5 +1,4 @@
-/// Integration tests: baseline suppression, report renderers, CLI parsing and a
-/// full run_scan through in-memory services (MemFs + Stdio.Capture + Clock.Fixed).
+/// Integration tests: baseline suppression and report renderers.
 namespace blood_scanner
 
 priv fn dirty_snapshot() -> Snapshot {
@@ -86,64 +85,4 @@ test "severity gate respects threshold ordering" {
     let report = scan_snapshot(dirty_snapshot(), 0)
     assert severity_gate_failed(report.findings, Severity.High)
     assert !severity_gate_failed(report.findings, Severity.Critical)
-}
-
-// ── CLI parse ───────────────────────────────────────────────────────────────
-
-test "scan subcommand parses all flags" {
-    let a: ScannerCmd = cli.parse<ScannerCmd>(["scan", "some/dir", "--format", "json", "--min-score", "80", "--fail-on-severity", "high", "--strict", "--baseline", "b.txt", "-o", "out.json"])?
-    match a {
-        ScannerCmd.Scan { target, format, output, min_score, fail_on_severity, strict, baseline } => {
-            assert target == "some/dir"
-            assert format == "json"
-            assert min_score == 80
-            assert fail_on_severity == "high"
-            assert strict
-            match output {
-                .Some(o) => assert o == "out.json",
-                .None => assert false,
-            }
-            match baseline {
-                .Some(b) => assert b == "b.txt",
-                .None => assert false,
-            }
-        },
-    }
-}
-
-// ── End-to-end via in-memory services ───────────────────────────────────────
-
-test "run_scan end-to-end on MemFs returns gate failure on low score" {
-    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
-        std.sys.Fs.make_dir_all("/t")?
-        std.sys.write_text("/t/package.blood", "Package { name: \"x\" }\n")?
-        std.sys.write_text("/t/leak.blood", "let k = \"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"")?
-        let rc = run_scan("/t", "json", .None, 90, "none", false, .None)?
-        assert rc == 1
-    }
-}
-
-test "run_scan passes a clean project" {
-    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
-        std.sys.Fs.make_dir_all("/t")?
-        let h = healthy_snapshot()
-        for f in h.files {
-            std.sys.write_text(join_rel("/t", f.path), f.text)?
-        }
-        let rc = run_scan("/t", "text", .None, 0, "none", false, .None)?
-        assert rc == 0
-    }
-}
-
-test "run_scan rejects bad format and missing dir" {
-    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
-        let bad_fmt = try { run_scan("/t", "yaml", .None, 0, "none", false, .None)?; 99u8 } catch {
-            CliError { .. } => 2,
-        }
-        assert bad_fmt == 2
-        let missing = try { run_scan("/nope", "text", .None, 0, "none", false, .None)?; 99u8 } catch {
-            CliError { .. } => 2,
-        }
-        assert missing == 2
-    }
 }

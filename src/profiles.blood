@@ -1,0 +1,64 @@
+/// Profiles: which rules a caller requires. A required rule that did not run fails like one with a finding.
+namespace blood_scanner
+
+@derive(Copy, Eq)
+pub enum Profile {
+    Default,
+    /// For packages inside the Blood compiler's own repository. The caller has to ask for it, and
+    /// the scanned folder has to be in such a workspace.
+    FirstParty,
+    /// What a public list of packages should ask of each entry.
+    PublicRegistry,
+    /// For projects that want every supply chain and workflow rule to pass.
+    StrictSecurity,
+}
+
+pub const PROFILES: [Profile; 4] = [.Default, .FirstParty, .PublicRegistry, .StrictSecurity]
+
+pub fn Profile.label(p: Profile) -> str {
+    match p {
+        .Default => "default",
+        .FirstParty => "first-party",
+        .PublicRegistry => "public-registry",
+        .StrictSecurity => "strict-security",
+    }
+}
+
+pub fn Profile.parse(name: str) -> Option<Profile> {
+    for p in PROFILES { if p.label() == name { return .Some(p) } }
+    .None
+}
+
+const REGISTRY_RULES: [str; 7] = ["HARDCODED_SECRET", "HIDDEN_TEXT", "MANIFEST_MISSING", "MANIFEST_INVALID", "DEP_UNPINNED", "STORE_COMMITTED", "LICENSE_MISSING"]
+
+const STRICT_RULES: [str; 12] = [
+    "PRIVILEGED_UNTRUSTED_CHECKOUT", "WRITE_ALL_PERMISSIONS", "WORKFLOW_SCRIPT_INJECTION", "GITHUB_ACTION_UNPINNED", "SHELL_WRAPPER",
+    "DEP_BRANCH_PIN", "LOCKFILE_MISSING", "LOCKFILE_MISMATCH", "DEP_NAME_IMPERSONATES", "LOOKALIKE_NAME", "DEP_RISKY_CAPS", "NATIVE_BINARY_COMMITTED",
+]
+
+/// Rules that have to run and find nothing outside tests.
+pub fn Profile.required(p: Profile) -> Vec<str> {
+    let out: Vec<str> = []
+    if p is .PublicRegistry || p is .StrictSecurity {
+        for id in REGISTRY_RULES { out.push(id.clone()) }
+    }
+    if p is .StrictSecurity {
+        for id in STRICT_RULES { out.push(id.clone()) }
+    }
+    out
+}
+
+/// The required rules that failed or never ran, each with the reason.
+pub fn Profile.unmet(p: Profile, results: [RuleResult]) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in p.required() {
+        let state: Option<Outcome> = .None
+        for r in results { if r.rule_id == id { state = .Some(r.outcome) } }
+        match state {
+            .Some(.Passed) | .Some(.NotApplicable) => (),
+            .Some(.Failed) => out.push("$id has a finding"),
+            .Some(.NotRun) | .None => out.push("$id did not run"),
+        }
+    }
+    out
+}

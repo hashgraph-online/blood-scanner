@@ -1,0 +1,46 @@
+/// Tests for profiles and the configuration file.
+namespace blood_scanner
+
+fn under(profile: Profile, extra: Vec<(str, str)>) -> Report fails { ScanFault } { scan_snapshot(demo(extra), ScanOptions { profile })? }
+
+test "a clean project meets every profile" {
+    for p in [Profile.Default, .PublicRegistry, .StrictSecurity] { assert under(p, [])?.decision.gate == Gate.Clear }
+}
+
+test "a failed required rule blocks, and only for the profile that asks" {
+    let flow = "on: [push]\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n"
+    let files: Vec<(str, str)> = [(".github/workflows/x.yml", flow)]
+    assert under(.PublicRegistry, files.clone())?.decision.gate == Gate.Clear
+    let r = under(.StrictSecurity, files)?
+    assert r.decision.gate == Gate.Blocked && r.decision.score == Option.Some(0)
+    assert std.text.join(r.decision.reasons, " ").contains("GITHUB_ACTION_UNPINNED has a finding")
+}
+
+test "a required rule that did not run fails" {
+    let results = scan([])?.results
+    assert Profile.PublicRegistry.unmet(results).is_empty()
+    for r in mut results { if r.rule_id == "STORE_COMMITTED" { r.outcome = .NotRun } }
+    assert std.text.join(Profile.PublicRegistry.unmet(results), ",") == "STORE_COMMITTED did not run"
+    assert Profile.PublicRegistry.unmet([]).len() == 7
+    assert Profile.Default.unmet([]).is_empty()
+}
+
+test "every required rule exists" {
+    for id in Profile.StrictSecurity.required() {
+        assert explain_rule(id) is .Some(_)
+    }
+}
+
+fn refused(text: str) -> str {
+    try { let _ = read_config(text)?; "" } catch { ConfigRefused { why } => why }
+}
+
+test "the configuration file sets limits and nothing else" {
+    let c = read_config("[scanner]\nprofile = \"public-registry\"\nmin_score = 80\nstrict = true\nfail_on_severity = \"high\"\nbaseline = \"ok.toml\"\n")?
+    assert c.profile == Option.Some("public-registry") && c.min_score == Option.Some(80u64) && c.strict == Option.Some(true)
+    assert refused("[scanner]\nmin_scor = 80\n") == "unknown key `scanner.min_scor`"
+    assert refused("[extra]\na = 1\n") == "unknown section `extra`"
+    assert refused("[rules]\ndisabled = [\"FFI_SELF\"]\n").contains("cannot be turned off")
+    assert refused("[scanner]\nmin_score = 101\n") != "" && refused("[scanner]\nmin_score = \"80\"\n") != ""
+    assert refused("[scanner]\nprofile = \"easy\"\n") != "" && refused("[scanner]\nstrict = 1\n") != "" && refused("scanner = 1\n") != "" && refused("[scanner") != ""
+}

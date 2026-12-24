@@ -1,0 +1,65 @@
+/// `.blood-scanner.toml`: a caller's usual limits in a file. It can only set limits. No key turns a
+/// rule off, and the scanner reads a scanned project's own file only when the caller asks for it.
+namespace blood_scanner
+
+pub const CONFIG_NAME: str = ".blood-scanner.toml"
+
+pub struct Config {
+    pub profile: Option<str> = .None,
+    pub min_score: Option<u64> = .None,
+    pub fail_on_severity: Option<str> = .None,
+    pub strict: Option<bool> = .None,
+    /// Path of the accepted findings, from the folder of this file.
+    pub baseline: Option<str> = .None,
+}
+
+pub struct ConfigRefused { pub why: str }
+
+priv fn text_of(v: toml.Value, key: str) -> str fails { ConfigRefused } {
+    match v {
+        .Str(s) => s.clone(),
+        _ => fail ConfigRefused { why: "`$key` must be text" },
+    }
+}
+
+/// Reads the file. An unknown key is an error, so a typing mistake cannot switch a limit off.
+pub fn read_config(text: str) -> Config fails { ConfigRefused } {
+    let root = try { toml.parse(text)? } catch {
+        toml.Error { line, msg, .. } => fail ConfigRefused { why: "line $line: $msg" },
+    }
+    let toml.Value.Table { entries: top } = root else { fail ConfigRefused { why: "expected a table" } }
+    let out = Config {}
+    for section in top {
+        if section.key == "rules" { fail ConfigRefused { why: "rules cannot be turned off; use a baseline to accept a finding" } }
+        if section.key != "scanner" { fail ConfigRefused { why: "unknown section `${clean_path(section.key)}`" } }
+        let toml.Value.Table { entries: keys } = section.value else { fail ConfigRefused { why: "`scanner` must be a table" } }
+        for e in keys {
+            match e.key {
+                "profile" => {
+                    let name = text_of(e.value, e.key)?
+                    if Profile.parse(name) is .None { fail ConfigRefused { why: "`profile` has an unknown name" } }
+                    out.profile = .Some(name)
+                },
+                "fail_on_severity" => {
+                    let name = text_of(e.value, e.key)?
+                    if name != "none" && Severity.parse(name) is .None { fail ConfigRefused { why: "`fail_on_severity` has an unknown name" } }
+                    out.fail_on_severity = .Some(name)
+                },
+                "min_score" => match e.value {
+                    .Int(n) => {
+                        if n < 0 || n > 100 { fail ConfigRefused { why: "`min_score` must be between 0 and 100" } }
+                        out.min_score = .Some(n.to_u64())
+                    },
+                    _ => fail ConfigRefused { why: "`min_score` must be a whole number" },
+                },
+                "strict" => match e.value {
+                    .Bool(b) => { out.strict = .Some(b) },
+                    _ => fail ConfigRefused { why: "`strict` must be true or false" },
+                },
+                "baseline" => { out.baseline = .Some(text_of(e.value, e.key)?) },
+                _ => fail ConfigRefused { why: "unknown key `scanner.${clean_path(e.key)}`" },
+            }
+        }
+    }
+    out
+}

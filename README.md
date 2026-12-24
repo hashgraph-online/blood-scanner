@@ -34,7 +34,7 @@ This is the scanner's result for its own code:
 ```console
 $ ./blood-scanner scan .
 Blood scan: 88/100 (B)
-Gate: Clear. Confidence: high. Checked 78 of 78 files.
+Gate: Clear. Confidence: high. Checked 83 of 83 files.
 
   Security behaviour: 43 of 46 points, weight 30
   Package conformance: 23 of 23 points, weight 20
@@ -68,18 +68,46 @@ It loses points for `std.crypto`, which it uses to fingerprint files, and for re
 | `--strict` | off | Fail on any finding |
 | `--baseline FILE` | | Accepted findings, see below |
 | `--diff-base DIR` | | Folder with an earlier version. Powers that are new since then come first in the report |
-| `--profile` | `default` | `first-party` is only for packages inside the Blood compiler's own repository, which share its version and release |
+| `--profile` | `default` | Rules that must pass, see below |
+| `--config FILE` | | Read limits from a file, see below |
+| `--trust-project-config` | off | Use the `.blood-scanner.toml` of the project you scan |
 | `--repository`, `--commit`, `--package-path` | | What you scanned, recorded in the report |
 | `--tool-commit` | | Commit the scanner was built from, recorded in the report |
 | `--schema` | `v2` | `v1` writes the old report format until the next minor release |
+
+### Profiles
+
+| Profile | Requires |
+| --- | --- |
+| `default` | Nothing. The score and gate depend on the findings alone |
+| `public-registry` | No credentials, hidden text or committed `.blood` folder; a readable manifest, pinned dependencies and a licence |
+| `strict-security` | All of that, plus safe and pinned workflows, no shell commands, a matching lock file, no look-alike names, no compiled files, and no outside dependency that can read data and send it |
+| `first-party` | Nothing more. It leaves out two rules that do not fit packages inside the Blood compiler's own repository |
+
+A required rule that could not run counts as failed. Compare scores only between reports with the same profile; the report names it.
+
+### Configuration file
+
+```toml
+[scanner]
+profile = "public-registry"
+min_score = 80
+fail_on_severity = "high"
+strict = false
+baseline = "accepted.toml"
+```
+
+Pass it with `--config`. Flags win over the file, and `baseline` is read from the file's own folder. An unknown key is an error, and no key turns a rule off.
+
+A `.blood-scanner.toml` inside the project you scan is ignored unless you add `--trust-project-config`, so a project cannot relax its own check. The report records which file was used and whether it came from the project.
 
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | The scan finished and every limit you set was met |
-| 1 | A limit you set failed, or a critical finding blocks the project |
-| 2 | A flag, the folder or the baseline file is wrong |
+| 1 | A limit you set failed, or the gate is `blocked` |
+| 2 | A flag, the folder, the configuration or the baseline file is wrong |
 | 3 | Partial scan: something that matters could not be read, or there was nothing to check |
 | 4 | The scanner itself failed, or could not write a report |
 
@@ -110,7 +138,7 @@ An accepted finding no longer fails your own run. It keeps its effect on the sco
 | --- | --- |
 | `clear` | No high or critical finding, and nothing that matters was skipped |
 | `review` | At least one high finding. The score cannot be above 69 |
-| `blocked` | A critical finding. The score is 0 |
+| `blocked` | A critical finding, or a rule your profile requires failed or did not run. The score is 0 |
 | `unknown` | Part of the project could not be checked. There is no score |
 
 **Score** adds up six parts. A failed rule loses its points once, however many findings it has. A part with no rule that applies is left out.

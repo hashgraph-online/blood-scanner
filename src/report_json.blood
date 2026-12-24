@@ -113,6 +113,10 @@ pub fn Report.body(r: Report) -> Vec<JsonField> {
             entry("required", .Bool(g.reason.required())), entry("examples", words(g.examples)),
         ]))
     }
+    let config = match r.options.config {
+        .None => Json.Null,
+        .Some(c) => Json.Object([entry("digest", .Text(c.digest.clone())), entry("fromProject", .Bool(c.from_project))]),
+    }
     [
         entry("$$schema", .Text(SCHEMA_URL.clone())),
         entry("schemaVersion", .Text(REPORT_VERSION.clone())),
@@ -124,7 +128,7 @@ pub fn Report.body(r: Report) -> Vec<JsonField> {
         entry("tool", .Object([
             entry("name", .Text(TOOL_NAME.clone())), entry("version", .Text(TOOL_VERSION.clone())), entry("commit", text_or_null(r.options.tool_commit)),
             entry("rulesetVersion", .Text(RULESET_VERSION.clone())), entry("rulesetDigest", .Text(r.rules_digest.clone())),
-            entry("scoreVersion", .Text(SCORE_VERSION.clone())), entry("profile", .Text(r.options.profile.label())), entry("policy", policy),
+            entry("scoreVersion", .Text(SCORE_VERSION.clone())), entry("profile", .Text(r.options.profile.label())), entry("policy", policy), entry("config", config),
         ])),
         entry("decision", .Object([
             entry("gate", .Text(d.gate.label())),

@@ -7,19 +7,11 @@ pub const SCHEMA_URL: str = "https://raw.githubusercontent.com/hashgraph-online/
 /// Days until a report should no longer be read as current.
 pub const REPORT_DAYS: u64 = 30
 
-@derive(Copy, Eq)
-pub enum Profile {
-    Default,
-    /// For packages inside the Blood compiler's own repository. The caller has to ask for it, and
-    /// the scanned folder has to be in such a workspace.
-    FirstParty,
-}
-
-pub fn Profile.label(p: Profile) -> str {
-    match p {
-        .Default => "default",
-        .FirstParty => "first-party",
-    }
+/// Which configuration file set the caller's limits.
+pub struct ConfigSource {
+    pub digest: str,
+    /// The file came from inside the scanned project.
+    pub from_project: bool,
 }
 
 /// What the caller knows about the scan. None of it is read from the scanned project.
@@ -29,6 +21,7 @@ pub struct ScanOptions {
     pub commit: str = "",
     pub package_path: str = "",
     pub tool_commit: str = "",
+    pub config: Option<ConfigSource> = .None,
     /// Nanoseconds since 1970.
     pub now_ns: u64 = 0,
 }
@@ -97,7 +90,7 @@ pub fn scan_snapshot(move snap: Snapshot, options: ScanOptions) -> Report fails 
         if g.reason is .LargeFile || g.reason is .NotText || g.reason is .SpecialFile { narrow = true }
     }
     snap.gaps.sort_by_key(|g| g.reason.label())
-    let decision = decide(results, findings, complete, narrow, [])
+    let decision = decide(results, findings, complete, narrow, options.profile.unmet(results))
     if malformed > 0 { decision.reasons.push("$malformed Blood file(s) did not follow the language's quoting rules. All their text was treated as code.") }
     Report {
         options: options.clone(), tree_digest: snap.tree_digest.clone(), rules_digest, toolchain, decision, results, findings,
@@ -146,7 +139,7 @@ pub fn Report.local_decision(r: Report) -> Decision {
         let outcome = if res.outcome is .Failed && !still { Outcome.Passed } else { res.outcome }
         results.push(RuleResult { rule_id: res.rule_id.clone(), outcome, why: res.why.clone() })
     }
-    decide(results, open, r.complete, false, [])
+    decide(results, open, r.complete, false, r.options.profile.unmet(results))
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ`, by the days-to-civil method.

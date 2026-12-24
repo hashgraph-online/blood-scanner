@@ -1,0 +1,162 @@
+/// Tests for the commands that start `git`, `gh` and `blood`. Most use a stand-in for the programs;
+/// the moved tag test runs the real `git` on a repository in a temporary folder.
+namespace blood_scanner_online
+
+const OLD: str = "1111111111111111111111111111111111111111"
+const NEW: str = "2222222222222222222222222222222222222222"
+
+fn output(code: u8, text: str) -> std.sys.Output { std.sys.Output { status: std.sys.Exit.Code { code }, stdout: text.clone(), stderr: "token abc" } }
+
+/// Answers as a repository with releases v1 and v2, and refuses to write anything.
+layer FakePrograms(attested: bool, compare: str): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let line = "${cmd.program} ${std.text.join(cmd.args, " ")}"
+        if cmd.cwd != "/" || line.contains("-X ") { return output(99, "") }
+        if line.contains("ls-remote") { return output(0, "$OLD\trefs/tags/v2\n$NEW\trefs/tags/v2^{}\n") }
+        if line.contains("attestation verify") { return output(if attested && line.contains("--source-digest $NEW") { 0 } else { 1 }, "") }
+        if line.contains("/releases") { return output(0, "[{\"tag_name\":\"v3\",\"draft\":true},{\"tag_name\":\"v2\",\"draft\":false},{\"tag_name\":\"v1\",\"draft\":false}]") }
+        if line.contains("/compare/v1...v2") { return output(0, "{\"status\":\"$compare\"}") }
+        output(1, "")
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { () }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}
+
+test "names that reach a program are checked" {
+    assert is_repo("owner/name.x") && is_repo("a-b/c_d")
+    for bad in ["owner", "a/b/c", "-a/b", "a/-b", "a/..", "a /b", "/a", "a/", ""] { assert !is_repo(bad) }
+    assert is_plain_name("v1.2.0") && is_plain_name(".github/workflows/release.yml")
+    for bad in ["-x", "a..b", "a b", "", "/a", "a\nb", "a?b"] { assert !is_plain_name(bad) }
+}
+
+test "an annotated tag gives its commit, not its own id" {
+    assert commit_in("$OLD\trefs/tags/v1\n$NEW\trefs/tags/v1^{}\n", "refs/tags/v1") == Option.Some(NEW)
+    assert commit_in("$OLD\trefs/tags/v1\n", "refs/tags/v1") == Option.Some(OLD)
+    assert commit_in("$OLD\trefs/tags/v10\n", "refs/tags/v1") is .None
+}
+
+fn locked(url: str, commit: str) -> str {
+    "Lock {\n    deps: [\n        LockedDep { name: \"kit\", url: \"$url\", ref: \"refs/tags/v2\", commit: \"$commit\", hash: \"\" },\n    ]\n}\n"
+}
+
+fn verify_code(target: str, protocol: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    try { run_verify(target, protocol)? } catch { Trouble { code, .. } => code }
+}
+
+test "verify tells a kept tag from a moved one, and refuses other protocols" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Env.Test, FakePrograms(true, "ahead") } {
+        assert verify_code("/p", "https") == BAD_USAGE
+        std.sys.Fs.make_dir_all("/p")?
+        for (url, commit, want) in [("https://example.com/kit", NEW, PASSED), ("https://example.com/kit", OLD, CHECK_FAILED), ("ext::sh -c x", NEW, NOT_CHECKED), ("https://me@example.com/kit", NEW, NOT_CHECKED), ("https://example.com/kit", "short", NOT_CHECKED)] {
+            std.sys.write_text("/p/package.lock", locked(url, commit))?
+            assert verify_code("/p", "https") == want
+        }
+    }
+}
+
+fn git_in(dir: str, args: [str]) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    for a in ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C"] { cmd.args.push(a.clone()) }
+    cmd.args.push(dir.clone())
+    for a in args { cmd.args.push(a.clone()) }
+    std.sys.Process.run_status(cmd)?.stdout
+}
+
+test "a tag moved in a real repository is caught" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Null } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "tags")?
+        defer dir.close_quiet()
+        let repo = "${dir.path()}/repo"
+        std.sys.Fs.make_dir_all(repo)?
+        let _ = git_in(repo, ["init", "-q"])?
+        let _ = git_in(repo, ["commit", "-q", "--allow-empty", "-m", "one"])?
+        let _ = git_in(repo, ["tag", "v2"])?
+        let first = std.text.trim(git_in(repo, ["rev-parse", "HEAD"])?)
+        assert is_commit(first)
+        std.sys.write_text("${dir.path()}/package.lock", locked("file://$repo", first))?
+        assert verify_code(dir.path(), "file") == PASSED
+        let _ = git_in(repo, ["commit", "-q", "--allow-empty", "-m", "two"])?
+        let _ = git_in(repo, ["tag", "-f", "v2"])?
+        assert verify_code(dir.path(), "file") == CHECK_FAILED
+        let _ = git_in(repo, ["tag", "-d", "v2"])?
+        assert verify_code(dir.path(), "file") == CHECK_FAILED
+        assert verify_code(dir.path(), "https") == NOT_CHECKED
+    }
+}
+
+fn release_code(commit: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let q = ReleaseRequest { file: "/p/tool", repo: "o/r", tag: "v2", workflow: ".github/workflows/release.yml", commit: commit.clone() }
+    try { run_verify_release(q)? } catch { Trouble { code, .. } => code }
+}
+
+test "a release needs its tag, its attestation and its history" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/tool", "x")?
+        provide { FakePrograms(true, "ahead") } {
+            assert release_code(.None) == PASSED && release_code(.Some(NEW)) == PASSED
+            assert release_code(.Some(OLD)) == CHECK_FAILED
+        }
+        provide { FakePrograms(false, "ahead") } { assert release_code(.None) == CHECK_FAILED }
+        provide { FakePrograms(true, "diverged") } { assert release_code(.None) == CHECK_FAILED }
+    }
+}
+
+const RESOURCE: str = "{\"name\": \"kit\", \"url\": \"https://example.com/kit\", \"summary\": \"Parses kits\", \"kind\": \"package\"}"
+const LIST: str = "# List\n\n## Standard Library & Packages\n\n- [Alpha](https://a.example) - A.\n- [Zed](https://z.example) - Z.\n\n## Community\n\n- [Chat](https://c.example) - C.\n"
+
+test "an entry lands in its section in order" {
+    let e = entry_from(RESOURCE)?
+    assert e.line == "- [kit](https://example.com/kit) - Parses kits."
+    let out = add_entry(LIST, e)?
+    assert out.contains("A.\n- [kit](https://example.com/kit) - Parses kits.\n- [Zed]") && out.ends_with("C.\n")
+    assert std.text.replace(out, "${e.line}\n", "") == LIST
+    let again = try { let _ = add_entry(out, e)?; false } catch { Trouble { message, .. } => message.contains("already has") }
+    assert again
+    for bad in ["kit](https://x.example", "k`t", "<b>"] {
+        let refused = try { let _ = entry_from(std.text.replace(RESOURCE, "\"kit\"", "\"$bad\""))?; false } catch { Trouble { .. } => true }
+        assert refused
+    }
+}
+
+/// Fails the test's expectation when any program starts.
+layer NoPrograms: std.sys.Process {
+    fn run_status(_cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } { fail std.sys.io(std.sys.IoKind.Denied, "") }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { () }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}
+
+test "submit starts no program unless asked to open a pull request" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, NoPrograms } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/blood-resource.json", RESOURCE)?
+        assert run_submit("/p", false)? == PASSED
+        let stopped = try { let _ = run_submit("/p", true)?; false } catch { Trouble { code, .. } => code == NOT_CHECKED }
+        assert stopped
+    }
+}
+
+fn whats(target: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let out = ""
+    for p in diagnose(target) { out = "$out${p.what}\n" }
+    out
+}
+
+test "doctor names what is wrong" {
+    provide { std.sys.MemFs, NoPrograms } {
+        assert whats("/none").contains("cannot be read")
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/README.md", "x")?
+        assert whats("/p").contains("no package.blood") && whats("/p").contains("`blood` does not start") && whats("/p").contains("`gh` is missing")
+        std.sys.write_text("/p/.blood-scanner.toml", "[scanner]\nmin = 1\n")?
+        assert whats("/p").contains("unknown key `scanner.min`")
+    }
+    assert version_in("blood 0.0.22 (#609f4152)") == "0.0.22" && version_in("zsh") == ""
+}

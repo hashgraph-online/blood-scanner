@@ -1,0 +1,26 @@
+/// The `verify` command: is the package put together correctly? Reads files only.
+namespace blood_scanner_cli
+
+pub fn run_verify(target: str, online: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    if online { fail CliError { message: "this program cannot reach a network. Use `blood-scanner-online verify`" } }
+    let report = look_at(target)?
+    let (passed, failed, missed): (u64, u64, u64) = (0, 0, 0)
+    let wanted: Vec<str> = []
+    for r in blood_scanner.rule_table() {
+        if r.dimension is .Conformance || r.dimension is .Provenance { wanted.push(r.id.clone()) }
+    }
+    for r in report.results {
+        if !wanted.contains(r.rule_id) { continue }
+        match r.outcome {
+            .Passed => { passed += 1 },
+            .NotApplicable => (),
+            .NotRun => { missed += 1; say("${r.rule_id}: not checked. ${r.why}\n")? },
+            .Failed => { failed += 1 },
+        }
+    }
+    for f in report.findings {
+        if wanted.contains(f.rule_id) { say("${f.rule_id} ${f.file}: ${f.message}\n")? }
+    }
+    say("$passed checks passed, $failed failed, $missed could not run\n")?
+    if failed > 0 { POLICY_FAILED } else if missed > 0 || !report.complete { PARTIAL_SCAN } else { PASSED }
+}

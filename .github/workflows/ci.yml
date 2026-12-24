@@ -42,6 +42,13 @@ jobs:
       - name: Build scanner binary
         run: blood build blood_scanner_cli.main --release -o ./blood-scanner
 
+      - name: Build the online commands
+        run: |
+          set -euo pipefail
+          blood build blood_scanner_online.main --release -o ./blood-scanner-online
+          ./blood-scanner-online verify .
+          ./blood-scanner-online submit .
+
       - name: Rule guide is up to date
         run: ./blood-scanner lint --list-rules --format markdown | diff docs/rules.md -
 

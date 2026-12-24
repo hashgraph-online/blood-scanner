@@ -33,28 +33,31 @@ This is the scanner's result for its own code:
 
 ```console
 $ ./blood-scanner scan .
-Blood scan: 88/100 (B)
-Gate: Clear. Confidence: high. Checked 83 of 83 files.
+Blood scan: 85/100 (B)
+Gate: Clear. Confidence: high. Checked 93 of 93 files.
 
-  Security behaviour: 43 of 46 points, weight 30
+  Security behaviour: 44 of 51 points, weight 30
   Package conformance: 23 of 23 points, weight 20
-  Source and dependency provenance: 15 of 15 points, weight 15
-  Authority and native boundary: 21 of 21 points, weight 15
+  Source and dependency provenance: 29 of 29 points, weight 15
+  Authority and native boundary: 24 of 24 points, weight 15
   Maintenance reliability: 0 of 1 points, weight 10
   Transparency: 10 of 10 points, weight 10
 
 Powers:
+  package blood_scanner_cli: Fs, Env, Stdio, Clock
+  package blood_scanner_online: Process, Fs, Env, Stdio
   package blood_scanner: Fs
-  blood_scanner > regex: none (none)
   ...
 
-Findings: 13
-  [medium] UNAUDITED_CRYPTO_USE src/collect.blood:131
+Findings: 21
+  [medium] UNAUDITED_CRYPTO_USE cli/src/settings.blood:42
       Uses `std.crypto`.
+  [medium] PROCESS_EXEC online/src/programs.blood:25
+      Uses a `std.sys.Process` call.
   ...
 ```
 
-It loses points for `std.crypto`, which it uses to fingerprint files, and for release history, which no scan of a folder can show.
+It loses points for `std.crypto`, which it uses to fingerprint files, for the separate `blood-scanner-online` command, which starts `git` and `gh`, and for release history, which no scan of a folder can show.
 
 ### Flags
 
@@ -170,11 +173,30 @@ Every rule is in [docs/rules.md](docs/rules.md), with its severity, its weight, 
 
 `blood-scanner lint DIR` prints one line per finding. `lint --explain RULE` shows one rule and `lint --list-rules` shows all of them. `lint --fix` makes only changes that cannot break anything; today that is adding `.blood/` to `.gitignore`.
 
+`blood-scanner verify DIR` runs only the package and dependency checks, and exits 1 when one fails.
+
 Blood code is split into code, comments and text before the rules run, so naming `std.Unsafe` in a comment is not a finding. Findings in test code are shown at low severity and cost no points. A file only counts as test code when it holds tests and no shipped file uses it; its name alone is not enough.
 
 Documentation can explain a finding. It never lowers its severity.
 
 [How often the rules are right](docs/calibration.md) lists the projects they were measured on, the one wrong high finding, and what the scanner is known to miss.
+
+## Checks that go online
+
+`blood-scanner` cannot reach a network or start a program; its manifest does not allow either. Checks that need to are a second command:
+
+```sh
+blood build blood_scanner_online.main --release -o ./blood-scanner-online
+```
+
+| Command | What it does |
+| --- | --- |
+| `verify DIR` | Asks each Git host whether the tags in `package.lock` still lead to the locked commits |
+| `verify-release FILE --repo OWNER/NAME --tag TAG --workflow PATH` | Checks GitHub's attestation that this workflow built the file from the tagged commit, and that the release builds on the one before |
+| `submit DIR` | Prints the [Awesome Blood](https://github.com/hashgraph-online/awesome-blood) entry from `blood-resource.json`. Sends nothing. With `--open-pr` it forks the list and opens the pull request |
+| `doctor DIR` | Names what stops a project from being checked on your machine, with a fix for each |
+
+It starts `git`, `gh` and `blood` directly, without a shell. Tag checks use https only and none of your Git settings or sign-ins. `verify-release` and `submit --open-pr` use your `gh` sign-in. Exit code 1 means a check failed, 2 a wrong argument, and 3 that something could not be checked.
 
 ## Powers
 

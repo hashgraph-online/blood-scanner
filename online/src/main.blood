@@ -1,0 +1,65 @@
+/// The `blood-scanner-online` command.
+namespace blood_scanner_online
+
+@derive(cli.Command)
+@cli.Command(name: "blood-scanner-online", about: "Checks for Blood projects that ask a Git host", version: "0.2.0")
+pub enum OnlineCmd {
+    /// Check that every tag in package.lock still leads to the locked commit
+    Verify {
+        /// Project folder
+        @cli.Command(positional: true)
+        target: str,
+    },
+    /// Check a release file against its repository, tag, commit and workflow
+    VerifyRelease {
+        /// The downloaded file
+        @cli.Command(positional: true)
+        file: str,
+        /// Repository the file should come from
+        @cli.Command(long: "repo", value_name: "OWNER/NAME")
+        repo: str,
+        /// Tag of the release
+        @cli.Command(long: "tag", value_name: "TAG")
+        tag: str,
+        /// Workflow that should have built it, such as .github/workflows/release.yml
+        @cli.Command(long: "workflow", value_name: "PATH")
+        workflow: str,
+        /// Commit the tag should lead to
+        @cli.Command(long: "commit", value_name: "SHA")
+        commit: Option<str>,
+    },
+    /// Print the Awesome Blood entry for a project; sends nothing without --open-pr
+    Submit {
+        /// Project folder
+        @cli.Command(positional: true)
+        target: str,
+        /// Fork the list and open a pull request with your `gh` sign-in
+        @cli.Command(long: "open-pr")
+        open_pr: bool,
+    },
+    /// Find what stops a project from being checked on this machine
+    Doctor {
+        /// Project folder
+        @cli.Command(positional: true)
+        target: str,
+    },
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let cmd: OnlineCmd = try { cli.try_parse_env_as<OnlineCmd>("blood-scanner-online", blood_scanner.TOOL_VERSION)? } catch {
+        u => return cli.report(u),
+    }
+    try {
+        match cmd {
+            .Verify { target } => run_verify(target, "https")?,
+            .VerifyRelease { file, repo, tag, workflow, commit } => run_verify_release(ReleaseRequest { file, repo, tag, workflow, commit })?,
+            .Submit { target, open_pr } => run_submit(target, open_pr)?,
+            .Doctor { target } => run_doctor(target)?,
+        }
+    } catch {
+        Trouble { message, code } => {
+            std.sys.Stdio.eprintln("blood-scanner-online: $message")
+            code
+        },
+    }
+}

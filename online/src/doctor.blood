@@ -1,0 +1,75 @@
+/// `doctor`: what stops this project from being checked here, and how to fix it.
+namespace blood_scanner_online
+
+pub struct Problem {
+    pub what: str,
+    pub fix: str,
+}
+
+/// The first version number in what `blood --version` prints.
+pub fn version_in(text: str) -> str {
+    let words = std.text.split_whitespace(text)
+    if words.len() >= 2 && words[0] == "blood" { words[1].clone() } else { "" }
+}
+
+priv fn starts(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    try { ask(program, args, .None)? } catch { Trouble { .. } => .None }
+}
+
+pub fn diagnose(target: str) -> Vec<Problem> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<Problem> = []
+    if (try std.sys.Fs.lstat(target)) is .Err(_) {
+        out.push(Problem { what: "The folder \"$target\" cannot be read", fix: "Check the path and that you may read it" })
+        return out
+    }
+    let wanted = ""
+    let report: Option<blood_scanner.Report> = try { Option.Some(blood_scanner.scan_snapshot(blood_scanner.collect_snapshot(target)?, blood_scanner.ScanOptions {})?) } catch { _ => Option.None }
+    match report {
+        .None => out.push(Problem { what: "The folder \"$target\" cannot be read", fix: "Check the path and that you may read it" }),
+        .Some(r) => {
+            wanted = r.toolchain.clone()
+            for g in r.gaps {
+                if g.reason.required() {
+                    out.push(Problem { what: "${std.text.trim_matches(g.reason.meaning(), ".")}: ${std.text.join(g.examples, ", ")}", fix: "Make these readable, or the scan stays partial and has no score" })
+                }
+            }
+            for x in r.results {
+                if x.rule_id == "MANIFEST_MISSING" && !(x.outcome is .Passed) {
+                    out.push(Problem { what: "There is no package.blood", fix: "Run the command in the folder of a Blood project" })
+                }
+                if x.rule_id == "LOCKFILE_MISSING" && x.outcome is .Failed {
+                    out.push(Problem { what: "Dependencies are not locked", fix: "Run `blood pkg lock` and commit package.lock" })
+                }
+            }
+        },
+    }
+    let config = "$target/${blood_scanner.CONFIG_NAME}"
+    if (try std.sys.Fs.lstat(config)) is .Ok(_) {
+        try { let _ = blood_scanner.read_config(std.sys.Fs.read_text(config)?)? } catch {
+            blood_scanner.ConfigRefused { why } => out.push(Problem { what: "${blood_scanner.CONFIG_NAME}: $why", fix: "Correct the file. The README lists every key" }),
+            _ => out.push(Problem { what: "${blood_scanner.CONFIG_NAME} cannot be read", fix: "Check who may read the file" }),
+        }
+    }
+    match starts("blood", ["--version"]) {
+        .None => out.push(Problem { what: "`blood` does not start", fix: "Install Blood ${if wanted.is_empty() { "from https://github.com/anomalyco/blood/releases" } else { wanted }} and put it on your PATH" }),
+        .Some(text) => {
+            let have = version_in(text)
+            if !wanted.is_empty() && have != wanted {
+                out.push(Problem { what: "Blood $have is installed, and the project asks for $wanted", fix: "Install Blood $wanted" })
+            }
+        },
+    }
+    if starts("git", ["--version"]) is .None { out.push(Problem { what: "`git` does not start", fix: "Install Git. `verify` and `verify-release` need it" }) }
+    if starts("gh", ["auth", "status"]) is .None { out.push(Problem { what: "`gh` is missing or not signed in", fix: "Install the GitHub command line and run `gh auth login`. `verify-release` and `submit --open-pr` need it" }) }
+    out
+}
+
+pub fn run_doctor(target: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    let problems = diagnose(target)
+    if problems.is_empty() {
+        say("No problems found\n")?
+        return PASSED
+    }
+    for p in problems { say("Problem: ${p.what}\n    Fix: ${p.fix}\n")? }
+    CHECK_FAILED
+}

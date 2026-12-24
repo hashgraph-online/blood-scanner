@@ -58,6 +58,15 @@ pub enum ScannerCmd {
         @cli.Command(long: "schema", default: "v2", value_name: "VERSION")
         schema: str,
     },
+    /// Check the manifest and lock file against the Blood rules, without a score
+    Verify {
+        /// Directory to check
+        @cli.Command(positional: true)
+        target: str,
+        /// Not part of this program; it says which one can ask a Git host
+        @cli.Command(long: "online")
+        online: bool,
+    },
     /// List findings one per line, explain rules, or make safe fixes
     Lint {
         /// Directory to check
@@ -282,6 +291,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     }
     try {
         match cmd {
+            .Verify { target, online } => run_verify(target, online)?,
             .Lint { target, list_rules, explain, fix, format } => run_lint(LintRequest { target, list_rules, explain, fix, format })?,
             .Scan { target, format, output, report, min_score, fail_on_severity, strict, baseline, profile, diff_base, repository, commit, package_path, tool_commit, schema, config, trust_project_config } => {
                 if schema == "v1" {

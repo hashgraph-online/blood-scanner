@@ -1,0 +1,65 @@
+/// `verify`: does each tag in the lock file still lead to the commit that was locked?
+namespace blood_scanner_online
+
+@derive(Copy, Eq)
+pub enum TagState {
+    Same,
+    Moved,
+    Gone,
+    NotChecked,
+}
+
+/// Reads what `git ls-remote` printed. An annotated tag has a second line ending in `^{}`, which
+/// names the commit.
+pub fn commit_in(listing: str, at: str) -> Option<str> {
+    let direct: Option<str> = .None
+    for line in std.text.lines(listing) {
+        let parts = std.text.split(line, "\t")
+        if parts.len() != 2 || !is_commit(parts[0]) { continue }
+        if parts[1] == "$at^{}" { return .Some(parts[0].clone()) }
+        if parts[1] == at { direct = .Some(parts[0].clone()) }
+    }
+    direct
+}
+
+/// Asks without the user's sign-ins or Git settings, over https only: a lock file names the host.
+pub fn remote_commit(url: str, at: str, protocol: str) -> Option<str> needs { std.sys.Process, std.sys.Env } fails { Trouble } {
+    let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=$protocol"]
+    let Option.Some(listing) = ask("git", ["-c", "http.followRedirects=false", "ls-remote", "--", url.clone(), at.clone(), "$at^{}"], .Some(env))? else {
+        fail Trouble { message: "the host did not answer", code: NOT_CHECKED }
+    }
+    commit_in(listing, at)
+}
+
+pub fn check_tag(e: blood_scanner.LockEntry, protocol: str) -> TagState needs { std.sys.Process, std.sys.Env } {
+    if !e.url.starts_with("$protocol://") || e.url.contains("@") || !is_commit(e.commit) || !is_plain_name(e.at) { return .NotChecked }
+    let now = try { remote_commit(e.url, e.at, protocol)? } catch { Trouble { .. } => return .NotChecked }
+    match now {
+        .Some(c) => if c == e.commit { TagState.Same } else { .Moved },
+        .None => .Gone,
+    }
+}
+
+pub fn run_verify(target: str, protocol: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Trouble } {
+    let text = try { std.sys.Fs.read_text("$target/package.lock")? } catch {
+        _ => fail Trouble { message: "no readable package.lock in \"$target\"" },
+    }
+    let entries = try { blood_scanner.read_lock(text)? } catch {
+        blood_scanner.DataRefused { line, why } => fail Trouble { message: "package.lock line $line: $why" },
+    }
+    let (same, bad, unknown): (u64, u64, u64) = (0, 0, 0)
+    for e in entries {
+        // A commit pin cannot move, and a folder has no tag.
+        if !e.at.starts_with("refs/") { continue }
+        let name = blood_scanner.clean_path(e.name)
+        let at = blood_scanner.clean_path(e.at)
+        match check_tag(e, protocol) {
+            .Same => { same += 1 },
+            .Moved => { bad += 1; say("$name: $at now leads to another commit than the locked one\n")? },
+            .Gone => { bad += 1; say("$name: $at is gone from its repository\n")? },
+            .NotChecked => { unknown += 1; say("$name: $at could not be checked\n")? },
+        }
+    }
+    say("$same tags match the lock file, $bad do not, $unknown could not be checked\n")?
+    if bad > 0 { CHECK_FAILED } else if unknown > 0 { NOT_CHECKED } else { PASSED }
+}

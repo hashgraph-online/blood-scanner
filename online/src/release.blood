@@ -1,0 +1,73 @@
+/// `verify-release`: was this file built by the expected workflow, from the commit the tag names,
+/// and does the release follow the one before it?
+namespace blood_scanner_online
+
+pub struct ReleaseRequest {
+    pub file: str,
+    pub repo: str,
+    pub tag: str,
+    pub workflow: str,
+    pub commit: Option<str> = .None,
+}
+
+priv fn github(path: str) -> std.json.Value needs { std.sys.Process } fails { Trouble } {
+    let Option.Some(text) = ask("gh", ["api", path.clone()], .None)? else {
+        fail Trouble { message: "GitHub refused the request, or `gh` is not signed in", code: NOT_CHECKED }
+    }
+    parse_json(text)?
+}
+
+/// The release published before `tag`, with GitHub's list newest first.
+pub fn release_before(list: std.json.Value, tag: str) -> Option<str> {
+    let seen = false
+    let std.json.Value.List { items } = list else { return .None }
+    for i in 0..items.len() {
+        let r = items[i].clone()
+        let draft = try { r.get("draft")?.as_bool() ?? true } catch { _ => true }
+        if draft { continue }
+        let name = text_at(r, "tag_name")
+        if seen { return .Some(name) }
+        if name == tag { seen = true }
+    }
+    .None
+}
+
+pub fn run_verify_release(q: ReleaseRequest) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Trouble } {
+    if !is_repo(q.repo) { fail Trouble { message: "--repo needs OWNER/NAME" } }
+    if !is_plain_name(q.tag) { fail Trouble { message: "--tag has characters a tag here cannot have" } }
+    if !is_plain_name(q.workflow) || !q.workflow.starts_with(".github/workflows/") { fail Trouble { message: "--workflow needs a path such as .github/workflows/release.yml" } }
+    let file = try { std.sys.Fs.resolve(q.file)? } catch {
+        std.sys.IoError { .. } => fail Trouble { message: "cannot read \"${q.file}\"" },
+    }
+    let Option.Some(commit) = remote_commit("https://github.com/${q.repo}", "refs/tags/${q.tag}", "https")? else {
+        say("Failed: the repository has no tag ${q.tag}\n")?
+        return CHECK_FAILED
+    }
+    if q.commit is .Some(wanted) {
+        if wanted != commit {
+            say("Failed: ${q.tag} leads to $commit, not to the commit you named\n")?
+            return CHECK_FAILED
+        }
+    }
+    say("${q.tag} is commit $commit\n")?
+    // Asked first, so a missing sign-in is not mistaken for a missing attestation.
+    let releases = github("repos/${q.repo}/releases?per_page=100")?
+    let proof = ask("gh", ["attestation", "verify", file, "--repo", q.repo.clone(), "--source-digest", commit, "--signer-workflow", "${q.repo}/${q.workflow}", "--deny-self-hosted-runners"], .None)?
+    if proof is .None {
+        say("Failed: no attestation ties this file to that commit and ${q.workflow}\n")?
+        return CHECK_FAILED
+    }
+    say("The file was built from that commit by ${q.workflow}\n")?
+    let Option.Some(before) = release_before(releases, q.tag) else {
+        say("No earlier release to compare with\n")?
+        return PASSED
+    }
+    if !is_plain_name(before) { fail Trouble { message: "the earlier release has a tag that cannot be looked up", code: NOT_CHECKED } }
+    let status = text_at(github("repos/${q.repo}/compare/$before...${q.tag}")?, "status")
+    if status != "ahead" && status != "identical" {
+        say("Failed: ${q.tag} does not build on the earlier release $before\n")?
+        return CHECK_FAILED
+    }
+    say("It builds on the earlier release $before\n")?
+    PASSED
+}

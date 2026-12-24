@@ -1,0 +1,18 @@
+/// Tests for the `verify` command.
+namespace blood_scanner_cli
+
+test "verify looks at the package, not at other findings" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        project()?
+        leak()?
+        assert verify_code("/work/demo", false) == PASSED
+        assert verify_code("/work/demo", true) == BAD_USAGE
+        assert verify_code("/work/nothing", false) == BAD_USAGE
+        std.sys.write_text("/work/demo/package.blood", "Package { name: \"demo\", version: \"1\", deps: [Dep { name: \"x\", source: .Git { url: \"https://example.com/x\", branch: \"main\" } }] }\n")?
+        assert verify_code("/work/demo", false) == POLICY_FAILED
+    }
+}
+
+fn verify_code(target: str, online: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try { run_verify(target, online)? } catch { CliError { code, .. } => code }
+}

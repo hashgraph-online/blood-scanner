@@ -1,0 +1,153 @@
+/// Tests for the list of powers, the rules about them, and comparing two versions.
+namespace blood_scanner
+
+fn look(files: Vec<(str, str)>) -> Report fails { ScanFault } { scan_snapshot(snapshot_of(files), ScanOptions {})? }
+
+fn dep(r: Report, name: str) -> str {
+    for d in r.inventory.dependencies {
+        if std.text.join(d.via, ">") == name { return "${d.basis.label()}:${std.text.join(d.caps, ",")}${if d.native { ":native" } else { "" }}" }
+    }
+    "missing"
+}
+
+fn said(r: Report, rule_id: str) -> str {
+    for f in r.findings { if f.rule_id == rule_id { return "${f.file}:${f.line} ${f.message}" } }
+    ""
+}
+
+const GIT: str = "source: .Git { url: \"https://github.com/example/thing.git\", tag: \"v1.0.0\" }"
+
+fn app(deps: str, more: str) -> (str, str) {
+    ("package.blood", "Package {\n    name: \"app\"\n    toolchain: \"0.0.22\"\n    deps: [\n        $deps\n    ]\n    $more\n}\n")
+}
+
+test "powers come from code, not from comments, strings or tests" {
+    let r = look([
+        ("package.blood", "Package { name: \"a\", caps: [.Net] }\n"),
+        ("src/a.blood", "// std.sys.Process\nfn f() needs { std.sys.{Fs, Dns}, std.tasks.Tasks } { let s = \"std.sys.Env\" }\n"),
+        ("src/a_tests.blood", "test \"x\" { std.sys.Random }\n"),
+    ])?
+    assert r.inventory.packages.len() == 1
+    assert std.text.join(r.inventory.packages[0].used, ",") == "Net,Fs,Scheduler"
+    assert std.text.join(r.inventory.packages[0].declared ?? [], ",") == "Net"
+}
+
+test "every way a dependency gets its powers" {
+    let r = look([
+        app("Dep { name: \"near\", source: .Path { path: \"near\" } }\n        Dep { name: \"far\", $GIT, caps: [.Fs, .Clock] }\n        Dep { name: \"shut\", $GIT }\n        Dep { name: \"http\", source: .Blood }\n        Dep { name: \"lib\", $GIT, allow_ffi: true }",
+            "grants: [Grant { via: [\"far\", \"deep\"], caps: [.Net] }]"),
+        ("near/package.blood", "Package { name: \"near\" }\n"),
+        ("near/src/n.blood", "fn f() needs { std.sys.Env } {}\n"),
+    ])?
+    assert dep(r, "near") == "inferred:Env"
+    assert dep(r, "far") == "declared:Fs,Clock"
+    assert dep(r, "shut") == "none:"
+    assert dep(r, "http") == "unstated:"
+    assert dep(r, "lib") == "none::native"
+    assert dep(r, "far>deep") == "granted:Net"
+    assert outcome(r, "DEP_RISKY_CAPS") == "passed"
+}
+
+fn nested(caps: str, code: str) -> Vec<(str, str)> {
+    [
+        app("Dep { name: \"near\", source: .Path { path: \"near\" }, caps: [$caps] }", ""),
+        ("near/package.blood", "Package { name: \"near\", deps: [Dep { name: \"inner\", source: .Path { path: \"../inner\" }, caps: [.Fs] }] }\n"),
+        ("near/src/n.blood", code.clone()),
+        ("inner/package.blood", "Package { name: \"inner\" }\n"),
+        ("inner/src/i.blood", "fn f() needs { std.sys.Fs } {}\n"),
+    ]
+}
+
+fn pinned_regex(pin: str) -> Vec<(str, str)> {
+    [("package.blood", "Package {\n    name: \"app\"\n    toolchain: \"$pin\"\n    deps: [Dep { name: \"regex\", source: .Blood, caps: [.Net] }]\n}\n")]
+}
+
+fn kind(head: Vec<u8>) -> str { native_format(head) ?? "" }
+
+test "a power nothing uses is a finding, also behind another package" {
+    let wide = look(nested(".Fs, .Process", "fn f() {}\n"))?
+    assert said(wide, "DEP_OVER_GRANTED") == "package.blood:5 `near` is given Process, which nothing in it uses."
+    assert outcome(look(nested(".Fs", "fn f() {}\n"))?, "DEP_OVER_GRANTED") == "passed"
+    // `Host` is every power, so nothing given to it is unused.
+    assert outcome(look(nested(".Fs, .Process", "fn f() needs { std.sys.Host } {}\n"))?, "DEP_OVER_GRANTED") == "passed"
+}
+
+test "official packages are compared only for the compiler version the list is for" {
+    assert said(look(pinned_regex("0.0.22"))?, "DEP_OVER_GRANTED") == "package.blood:4 `regex` is given Net, which nothing in it uses."
+    assert outcome(look(pinned_regex("0.0.9"))?, "DEP_OVER_GRANTED") == "not-applicable"
+}
+
+test "an outside dependency that can read and send" {
+    let one = look([app("Dep { name: \"far\", $GIT, caps: [.Net, .Env] }", "")])?
+    assert said(one, "DEP_RISKY_CAPS") == "package.blood:5 `far` can use the network and also read environment variables."
+    assert outcome(look([app("Dep { name: \"far\", $GIT, caps: [.Net, .Clock] }", "")])?, "DEP_RISKY_CAPS") == "passed"
+    assert outcome(look([app("Dep { name: \"far\", $GIT, caps: [.Fs, .Env] }", "")])?, "DEP_RISKY_CAPS") == "passed"
+    // The pair can also arrive through a grant to something the dependency brings along.
+    let deep = look([app("Dep { name: \"far\", $GIT }", "grants: [Grant { via: [\"far\", \"deep\"], caps: [.Net, .Fs] }]")])?
+    assert said(deep, "DEP_RISKY_CAPS").contains("`far > deep` can use the network")
+}
+
+test "packages that depend on each other do not loop" {
+    let r = look([
+        app("Dep { name: \"b\", source: .Path { path: \"b\" }, caps: [.Net] }", ""),
+        ("b/package.blood", "Package { name: \"b\", deps: [Dep { name: \"c\", source: .Path { path: \"../c\" } }] }\n"),
+        ("c/package.blood", "Package { name: \"c\", deps: [Dep { name: \"b\", source: .Path { path: \"../b\" } }] }\n"),
+    ])?
+    assert said(r, "DEP_OVER_GRANTED").contains("is given Net")
+}
+
+test "a new power leads the report" {
+    let before = look([app("Dep { name: \"far\", $GIT, caps: [.Clock] }", "")])?
+    let after = look([
+        app("Dep { name: \"far\", $GIT, caps: [.Clock, .Net] }", ""),
+        ("src/a.blood", "@unsafe fn f() { std.Unsafe }\n"),
+    ])?
+    let score = after.decision.score
+    after.compare(before)
+    assert after.decision.score == score
+    let rows = after.text().lines()
+    assert rows[0].starts_with("New powers since the base version: ")
+    assert rows[1] == "  + dependency far of app now has Net (use the network) (package.blood:5)"
+    assert after.markdown().starts_with("**New powers since the base version: ")
+    assert !after.text().contains(PARTIAL_DIFF)
+
+    let same = look([app("Dep { name: \"far\", $GIT, caps: [.Clock] }", "")])?
+    same.compare(before)
+    assert same.text().starts_with("No new powers since the base version.\n")
+
+    // Losing a power is recorded, and is not news at the top.
+    before.compare(after)
+    assert before.text().starts_with("No new powers since the base version.\n")
+    assert before.changes is .Some(_)
+    if before.changes is .Some(c) { assert c.removed.len() > 0 }
+}
+
+test "a comparison with an incomplete version says so" {
+    let base = snapshot_of([app("", "")])
+    base.gap(.LargeSource, "src/x.blood")
+    let before = scan_snapshot(move base, ScanOptions {})?
+    let r = look([app("", "")])?
+    r.compare(before)
+    assert r.text().contains(PARTIAL_DIFF)
+}
+
+test "native code is listed with its place and whether a comment explains it" {
+    let r = look([
+        ("package.blood", "Package {\n    name: \"a\"\n    // The clock library.\n    ffi: Ffi { symbols: [\"clock_now\"] }\n}\n"),
+        ("src/a.blood", "fn f() {\n    // Reads the register the compiler has no name for.\n    std.Unsafe\n    let url = \"http://example.org\"\n    std.Unsafe\n}\n"),
+    ])?
+    let got: Vec<str> = []
+    for n in r.inventory.native { got.push("${n.kind} ${n.file}:${n.line} ${n.explained}") }
+    got.sort_by_key(|x| x.clone())
+    assert std.text.join(got, "\n") == "native-library package.blood:4 true\nunsafe src/a.blood:3 true\nunsafe src/a.blood:5 false"
+}
+
+test "compiled files are known by their first bytes" {
+    assert kind([127u8, 69u8, 76u8, 70u8, 2u8]) == "a Linux program or library"
+    assert kind([207u8, 250u8, 237u8, 254u8, 7u8]) == "a macOS program or library"
+    assert kind([0u8, 97u8, 115u8, 109u8, 1u8]) == "a WebAssembly module"
+    assert kind([77u8, 90u8, 144u8, 0u8, 3u8]) == "a Windows program or library"
+    // "MZ is a name" is a sentence.
+    assert kind([77u8, 90u8, 32u8, 105u8, 115u8]) == ""
+    assert kind([127u8, 69u8]) == ""
+}

@@ -34,17 +34,22 @@ This is the scanner's result for its own code:
 ```console
 $ ./blood-scanner scan .
 Blood scan: 88/100 (B)
-Gate: Clear. Confidence: high. Checked 62 of 62 files.
+Gate: Clear. Confidence: high. Checked 65 of 65 files.
 
   Security behaviour: 43 of 46 points, weight 30
   Package conformance: 23 of 23 points, weight 20
   Source and dependency provenance: 15 of 15 points, weight 15
-  Authority and native boundary: 15 of 15 points, weight 15
+  Authority and native boundary: 21 of 21 points, weight 15
   Maintenance reliability: 0 of 1 points, weight 10
   Transparency: 10 of 10 points, weight 10
 
+Powers:
+  package blood_scanner: Fs
+  blood_scanner > regex: none (none)
+  ...
+
 Findings: 13
-  [medium] UNAUDITED_CRYPTO_USE src/collect.blood:122
+  [medium] UNAUDITED_CRYPTO_USE src/collect.blood:131
       Uses `std.crypto`.
   ...
 ```
@@ -62,6 +67,7 @@ It loses points for `std.crypto`, which it uses to fingerprint files, and for re
 | `--fail-on-severity` | `none` | Fail on a finding of this severity or higher: `critical`, `high`, `medium`, `low` or `info` |
 | `--strict` | off | Fail on any finding |
 | `--baseline FILE` | | Accepted findings, see below |
+| `--diff-base DIR` | | Folder with an earlier version. Powers that are new since then come first in the report |
 | `--profile` | `default` | `first-party` is only for packages inside the Blood compiler's own repository, which share its version and release |
 | `--repository`, `--commit`, `--package-path` | | What you scanned, recorded in the report |
 | `--tool-commit` | | Commit the scanner was built from, recorded in the report |
@@ -156,6 +162,9 @@ Grades: A from 90, B from 80, C from 70, D from 60, F below 60. A scan of a fold
 | `FFI_SELF` | high | Package calls native libraries |
 | `FFI_DEP` | high | Dependency may call native libraries |
 | `LIBC_BYPASS` | medium | Direct operating system calls |
+| `DEP_OVER_GRANTED` | medium | Dependency is given powers it does not use |
+| `DEP_RISKY_CAPS` | medium | Dependency from another repository has the network next to files, variables or programs |
+| `NATIVE_BINARY_COMMITTED` | medium | Compiled native code is committed |
 | `README_MISSING` | low | No README |
 | `LICENSE_MISSING` | low | No licence |
 | `SECURITY_MD_MISSING` | low | No security policy |
@@ -163,6 +172,39 @@ Grades: A from 90, B from 80, C from 70, D from 60, F below 60. A scan of a fold
 Blood code is split into code, comments and text before the rules run, so naming `std.Unsafe` in a comment is not a finding. Findings in test code are shown at low severity and cost no points. A file only counts as test code when it holds tests and no shipped file uses it; its name alone is not enough.
 
 Documentation can explain a finding. It never lowers its severity.
+
+## Powers
+
+Blood code can only reach files, the network or other programs when its manifest allows it. The report lists what each package names in its code and what each dependency is given:
+
+```text
+Powers:
+  package app: Fs
+  app > http: Net, Fs, Clock (declared)
+  app > http > tls: Net (granted)
+```
+
+| Word | Meaning |
+| --- | --- |
+| `declared` | `caps` in the manifest lists them |
+| `granted` | A `Grant` passes them to something the dependency brings along |
+| `inferred` | A package in the same project without `caps`, so this is what its code names |
+| `none` | Fetched without `caps`, so the compiler gives it nothing |
+| `unstated` | The manifest gives no `caps` and the scanner cannot tell what is needed |
+
+A program whose `main` provides `std.sys.Host` shows all ten powers.
+
+The JSON report also lists every place with unsafe code, native libraries, direct operating system calls or a compiled file, and whether a comment explains it.
+
+To see what an update can do that the old version could not, scan the new one and point at a checkout of the old one:
+
+```console
+$ ./blood-scanner scan ./new --diff-base ./old
+New powers since the base version: 1
+  + dependency http of app now has Net (use the network) (package.blood:7)
+```
+
+New powers do not change the score. The code of dependencies from other repositories is not fetched, so the scanner can list what they are given but not say whether they need it.
 
 ## Reports
 

@@ -9,6 +9,8 @@ pub const MAX_TEXT_BYTES: u64 = 1_048_576
 pub const MAX_FILES: u64 = 100_000
 pub const MAX_TOTAL_BYTES: u64 = 536_870_912
 pub const MAX_DEPTH: u64 = 64
+/// Read from the start of a file to see whether it is compiled code.
+const HEAD_BYTES: u64 = 256
 /// Example paths listed for each kind of gap. The count is always complete.
 pub const MAX_GAP_EXAMPLES: u64 = 10
 
@@ -111,12 +113,19 @@ pub struct Enclosing {
     pub ignores: str = "",
 }
 
+pub struct BinaryFile {
+    pub path: str,
+    pub format: str,
+}
+
 pub struct Snapshot {
     pub files: Vec<ProjectFile>,
     pub gaps: Vec<Gap>,
     pub files_seen: u64,
     pub total_bytes: u64,
     pub tree_digest: str,
+    /// Compiled programs and libraries, with the format each one has.
+    pub binaries: Vec<BinaryFile>,
     /// Set when the scanned folder is a member of a larger workspace.
     pub enclosing: Option<Enclosing>,
     digest: std.crypto.Sha256,
@@ -124,7 +133,7 @@ pub struct Snapshot {
 
 pub fn Snapshot.empty() -> Snapshot {
     Snapshot {
-        files: [], gaps: [], files_seen: 0, total_bytes: 0, tree_digest: "", enclosing: .None,
+        files: [], gaps: [], files_seen: 0, total_bytes: 0, tree_digest: "", binaries: [], enclosing: .None,
         digest: std.crypto.Sha256.new(),
     }
 }
@@ -245,6 +254,46 @@ pub fn is_binary_name(name: str) -> bool {
     false
 }
 
+/// Endings of compiled code, and what they stand for.
+const NATIVE_ENDINGS: [(str, str); 11] = [
+    (".so", "a Linux library"), (".dylib", "a macOS library"), (".dll", "a Windows library"), (".exe", "a Windows program"),
+    (".a", "a native library"), (".lib", "a native library"), (".o", "a native object file"), (".wasm", "a WebAssembly module"),
+    (".jar", "a Java archive"), (".class", "a Java class"), (".pyc", "compiled Python"),
+]
+
+/// The kind of compiled code a file starts like, whatever its name says.
+pub fn native_format(head: [u8]) -> Option<str> {
+    if head.len() < 4 { return .None }
+    let first = hex_of(head[0..4])
+    match first {
+        "7f454c46" => return .Some("a Linux program or library"),
+        "feedface" | "feedfacf" | "cefaedfe" | "cffaedfe" => return .Some("a macOS program or library"),
+        "cafebabe" => return .Some("a macOS program or a Java class"),
+        "0061736d" => return .Some("a WebAssembly module"),
+        "213c6172" => return .Some("a native library"),
+        _ => {},
+    }
+    // Two letters alone could open a text. A real program has zero bytes right after them.
+    if first.starts_with("4d5a") {
+        for i in 0..std.num.min(head.len(), HEAD_BYTES) {
+            if head[i] == 0 { return .Some("a Windows program or library") }
+        }
+    }
+    .None
+}
+
+/// Notes a compiled file, by its first bytes or else by its name.
+priv fn Snapshot.note_binary(mut snap: Snapshot, path: str, head: [u8]) {
+    let format = native_format(head)
+    if format is .None {
+        let low = base_name(path).lower()
+        for (ending, what) in NATIVE_ENDINGS {
+            if low.ends_with(ending) || (ending == ".so" && low.contains(".so.")) { format = .Some(what.clone()) }
+        }
+    }
+    if format is .Some(what) { snap.binaries.push(BinaryFile { path: path.clone(), format: what }) }
+}
+
 priv fn is_source_name(name: str) -> bool { name.ends_with(".blood") || name == "package.lock" }
 
 /// Where a link inside `dir` leads, as a project path. `.None` when it leaves the project.
@@ -317,6 +366,19 @@ priv fn Walk.folder(w: Walk, rel: str, depth: u64, in_build: bool, mut snap: Sna
     }
 }
 
+/// The first bytes of a file, or nothing when it cannot be opened.
+priv fn Walk.head(w: Walk, path: str) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open(w.at(path), .ReadNonBlockNoFollow)?
+        let _ = try std.sys.Fs.read_at(fd, 0, HEAD_BYTES, mut out)
+        std.sys.Fs.close(move fd)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    out
+}
+
 priv fn Walk.file(w: Walk, path: str, name: str, in_build: bool, mut snap: Snapshot) needs { std.sys.Fs } {
     // Files the rules read closely. Leaving one out has to show in the result.
     let source = is_source_name(name) || is_script_file(path) || name == "blood-resource.json"
@@ -326,6 +388,7 @@ priv fn Walk.file(w: Walk, path: str, name: str, in_build: bool, mut snap: Snaps
         snap.gap(.Binary, path)
         let size = try { std.sys.Fs.stat(w.at(path))?.len } catch { _ => 0u64 }
         snap.note("binary", path, "$size")
+        snap.note_binary(path, w.head(path))
         return
     }
     if snap.files.len() >= w.limits.files || snap.total_bytes >= w.limits.total_bytes {
@@ -342,6 +405,7 @@ priv fn Walk.file(w: Walk, path: str, name: str, in_build: bool, mut snap: Snaps
     if size > limit {
         snap.gap(if source { .LargeSource } else { .LargeFile }, path)
         snap.note("large", path, "$size")
+        snap.note_binary(path, w.head(path))
         return
     }
     let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(w.at(path), limit)? } catch {
@@ -351,6 +415,7 @@ priv fn Walk.file(w: Walk, path: str, name: str, in_build: bool, mut snap: Snaps
         },
     }
     snap.note_file(path, bytes)
+    snap.note_binary(path, bytes)
     let text = try { std.text.from_utf8_slice(bytes)? } catch {
         _ => {
             snap.gap(if source { .SourceNotText } else { .NotText }, path)

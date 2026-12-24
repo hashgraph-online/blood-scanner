@@ -41,6 +41,9 @@ test "reports follow the published schema" {
         marked.accept(SUPPRESSED, true)?
         let named = ScanOptions { repository: "https://github.com/a/b", commit: "0123456789012345678901234567890123456789", package_path: "pkg/a", now_ns: NOW }
         let reports = [sample()?, move marked, scan_snapshot(snapshot_of([]), ScanOptions {})?, scan_snapshot(move partial, named)?, scan_snapshot(snapshot_of([("a.blood", "x")]), ScanOptions {})?]
+        let compared = look([app("Dep { name: \"far\", $GIT, caps: [.Net, .Fs], allow_ffi: true }", "ffi: Ffi { symbols: [\"x\"] }")])?
+        compared.compare(sample()?)
+        for issue in schema.check(std.json.Value.parse(compared.json())?) { assert issue.text() == "" }
         for r in reports {
             let doc = std.json.Value.parse(r.json())?
             for issue in schema.check(doc) { assert issue.text() == "" }
@@ -107,7 +110,10 @@ test "score examples from the documentation" {
 
 test "the ruleset version changes with the rules" {
     // A new digest here needs a new RULESET_VERSION. Add a line; never edit an old one.
-    let released: Vec<(str, str)> = [("2.0.0", "sha256:f4c132471b6c1049d5082234f4604a8cc848fe6632e6b7d8f09912904081e870")]
+    let released: Vec<(str, str)> = [
+        ("2.0.0", "sha256:f4c132471b6c1049d5082234f4604a8cc848fe6632e6b7d8f09912904081e870"),
+        ("2.1.0", "sha256:61750649a64ace47ed99732ab3172144788808ac74f83eff855ad46762bb8907"),
+    ]
     let last = released[released.len() - 1].clone()
     assert last.0 == RULESET_VERSION
     assert last.1 == Patterns.compile()?.digest()

@@ -102,6 +102,7 @@ pub struct Ledger {
     pub malformed: u64 = 0,
     /// The compiler version the project pins, or "".
     pub toolchain: str = "",
+    pub inventory: Inventory = Inventory {},
 }
 
 /// The scanner itself went wrong. Never a statement about the project.

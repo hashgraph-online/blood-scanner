@@ -136,3 +136,15 @@ test "flags reach the request" {
     assert report.len() == 2 && min_score == 80 && baseline == Option.Some("x")
     assert schema == "v2" && profile == "default"
 }
+
+test "a missing base folder is an error, and a real one is compared" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        project()?
+        let q = req()
+        q.diff_base = .Some("/work/none")
+        assert code(q) == BAD_USAGE
+        q.diff_base = .Some("/work/demo")
+        assert code(q) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("No new powers since the base version.")
+    }
+}

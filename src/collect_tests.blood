@@ -136,3 +136,22 @@ test "manifests and workflows that cannot be understood" {
     assert seen.contains("unread-manifest") && seen.contains("unread-workflow")
     assert a.decision.score is .None && b.decision.score is .None
 }
+
+test "compiled files are noted under any name, in the folder and by size" {
+    let elf: Vec<u8> = [127u8, 69u8, 76u8, 70u8, 2u8, 1u8, 0u8, 0u8]
+    provide { std.sys.MemFs } {
+        let a = one_file("assets/logo.dat", elf.clone())?
+        assert a.binaries.len() == 1 && a.binaries[0].path == "assets/logo.dat"
+        let r = scan_snapshot(move a, ScanOptions {})?
+        assert outcome(r, "NATIVE_BINARY_COMMITTED") == "failed"
+    }
+    provide { std.sys.MemFs } {
+        // Padded past the size limit.
+        let big = many(MAX_TEXT_BYTES + 1)
+        for i in 0..elf.len() { big[i] = elf[i] }
+        assert one_file("assets/big.dat", big)?.binaries.len() == 1
+    }
+    provide { std.sys.MemFs } { assert one_file("lib/libx.so.1", [1u8, 2u8, 3u8, 4u8])?.binaries.len() == 1 }
+    provide { std.sys.MemFs } { assert one_file("docs/mz.txt", [c for c in std.bytes.of_str("MZ is a name.\n")])?.binaries.is_empty() }
+    provide { std.sys.MemFs } { assert one_file("logo.png", [137u8, 80u8, 78u8, 71u8, 0u8])?.binaries.is_empty() }
+}

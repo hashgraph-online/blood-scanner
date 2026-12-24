@@ -29,8 +29,42 @@ priv fn accepted_note(f: Finding) -> str {
     }
 }
 
+/// One sentence per new power.
+priv fn PowerChange.sentence(c: PowerChange) -> str {
+    let place = if c.line == 0 { c.file.clone() } else { "${c.file}:${c.line}" }
+    if c.kind == "native" { return "New native code at $place: ${c.subject}" }
+    let owner = if c.package.is_empty() { "" } else { " of ${c.package}" }
+    let start = if c.is_new { "New ${c.kind}" } else { "${c.kind}" }
+    "$start ${c.subject}$owner now has ${c.words()} ($place)"
+}
+
+priv fn PowerDiff.summary(d: PowerDiff) -> str { if d.added.is_empty() { "No new powers since the base version." } else { "New powers since the base version: ${d.added.len()}" } }
+
+const PARTIAL_DIFF: str = "Part of one version could not be read, so this list may not be exact."
+
+/// Everything the project and its dependencies can reach, in a few lines each.
+priv fn Report.power_lines(r: Report) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in r.inventory.packages {
+        let caps = if x.used.is_empty() { "none" } else { std.text.join(x.used, ", ") }
+        out.push("package ${x.name}: $caps${if x.native { ", native code" } else { "" }}")
+    }
+    for x in r.inventory.dependencies {
+        let caps = if x.caps.is_empty() { "none" } else { std.text.join(x.caps, ", ") }
+        let owner = if x.package.is_empty() { "the workspace" } else { x.package.clone() }
+        out.push("$owner > ${clean_path(std.text.join(x.via, " > "))}: $caps${if x.native { ", native code" } else { "" }} (${x.basis.label()}${if x.only_tests { ", tests only" } else { "" }})")
+    }
+    out
+}
+
 pub fn Report.text(r: Report) -> str {
     let out = ""
+    if r.changes is .Some(c) {
+        out.push("${c.summary()}\n")
+        for x in c.added { out.push("  + ${x.sentence()}\n") }
+        if !c.complete { out.push("  $PARTIAL_DIFF\n") }
+        out.push("\n")
+    }
     let d = r.decision
     out.push("Blood scan: ${d.headline()}\n")
     out.push("Gate: ${gate_words(d.gate)}. Confidence: ${d.confidence.label()}. Checked ${r.files_checked} of ${r.files_seen} files.\n")
@@ -40,6 +74,12 @@ pub fn Report.text(r: Report) -> str {
     for x in d.dimensions {
         let mark = if x.possible == 0 { "not applicable" } else { "${x.earned} of ${x.possible} points, weight ${x.dimension.weight()}" }
         out.push("  ${x.dimension.title()}: $mark\n")
+    }
+    let powers = r.power_lines()
+    if !powers.is_empty() {
+        out.push("\nPowers:\n")
+        for i in 0..std.num.min(powers.len(), TEXT_FINDINGS) { out.push("  ${powers[i]}\n") }
+        if powers.len() > TEXT_FINDINGS { out.push("  ${powers.len() - TEXT_FINDINGS} more not shown.\n") }
     }
     if r.findings.is_empty() {
         out.push("\nNo findings.\n")
@@ -84,6 +124,12 @@ pub fn md_text(s: str) -> str {
 
 pub fn Report.markdown(r: Report) -> str {
     let out = ""
+    if r.changes is .Some(c) {
+        out.push("**${c.summary()}**\n\n")
+        for x in c.added { out.push("- ${md_text(x.sentence())}\n") }
+        if !c.complete { out.push("- $PARTIAL_DIFF\n") }
+        if !c.added.is_empty() || !c.complete { out.push("\n") }
+    }
     let d = r.decision
     out.push("## Blood scan: ${d.headline()}\n\n")
     out.push("**Gate:** ${gate_words(d.gate)} · **Confidence:** ${d.confidence.label()} · **Checked:** ${r.files_checked} of ${r.files_seen} files\n\n")
@@ -94,6 +140,12 @@ pub fn Report.markdown(r: Report) -> str {
     for x in d.dimensions {
         let mark = if x.possible == 0 { "not applicable" } else { "${x.earned} of ${x.possible}" }
         out.push("| ${x.dimension.title()} | $mark | ${x.dimension.weight()} |\n")
+    }
+    let powers = r.power_lines()
+    if !powers.is_empty() {
+        out.push("\n### Powers\n\n")
+        for i in 0..std.num.min(powers.len(), TEXT_FINDINGS) { out.push("- ${md_text(powers[i])}\n") }
+        if powers.len() > TEXT_FINDINGS { out.push("- ${powers.len() - TEXT_FINDINGS} more not shown.\n") }
     }
     if r.findings.is_empty() {
         out.push("\nNo findings.\n")

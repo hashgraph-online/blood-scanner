@@ -1,0 +1,194 @@
+/// The rule table. Every rule has one entry here; reports, docs and scores all read it.
+namespace blood_scanner
+
+/// Raised whenever a rule, its severity, its weight or its matching changes.
+pub const RULESET_VERSION: str = "2.0.0"
+
+/// The six parts of the score and their weights.
+@derive(Copy, Eq)
+pub enum Dimension {
+    Security,
+    Conformance,
+    Provenance,
+    Authority,
+    Maintenance,
+    Transparency,
+}
+
+pub const DIMENSIONS: [Dimension; 6] = [.Security, .Conformance, .Provenance, .Authority, .Maintenance, .Transparency]
+
+pub fn Dimension.id(d: Dimension) -> str {
+    match d {
+        .Security => "security",
+        .Conformance => "conformance",
+        .Provenance => "provenance",
+        .Authority => "authority",
+        .Maintenance => "maintenance",
+        .Transparency => "transparency",
+    }
+}
+
+pub fn Dimension.title(d: Dimension) -> str {
+    match d {
+        .Security => "Security behaviour",
+        .Conformance => "Package conformance",
+        .Provenance => "Source and dependency provenance",
+        .Authority => "Authority and native boundary",
+        .Maintenance => "Maintenance reliability",
+        .Transparency => "Transparency",
+    }
+}
+
+pub fn Dimension.weight(d: Dimension) -> u64 {
+    match d {
+        .Security => 30,
+        .Conformance => 20,
+        .Provenance => 15,
+        .Authority => 15,
+        .Maintenance => 10,
+        .Transparency => 10,
+    }
+}
+
+pub struct Rule {
+    pub id: str,
+    pub severity: Severity,
+    pub dimension: Dimension,
+    /// Share of its dimension, relative to the other rules in it.
+    pub points: u64,
+    /// How often a match is a real case of what the title says: `very-high`, `high` or `medium`.
+    pub precision: str,
+    pub title: str,
+    pub why: str,
+    pub fix: str,
+}
+
+priv fn rule(id: str, severity: Severity, dimension: Dimension, points: u64, precision: str, title: str, why: str, fix: str) -> Rule {
+    Rule {
+        id: id.clone(), severity, dimension, points, precision: precision.clone(), title: title.clone(),
+        why: why.clone(), fix: fix.clone(),
+    }
+}
+
+pub fn rule_table() -> Vec<Rule> {
+    [
+        rule("HARDCODED_SECRET", .High, .Security, 8, "medium", "Credential in a committed file",
+            "Anyone who can read the project can use the credential, and it stays in the history after removal.",
+            "Revoke it, remove it from the project and read it from the environment at run time."),
+        rule("PRIVILEGED_UNTRUSTED_CHECKOUT", .High, .Security, 5, "high", "Privileged workflow checks out code from a pull request",
+            "The workflow has secrets and write access, and it runs files a stranger controls.",
+            "Check out pull request code only in a workflow with a read-only token and no secrets."),
+        rule("WRITE_ALL_PERMISSIONS", .High, .Security, 4, "very-high", "Workflow token can write to everything",
+            "Any step, including third-party actions, can change code, releases and settings.",
+            "List only the permissions each job needs."),
+        rule("WORKFLOW_SCRIPT_INJECTION", .High, .Security, 5, "high", "Workflow pastes outside text into a script",
+            "A pull request title, branch name or comment can then run commands with the workflow's token.",
+            "Put the value in `env` and use the quoted variable in the script."),
+        rule("ACTION_INPUT_IN_SCRIPT", .Medium, .Security, 2, "high", "Action pastes an input into a script",
+            "Whoever controls the input can run commands in every workflow that uses the action.",
+            "Put the input in `env` and use the quoted variable in the script."),
+        rule("GITHUB_ACTION_UNPINNED", .Medium, .Security, 4, "very-high", "Action is not pinned to a commit",
+            "Tags and branches can be moved to different code after review.",
+            "Use the full 40-character commit, with the version in a comment."),
+        rule("SHELL_WRAPPER", .High, .Security, 4, "medium", "Command text handed to a shell",
+            "A shell interprets every character, so text from outside can become commands.",
+            "Pass the program and its arguments as a list. Do not pipe a download into a shell."),
+        rule("PROCESS_EXEC", .Medium, .Security, 4, "high", "Starts other programs",
+            "A child process has the user's full access, whatever this package was granted.",
+            "Confirm it is needed, name it in the README and never build arguments from untrusted text."),
+        rule("ENCODED_BLOB", .Low, .Security, 2, "medium", "Long encoded text in source",
+            "Reviewers cannot see what encoded data holds.",
+            "Keep the data in a named file, or say next to it what it is and how to rebuild it."),
+        rule("ENV_FILE_COMMITTED", .Medium, .Security, 2, "high", "Environment file is committed",
+            "These files usually hold credentials.",
+            "Remove it, ignore `.env*`, and keep a `.env.example` with placeholders."),
+        rule("UNAUDITED_CRYPTO_DEP", .Medium, .Security, 3, "very-high", "Depends on cryptography nobody has audited",
+            "Blood's own security policy says its cryptography and TLS packages have not been audited.",
+            "Use audited software for anything that protects real data."),
+        rule("UNAUDITED_CRYPTO_USE", .Medium, .Security, 3, "high", "Uses cryptography nobody has audited",
+            "Blood's own security policy says `std.crypto` and BLAKE3 have not been audited.",
+            "Use audited software for anything that protects real data. Checksums of public files are lower risk."),
+
+        rule("MANIFEST_MISSING", .Medium, .Conformance, 4, "high", "No package manifest",
+            "Without `package.blood` nobody can add the project as a dependency or see what it asks for.",
+            "Add a `package.blood` with at least a name."),
+        rule("MANIFEST_INVALID", .Medium, .Conformance, 4, "high", "Package manifest cannot be read",
+            "The scanner could not tell which dependencies and permissions the package declares.",
+            "Write the manifest as one literal `Package { ... }` value with a `name`."),
+        rule("TOOLCHAIN_UNPINNED", .Medium, .Conformance, 4, "very-high", "Compiler version is not pinned",
+            "Blood is pre-alpha and changes between releases, so the project may stop building.",
+            "Set `toolchain` in the root `package.blood` or `workspace.blood`."),
+        rule("VERSION_MISSING", .Low, .Conformance, 2, "very-high", "Package has no version",
+            "Users cannot tell which release they have.",
+            "Set `version` in `package.blood` and tag releases to match."),
+        rule("TESTS_MISSING", .Medium, .Conformance, 4, "high", "No tests found",
+            "`blood test` has nothing to run.",
+            "Add `test \"...\" { }` blocks for the behaviour users rely on."),
+        rule("DBG_LEFTOVER", .Low, .Conformance, 1, "high", "Debug print left in shipped code",
+            "`dbg()` writes to standard error, and Blood refuses it in packages others use.",
+            "Remove the call, or log through `std.Log`."),
+        rule("MERGE_CONFLICT_MARKER", .Medium, .Conformance, 2, "very-high", "Unresolved merge conflict",
+            "The file holds two versions at once.",
+            "Resolve the conflict and remove the markers."),
+        rule("RESOURCE_INVALID", .Medium, .Conformance, 2, "very-high", "`blood-resource.json` does not follow the specification",
+            "Lists and directories that read the file will reject it.",
+            "Fix each listed problem. The specification is in the awesome-blood repository."),
+
+        rule("DEP_UNPINNED", .High, .Provenance, 5, "very-high", "Git dependency has no tag or commit",
+            "The dependency can change without any change in this project.",
+            "Set `tag` or `rev`."),
+        rule("DEP_BRANCH_PIN", .Medium, .Provenance, 4, "very-high", "Git dependency follows a branch",
+            "A branch moves with every push to it.",
+            "Set `tag` or `rev` instead of `branch`."),
+        rule("LOCKFILE_MISSING", .Medium, .Provenance, 4, "very-high", "No `package.lock`",
+            "Without it, builds cannot prove they use the same dependency code.",
+            "Run `blood pkg lock` and commit `package.lock`."),
+        rule("BLOOD_STORE_NOT_IGNORED", .Medium, .Provenance, 2, "very-high", "`.blood` is not ignored by Git",
+            "A committed store can carry prepared build results. Blood's guidance is never to trust one.",
+            "Add `.blood/` to `.gitignore`."),
+
+        rule("UNSAFE_CODE", .High, .Authority, 4, "high", "Unsafe or native code",
+            "The compiler cannot check this code, and permissions do not limit it.",
+            "Use safe standard library calls, or keep the unsafe part small and explain it."),
+        rule("FFI_SELF", .High, .Authority, 4, "very-high", "Package calls native libraries",
+            "Native code runs with the full access of the program that uses it.",
+            "Remove the `ffi` block unless it is essential, and say what it is for."),
+        rule("FFI_DEP", .High, .Authority, 4, "very-high", "Dependency may call native libraries",
+            "Native code runs with the full access of the program that uses it.",
+            "Grant `allow_ffi` or `allow_callbacks` only to dependencies you have reviewed."),
+        rule("LIBC_BYPASS", .Medium, .Authority, 3, "high", "Direct operating system calls",
+            "These calls go around the services that permissions and tests control.",
+            "Use `std.sys` services."),
+
+        rule("RELEASE_HISTORY", .Info, .Maintenance, 1, "very-high", "Release history",
+            "A folder on disk does not show how a project is maintained.",
+            "Nothing to fix. These points need release evidence, which no scan collects yet."),
+
+        rule("README_MISSING", .Low, .Transparency, 3, "very-high", "No README",
+            "Users cannot see what the project does or how to use it.",
+            "Add a README with purpose, setup and limits."),
+        rule("LICENSE_MISSING", .Low, .Transparency, 4, "very-high", "No licence",
+            "Without a licence nobody has permission to use the code.",
+            "Add a LICENSE file."),
+        rule("SECURITY_MD_MISSING", .Low, .Transparency, 3, "very-high", "No security policy",
+            "People who find a problem have no private way to report it.",
+            "Add a SECURITY.md that says how to report one."),
+    ]
+}
+
+pub fn rule_severity(id: str) -> Severity {
+    for r in rule_table() {
+        if r.id == id { return r.severity }
+    }
+    .High
+}
+
+/// SHA-256 over every entry, so two reports with the same digest used the same table.
+pub fn ruleset_digest() -> str {
+    let h = std.crypto.Sha256.new()
+    h.update("$RULESET_VERSION\n")
+    for r in rule_table() {
+        h.update("${r.id}|${r.severity.label()}|${r.dimension.id()}|${r.points}|${r.precision}\n")
+    }
+    "sha256:${hex_of(h.finish())}"
+}

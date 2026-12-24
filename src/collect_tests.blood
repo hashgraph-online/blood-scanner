@@ -1,0 +1,138 @@
+/// What the scanner could not read is counted, one case for each reason.
+namespace blood_scanner
+
+fn gap_count(snap: Snapshot, reason: GapReason) -> u64 {
+    for g in snap.gaps { if g.reason == reason { return g.count } }
+    0
+}
+
+/// One file under `/p`, then a scan of the folder.
+fn one_file(path: str, bytes: Vec<u8>) -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/p/${dir_name(path)}")?
+    std.sys.Fs.write("/p/$path", bytes)?
+    collect_snapshot("/p")?
+}
+
+fn many(n: u64) -> Vec<u8> { [97u8 for _ in 0..n] }
+
+test "every reason has its own name and meaning" {
+    for i in 0..GAP_REASONS.len() {
+        for j in 0..i {
+            assert GAP_REASONS[i].label() != GAP_REASONS[j].label()
+            assert GAP_REASONS[i].meaning() != GAP_REASONS[j].meaning()
+        }
+    }
+}
+
+test "large source and large data" {
+    provide { std.sys.MemFs } {
+        let a = one_file("src/big.blood", many(MAX_SOURCE_BYTES + 1))?
+        assert gap_count(a, .LargeSource) == 1 && !a.complete()
+    }
+    provide { std.sys.MemFs } {
+        let b = one_file("data/big.txt", many(MAX_TEXT_BYTES + 1))?
+        assert gap_count(b, .LargeFile) == 1 && b.complete()
+    }
+}
+
+test "padding or breaking a script or workflow does not hide it" {
+    for name in ["setup.sh", ".github/workflows/ci.yml", "Dockerfile", "blood-resource.json"] {
+        provide { std.sys.MemFs } {
+            let a = one_file(name, many(MAX_TEXT_BYTES + 1))?
+            assert gap_count(a, .LargeSource) == 1 && !a.complete()
+        }
+        provide { std.sys.MemFs } {
+            let b = one_file(name, [0x61u8, 0xFFu8])?
+            assert gap_count(b, .SourceNotText) == 1 && !b.complete()
+        }
+    }
+}
+
+test "files that are not text" {
+    provide { std.sys.MemFs } {
+        let a = one_file("src/x.blood", [0xFFu8])?
+        assert gap_count(a, .SourceNotText) == 1 && !a.complete()
+    }
+    provide { std.sys.MemFs } {
+        let b = one_file("notes.txt", [0xFFu8])?
+        assert gap_count(b, .NotText) == 1 && b.complete()
+    }
+    provide { std.sys.MemFs } {
+        let c = one_file("logo.png", [0xFFu8])?
+        assert gap_count(c, .Binary) == 1 && c.complete()
+    }
+}
+
+test "depth and file limits" {
+    provide { std.sys.MemFs } {
+        let _ = one_file("a/b/c/x.blood", many(3))?
+        let deep = collect_within("/p", Limits { depth: 2 })?
+        assert gap_count(deep, .DepthLimit) == 1 && !deep.complete()
+        std.sys.write_text("/p/y.blood", "")?
+        let few = collect_within("/p", Limits { files: 1 })?
+        assert gap_count(few, .FileLimit) == 1 && !few.complete()
+        let small = collect_within("/p", Limits { total_bytes: 1 })?
+        assert gap_count(small, .FileLimit) == 1 && !small.complete()
+    }
+}
+
+test "links are counted and never followed" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/src")?
+        std.sys.write_text("/outside.blood", "namespace x\n")?
+        std.sys.write_text("/p/src/a.blood", "namespace a\n")?
+        std.sys.Fs.symlink("a.blood", "/p/src/b.blood")?
+        let inside = collect_snapshot("/p")?
+        assert gap_count(inside, .Link) == 1 && inside.complete() && inside.files.len() == 1
+        std.sys.Fs.symlink("../../outside.blood", "/p/src/c.blood")?
+        std.sys.Fs.symlink("/outside.blood", "/p/src/d.blood")?
+        let out = collect_snapshot("/p")?
+        assert gap_count(out, .OutsideLink) == 2 && !out.complete() && out.files.len() == 1
+    }
+}
+
+test "the package store is skipped and Blood files in build folders are not" {
+    provide { std.sys.MemFs } {
+        for d in [".blood", ".git", "target"] { std.sys.Fs.make_dir_all("/p/$d")? }
+        std.sys.write_text("/p/.blood/x.blood", "")?
+        std.sys.write_text("/p/target/x.blood", "")?
+        std.sys.write_text("/p/target/x.txt", "")?
+        let s = collect_snapshot("/p")?
+        assert gap_count(s, .PackageStore) == 1 && gap_count(s, .IgnoredFolder) == 1
+        assert s.files.len() == 1 && s.files[0].path == "target/x.blood"
+    }
+}
+
+test "folders, files and devices that cannot be read" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "scanner_gaps")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        std.sys.Fs.create_dir_mode("$root/shut", 0u32)?
+        // The administrator account can read everything, so there is nothing to see there.
+        let refused = try { let _ = std.sys.Fs.list("$root/shut")?; false } catch { _ => true }
+        if refused {
+            let s = collect_snapshot(root)?
+            assert gap_count(s, .UnreadableFolder) == 1 && !s.complete()
+        }
+        let how = std.sys.OpenHow.CreateNew
+        std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$root/shut.txt"), how, 0u32)?)?
+        if refused {
+            let s = collect_snapshot(root)?
+            assert gap_count(s, .UnreadableFile) == 1 && !s.complete()
+        }
+        let devices = collect_within("/dev", Limits { depth: 0 })?
+        assert gap_count(devices, .SpecialFile) > 0
+    }
+}
+
+test "manifests and workflows that cannot be understood" {
+    let a = scan_snapshot(snapshot_of([("package.blood", "Package {")]), ScanOptions {})?
+    let b = scan_snapshot(snapshot_of([("x.blood", "namespace x\n"), (".github/workflows/ci.yml", "a: [\n")]), ScanOptions {})?
+    let seen: Vec<str> = []
+    for g in a.gaps { seen.push(g.reason.label()) }
+    for g in b.gaps { seen.push(g.reason.label()) }
+    assert seen.contains("unread-manifest") && seen.contains("unread-workflow")
+    assert a.decision.score is .None && b.decision.score is .None
+}

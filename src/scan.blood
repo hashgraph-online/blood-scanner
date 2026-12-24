@@ -1,112 +1,163 @@
-/// Scan orchestration: build the snapshot, run every check category, normalize
-/// the score and assemble the report.
+/// Runs the checks over a snapshot and builds the report.
 namespace blood_scanner
 
-/// Runs all categories over a snapshot and returns the scored report.
-/// `now_ns` seeds the report timestamp.
-pub fn scan_snapshot(snap: Snapshot, now_ns: u64) -> ScanReport {
-    scan_snapshot_ws(snap, now_ns, "", false)
+pub const REPORT_VERSION: str = "blood-scan-result.v2"
+pub const SCHEMA_URL: str = "https://raw.githubusercontent.com/hashgraph-online/blood-scanner/main/schemas/blood-scan-result.v2.schema.json"
+
+/// Days until a report should no longer be read as current.
+pub const REPORT_DAYS: u64 = 30
+
+@derive(Copy, Eq)
+pub enum Profile {
+    Default,
+    /// For packages inside the Blood compiler's own repository. The caller has to ask for it, and
+    /// the scanned folder has to be in such a workspace.
+    FirstParty,
 }
 
-/// Full scan with parent-workspace context: `ws_toolchain` is the toolchain pin
-/// read from an enclosing workspace root and `workspace_member` marks the scan
-/// target as a member whose manifest hygiene lives at the workspace root.
-pub fn scan_snapshot_ws(snap: Snapshot, now_ns: u64, move ws_toolchain: str, workspace_member: bool) -> ScanReport {
-    let info = manifest_of(snap)
-    if ws_toolchain.len() > 0 && info.workspace_toolchain.len() == 0 {
-        info.workspace_toolchain = ws_toolchain
+pub fn Profile.label(p: Profile) -> str {
+    match p {
+        .Default => "default",
+        .FirstParty => "first-party",
     }
-    if workspace_member {
-        info.workspace_member = true
+}
+
+/// What the caller knows about the scan. None of it is read from the scanned project.
+pub struct ScanOptions {
+    pub profile: Profile = .Default,
+    pub repository: str = "",
+    pub commit: str = "",
+    pub package_path: str = "",
+    pub tool_commit: str = "",
+    /// Nanoseconds since 1970.
+    pub now_ns: u64 = 0,
+}
+
+pub struct Policy {
+    pub digest: str,
+    /// The file came from inside the scanned project, so the project wrote its own exceptions.
+    pub from_project: bool,
+    /// Entries past their end date.
+    pub expired: u64,
+    /// Entries that matched nothing.
+    pub unused: u64,
+}
+
+pub struct Report {
+    pub options: ScanOptions,
+    pub tree_digest: str,
+    /// Covers the rule table and every pattern.
+    pub rules_digest: str,
+    pub toolchain: str,
+    pub decision: Decision,
+    pub results: Vec<RuleResult>,
+    pub findings: Vec<Finding>,
+    pub files_seen: u64,
+    pub files_checked: u64,
+    pub gaps: Vec<Gap>,
+    pub complete: bool,
+    pub policy: Option<Policy>,
+}
+
+/// Fills fingerprints and puts the worst findings first. The order never depends on the system.
+priv fn order_findings(mut findings: Vec<Finding>) {
+    findings.sort_by_key(|f| "${9 - f.severity.rank()}|${f.file}\0${digits(f.line, 9)}\0${f.rule_id}\0${f.key}")
+    let seen: std.Map<str, u64> = std.Map.new()
+    for f in mut findings {
+        let base = "${f.rule_id}\0${f.file}\0${f.key}"
+        let n = seen.get(base) ?? 0
+        let h = std.crypto.Sha256.new()
+        h.update("$base\0$n")
+        f.fingerprint = hex_of(h.finish())
+        seen.insert(base, n + 1)
     }
-    let pats = security_pats()
+}
 
-    let categories: Vec<CategoryResult> = [
-        CategoryResult {
-            name: "Manifest & Packaging",
-            checks: [
-                check_manifest_present(snap, info),
-                check_toolchain_pin(snap, info),
-                check_version_field(info),
-                check_lockfile(snap, info),
-                check_git_dep_pins(info),
-            ],
-        },
-        CategoryResult {
-            name: "Security",
-            checks: [
-                check_no_secrets(snap, pats),
-                check_no_ffi(info),
-                check_no_unsafe(snap, pats),
-                check_crypto_tls(snap, info, pats),
-                check_no_libc_bypass(snap, pats),
-                check_no_process_exec(snap, pats),
-                check_no_shell_wrappers(snap, pats),
-                check_no_encoded_blobs(snap, pats),
-            ],
-        },
-        CategoryResult {
-            name: "Operational Security",
-            checks: [
-                check_actions_pinned(snap),
-                check_no_write_all(snap),
-                check_no_privileged_checkout(snap),
-                check_blood_gitignored(snap, workspace_member),
-            ],
-        },
-        CategoryResult {
-            name: "Best Practices",
-            checks: [
-                check_readme(snap),
-                check_license(snap, workspace_member),
-                check_security_md(snap, workspace_member),
-                check_tests_present(snap),
-                check_no_env_files(snap),
-            ],
-        },
-        CategoryResult {
-            name: "Ecosystem Manifest",
-            checks: [
-                check_resource_parses(snap),
-                check_resource_fields(snap),
-                check_resource_honesty(snap),
-            ],
-        },
-        CategoryResult {
-            name: "Code Quality",
-            checks: [
-                check_no_dbg(snap),
-                check_no_conflict_markers(snap),
-            ],
-        },
-    ]
-
-    let findings: Vec<Finding> = []
-    for c in categories {
-        for ch in c.checks {
-            for f in ch.findings { findings.push(f.clone()) }
+/// Scans a snapshot. Needs no permissions: everything it reads is already in `snap`.
+pub fn scan_snapshot(move snap: Snapshot, options: ScanOptions) -> Report fails { ScanFault } {
+    let first = FirstParty { on: false }
+    if options.profile is .FirstParty {
+        let core = match snap.enclosing {
+            .Some(e) => e.is_toolchain,
+            .None => false,
         }
+        if !core { fail ScanFault { why: "the first-party profile only fits a package inside the Blood compiler's own workspace" } }
+        first.on = true
     }
-    // newest-first: sort findings by descending severity rank, stable within a rank
-    let sorted: Vec<Finding> = []
-    for sev in [Severity.Critical, Severity.High, Severity.Medium, Severity.Low, Severity.Info] {
-        for f in findings {
-            if f.severity.rank() == sev.rank() { sorted.push(f.clone()) }
-        }
+    let ledger = run_checks(mut snap, first)?
+    let Ledger { findings, results, malformed, toolchain, rules_digest } = ledger
+    order_findings(mut findings)
+    let complete = snap.complete()
+    let narrow = malformed > 0
+    for g in snap.gaps {
+        if g.reason is .LargeFile || g.reason is .NotText || g.reason is .SpecialFile { narrow = true }
     }
+    snap.gaps.sort_by_key(|g| g.reason.label())
+    let decision = decide(results, findings, complete, narrow, [])
+    if malformed > 0 { decision.reasons.push("$malformed Blood file(s) did not follow the language's quoting rules. All their text was treated as code.") }
+    Report {
+        options: options.clone(), tree_digest: snap.tree_digest.clone(), rules_digest, toolchain, decision, results, findings,
+        files_seen: snap.files_seen, files_checked: snap.files.len(), gaps: snap.gaps, complete, policy: .None,
+    }
+}
 
-    let score = normalized_score(categories)
-    ScanReport {
-        score,
-        grade: grade_of(score),
-        categories,
-        findings: sorted,
-        severity_counts: count_severities(findings),
-        target: snap.root.clone(),
-        timestamp: iso_utc(now_ns),
-        scanned_files: snap.files.len(),
-        skipped_files: snap.skipped_files + snap.skipped_dirs,
-        package_name: info.name.clone(),
-        toolchain_pin: if info.toolchain.len() > 0 { info.toolchain.clone() } else { info.workspace_toolchain.clone() },
+/// Marks accepted findings. The score, grade and gate stay as they are.
+pub fn Report.accept(mut r: Report, text: str, from_project: bool) fails { SuppressionRefused } {
+    let rules = read_suppressions(text)?
+    let today = iso_utc(r.options.now_ns)[0..10].clone()
+    apply_suppressions(mut r.findings, mut rules, today)
+    let h = std.crypto.Sha256.new()
+    h.update(text)
+    let policy = Policy { digest: "sha256:${hex_of(h.finish())}", from_project, expired: 0, unused: 0 }
+    for rule in rules {
+        if rule.expires < today { policy.expired += 1 } else if !rule.used { policy.unused += 1 }
     }
+    r.policy = .Some(policy)
+}
+
+/// Findings that no suppression covers.
+pub fn Report.open_findings(r: Report) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    for f in r.findings {
+        if f.suppression is .None { out.push(f.clone()) }
+    }
+    out
+}
+
+/// The decision with accepted findings left out. Only for a local pass or fail; it is never
+/// printed as the project's score.
+pub fn Report.local_decision(r: Report) -> Decision {
+    let open = r.open_findings()
+    let results: Vec<RuleResult> = []
+    for res in r.results {
+        let still = false
+        for f in open {
+            if f.rule_id == res.rule_id && f.test_reason.is_empty() { still = true }
+        }
+        let outcome = if res.outcome is .Failed && !still { Outcome.Passed } else { res.outcome }
+        results.push(RuleResult { rule_id: res.rule_id.clone(), outcome, why: res.why.clone() })
+    }
+    decide(results, open, r.complete, false, [])
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ`, by the days-to-civil method.
+pub fn iso_utc(ns: u64) -> str {
+    let secs = ns / 1_000_000_000
+    let z = secs / 86_400 + 719_468
+    let era = z / 146_097
+    let doe = z % 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    let rem = secs % 86_400
+    "${digits(year, 4)}-${digits(month, 2)}-${digits(day, 2)}T${digits(rem / 3600, 2)}:${digits(rem / 60 % 60, 2)}:${digits(rem % 60, 2)}Z"
+}
+
+priv fn digits(n: u64, width: u64) -> str {
+    let out = ""
+    std.text.push_u64_pad_start(mut out, n, width, std.text.Char('0'))
+    out
 }

@@ -1,0 +1,201 @@
+/// Whole scans of small in-memory projects.
+namespace blood_scanner
+
+const CLEAN_MANIFEST: str = "/// Demo.\nPackage {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.22\"\n    src: \"src\"\n}\n"
+
+/// A project with nothing to report, plus `extra`. A later file replaces an earlier one.
+fn demo(extra: Vec<(str, str)>) -> Snapshot {
+    let files: Vec<(str, str)> = [
+        ("package.blood", CLEAN_MANIFEST.clone()), ("README.md", "# Demo\n"), ("LICENSE", "MIT License\n"), ("SECURITY.md", "# Security\n"),
+        (".gitignore", ".blood/\n"), ("src/demo.blood", "namespace demo\n\npub fn one() -> u64 { 1 }\n"),
+        ("src/demo_tests.blood", "namespace demo\n\ntest \"one\" { assert one() == 1 }\n"),
+    ]
+    let all: Vec<(str, str)> = []
+    for f in files {
+        let replaced = false
+        for e in extra { if e.0 == f.0 { replaced = true } }
+        if !replaced { all.push(f.clone()) }
+    }
+    for e in extra { all.push(e.clone()) }
+    snapshot_of(all)
+}
+
+fn scan(extra: Vec<(str, str)>) -> Report fails { ScanFault } { scan_snapshot(demo(extra), ScanOptions {})? }
+
+fn hits(r: Report, rule_id: str, severity: Severity) -> u64 {
+    let n: u64 = 0
+    for f in r.findings { if f.rule_id == rule_id && f.severity == severity { n += 1 } }
+    n
+}
+
+fn outcome(r: Report, rule_id: str) -> str {
+    for x in r.results { if x.rule_id == rule_id { return x.outcome.label() } }
+    "missing"
+}
+
+fn aws() -> str { "AKIA${"QWERTYUIOPASDFGH"}" }
+
+test "a clean project" {
+    let r = scan([])?
+    assert r.findings.is_empty()
+    assert r.decision.score == Option.Some(90)
+    assert r.decision.gate == Gate.Clear
+}
+
+test "every rule is answered exactly once, whatever the project" {
+    let projects = [demo([]), snapshot_of([]), snapshot_of([("a.txt", "x")]), snapshot_of([("a.blood", "namespace a\n")]), snapshot_of([("package.blood", "Package {")])]
+    for p in move projects {
+        let r = scan_snapshot(move p, ScanOptions {})?
+        assert r.results.len() == rule_table().len()
+        for t in rule_table() {
+            let n: u64 = 0
+            for x in r.results { if x.rule_id == t.id { n += 1 } }
+            assert n == 1
+        }
+    }
+}
+
+test "an empty folder has no score" {
+    let r = scan_snapshot(snapshot_of([]), ScanOptions {})?
+    assert r.decision.score is .None && r.decision.grade is .None
+    assert r.decision.gate == Gate.Unknown
+}
+
+test "a secret caps the score and its value is never printed" {
+    let r = scan([("src/keys.blood", "namespace demo\nconst K: str = \"${aws()}\"\n")])?
+    assert hits(r, "HARDCODED_SECRET", .High) == 1
+    assert r.decision.score == Option.Some(69) && r.decision.gate == Gate.Review
+    for out in [r.json(), r.text(), r.markdown(), r.sarif()] { assert !out.contains("QWERTYUIOP") }
+}
+
+test "a test-like file name does not soften a finding" {
+    let body = "namespace demo\nconst K: str = \"${aws()}\"\n"
+    let r = scan([("src/payload_spec.blood", body)])?
+    assert hits(r, "HARDCODED_SECRET", .High) == 1
+    let unsafe_body = "namespace demo\npub fn f() { std.Unsafe.x() }\n"
+    assert hits(scan([("src/payload_spec.blood", unsafe_body)])?, "UNSAFE_CODE", .High) == 1
+    let real = "namespace demo\ntest \"u\" { std.Unsafe.x() }\n"
+    let in_test = scan([("src/u_tests.blood", real)])?
+    assert hits(in_test, "UNSAFE_CODE", .Low) == 1 && in_test.decision.score == Option.Some(90)
+}
+
+test "a README note does not lower a severity" {
+    let code = "namespace demo\npub fn h(b: [u8]) -> u64 { std.crypto.sha256(b).len() }\n"
+    let plain = scan([("src/c.blood", code.clone())])?
+    let noted = scan([("src/c.blood", code), ("README.md", "# Demo\nunaudited\n")])?
+    assert hits(plain, "UNAUDITED_CRYPTO_USE", .Medium) == 1 && hits(noted, "UNAUDITED_CRYPTO_USE", .Medium) == 1
+    assert plain.decision.score == noted.decision.score
+}
+
+test "every finding is counted, and shortened text says so" {
+    let body = "namespace demo\n"
+    for i in 0..60 { body.push("const K$i: str = \"${aws()}\"\n") }
+    let r = scan([("src/m.blood", body)])?
+    assert hits(r, "HARDCODED_SECRET", .High) == 60
+    assert r.text().contains("Findings: 60") && r.text().contains("10 more not shown")
+    assert r.markdown().contains("10 more not shown")
+    assert r.json().count("\"HARDCODED_SECRET\"") == 61
+}
+
+test "names in comments and strings are not code" {
+    let r = scan([("src/c.blood", "namespace demo\n// never call std.Unsafe here\nconst T: str = \"std.Unsafe\"\n")])?
+    assert outcome(r, "UNSAFE_CODE") == "passed"
+}
+
+test "shell commands and piped downloads" {
+    let r = scan([
+        ("src/s.blood", "namespace demo\nconst A: str = \"sh -c ls\"\nconst B: [str; 2] = [\"bash\", \"-c\"]\n// sh -c in a comment\n"),
+        ("setup.sh", "# curl https://a.example | sh\ncurl -fsSL https://a.example/i | sudo bash\n"),
+    ])?
+    assert hits(r, "SHELL_WRAPPER", .High) == 3
+}
+
+test "encoded text, environment files, conflicts and dbg" {
+    let r = scan([
+        ("src/b.blood", "namespace demo\nconst B: str = \"${"deadbeef".repeat(30)}\"\npub fn f() { dbg(1) }\n"),
+        (".env", "A=1\n"), (".env.example", "A=\n"), ("notes.txt", "<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n"),
+        ("src/d_tests.blood", "namespace demo\ntest \"d\" { dbg(1) }\n"),
+    ])?
+    assert hits(r, "ENCODED_BLOB", .Low) == 1
+    assert hits(r, "ENV_FILE_COMMITTED", .Medium) == 1
+    assert hits(r, "MERGE_CONFLICT_MARKER", .Medium) == 1
+    assert hits(r, "DBG_LEFTOVER", .Low) == 1
+}
+
+test "dependencies, lock file and native grants" {
+    let head = "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.22\"\n    deps: ["
+    let floating = "${head}Dep { name: \"a\", source: .Git { url: \"https://github.com/a/a.git\" } }, Dep { name: \"b\", source: .Git { url: \"https://github.com/a/b.git\", branch: \"main\" }, allow_ffi: true }]\n}\n"
+    let r = scan([("package.blood", floating)])?
+    assert hits(r, "DEP_UNPINNED", .High) == 1 && hits(r, "DEP_BRANCH_PIN", .Medium) == 1
+    assert hits(r, "FFI_DEP", .High) == 1 && hits(r, "LOCKFILE_MISSING", .Medium) == 1
+    let pinned = "${head}Dep { name: \"a\", source: .Git { url: \"https://github.com/a/a.git\", tag: \"v1\" } }]\n}\n"
+    let good = scan([("package.blood", pinned), ("package.lock", "Lock {}\n")])?
+    assert outcome(good, "DEP_UNPINNED") == "passed" && outcome(good, "LOCKFILE_MISSING") == "passed" && outcome(good, "FFI_DEP") == "passed"
+}
+
+test "missing project files" {
+    let r = scan_snapshot(snapshot_of([("src/a.blood", "namespace a\n")]), ScanOptions {})?
+    for id in ["MANIFEST_MISSING", "TESTS_MISSING", "README_MISSING", "LICENSE_MISSING", "SECURITY_MD_MISSING", "BLOOD_STORE_NOT_IGNORED"] {
+        assert outcome(r, id) == "failed"
+    }
+    assert outcome(r, "TOOLCHAIN_UNPINNED") == "not-applicable"
+}
+
+test "a resource file is checked against its specification" {
+    assert outcome(scan([])?, "RESOURCE_INVALID") == "not-applicable"
+    assert outcome(scan([("blood-resource.json", "{}")])?, "RESOURCE_INVALID") == "failed"
+    assert outcome(scan([("blood-resource.json", "{")])?, "RESOURCE_INVALID") == "failed"
+}
+
+test "a manifest that cannot be read makes the scan partial" {
+    let r = scan([("package.blood", "Package {\n    name: \"demo\"\n")])?
+    assert !r.complete && r.decision.gate == Gate.Unknown && r.decision.grade is .None
+    assert hits(r, "MANIFEST_INVALID", .Medium) == 1
+    assert r.text().contains("Partial scan")
+}
+
+test "each required gap takes the grade away and each optional one does not" {
+    for g in GAP_REASONS {
+        let snap = demo([])
+        snap.gap(g, "some/path")
+        let r = scan_snapshot(move snap, ScanOptions {})?
+        assert r.complete != g.required()
+        assert (r.decision.score is .None) == g.required()
+        assert r.json().contains("\"${g.label()}\"")
+    }
+}
+
+test "the first-party profile needs the compiler's own workspace" {
+    let bare = "Package { name: \"demo\" }\n"
+    let refused = try { scan_snapshot(demo([("package.blood", bare.clone())]), ScanOptions { profile: .FirstParty })?; false } catch { ScanFault { .. } => true }
+    assert refused
+    let snap = demo([("package.blood", bare.clone())])
+    snap.enclosing = .Some(Enclosing { toolchain: "", is_toolchain: true })
+    let plain = scan_snapshot(move snap, ScanOptions {})?
+    assert outcome(plain, "TOOLCHAIN_UNPINNED") == "failed" && outcome(plain, "VERSION_MISSING") == "failed"
+    let again = demo([("package.blood", bare)])
+    again.enclosing = .Some(Enclosing { toolchain: "", is_toolchain: true })
+    let first = scan_snapshot(move again, ScanOptions { profile: .FirstParty })?
+    assert outcome(first, "TOOLCHAIN_UNPINNED") == "not-applicable" && outcome(first, "VERSION_MISSING") == "not-applicable"
+    assert first.json().contains("compiler's own repository")
+}
+
+test "workflow and action checks" {
+    let flow = "name: x\non: pull_request_target\npermissions: \"write-all\"\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - \"uses\": actions/checkout@v4\n        with:\n          ref: $${{ github.event.pull_request.head.sha }}\n      - uses: docker://alpine:latest\n      - run: echo \"$${{ github.event.issue.title }}\"\n"
+    let action = "runs:\n  using: composite\n  steps:\n    - uses: a/b@main\n    - run: echo $${{ inputs.name }}\n      shell: bash\n"
+    let r = scan([(".github/workflows/x.yml", flow), ("action.yml", action)])?
+    assert hits(r, "WRITE_ALL_PERMISSIONS", .High) == 1
+    assert hits(r, "WORKFLOW_SCRIPT_INJECTION", .High) == 1
+    assert hits(r, "PRIVILEGED_UNTRUSTED_CHECKOUT", .High) == 1
+    assert hits(r, "GITHUB_ACTION_UNPINNED", .Medium) == 3
+    assert hits(r, "ACTION_INPUT_IN_SCRIPT", .Medium) == 1
+    for f in r.findings { if f.rule_id == "WRITE_ALL_PERMISSIONS" { assert f.line == 3 } }
+    assert !scan([(".github/workflows/x.yml", "a: [\n")])?.complete
+}
+
+test "fingerprints survive moved lines and never repeat" {
+    let one = scan([("src/u.blood", "namespace demo\npub fn f() { std.Unsafe.x() }\npub fn g() { std.Unsafe.y() }\n")])?
+    let two = scan([("src/u.blood", "namespace demo\n\n\npub fn f() { std.Unsafe.x() }\npub fn g() { std.Unsafe.y() }\n")])?
+    assert one.findings.len() == 2 && one.findings[0].fingerprint != one.findings[1].fingerprint
+    for i in 0..2 { assert one.findings[i].fingerprint == two.findings[i].fingerprint && one.findings[i].line + 2 == two.findings[i].line }
+}

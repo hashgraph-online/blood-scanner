@@ -1,6 +1,6 @@
 /// Minimal ISO-8601 UTC timestamp from nanoseconds since the Unix epoch.
 /// Howard Hinnant's civil-from-days algorithm; deterministic, no dependencies.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 /// Two-digit zero-padded decimal into `out`.
 priv fn push2(mut out: str, n: u64) {

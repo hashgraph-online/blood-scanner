@@ -1,274 +1,118 @@
-/// JSON and SARIF wire types and renderers.
+/// `blood-scan-result.v2`.
 namespace blood_scanner
 
-// ── Scan-result JSON (blood-scan-result.v1) ──────────────────────────────────
+priv fn words(items: [str]) -> Json { .List([Json.Text(s.clone()) for s in items]) }
 
-@derive(std.Json)
-pub struct JsonFinding {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    pub rule_id: str,
-    pub severity: str,
-    pub category: str,
-    pub title: str,
-    pub description: str,
-    pub remediation: str,
-    pub file_path: str,
-    pub line_number: u64,
-}
-
-@derive(std.Json)
-pub struct JsonCheck {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    pub name: str,
-    pub passed: bool,
-    pub points: u64,
-    pub max_points: u64,
-    pub message: str,
-    pub applicable: bool,
-}
-
-@derive(std.Json)
-pub struct JsonCategory {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    pub name: str,
-    pub score: u64,
-    pub max: u64,
-    pub checks: Vec<JsonCheck>,
-}
-
-/// The serializable root payload.
-@derive(std.Json)
-pub struct JsonReport {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    @std.Json(rename: "schema_version") pub schema_version: str,
-    pub tool: str,
-    pub tool_version: str,
-    pub target: str,
-    pub package_name: str,
-    pub toolchain_pin: str,
-    pub score: u64,
-    pub grade: str,
-    pub grade_label: str,
-    pub timestamp: str,
-    pub scanned_files: u64,
-    pub skipped_files: u64,
-    pub severity_counts: SeverityCounts,
-    pub categories: Vec<JsonCategory>,
-    pub findings: Vec<JsonFinding>,
-}
-
-priv fn json_finding(f: Finding) -> JsonFinding {
-    JsonFinding {
-        rule_id: f.rule_id.clone(),
-        severity: f.severity.label(),
-        category: f.category.clone(),
-        title: f.title.clone(),
-        description: f.description.clone(),
-        remediation: f.remediation.clone(),
-        file_path: f.file_path.clone(),
-        line_number: f.line_number,
+priv fn count_of(findings: [Finding], severity: Severity) -> u64 {
+    let n: u64 = 0
+    for f in findings {
+        if f.severity == severity { n += 1 }
     }
+    n
 }
 
-/// Builds the JSON payload for `r`.
-pub fn json_payload(r: ScanReport) -> JsonReport {
-    let cats: Vec<JsonCategory> = []
-    for c in r.categories {
-        let checks: Vec<JsonCheck> = []
-        let score: u64 = 0
-        let max: u64 = 0
-        for ch in c.checks {
-            score += ch.points
-            max += ch.max_points
-            checks.push(JsonCheck {
-                name: ch.name.clone(),
-                passed: ch.passed,
-                points: ch.points,
-                max_points: ch.max_points,
-                message: ch.message.clone(),
-                applicable: ch.applicable,
-            })
+/// Percent of seen files whose contents were checked, rounded down.
+pub fn Report.percent(r: Report) -> u64 { if r.files_seen == 0 { 0 } else { r.files_checked * 100 / r.files_seen } }
+
+/// Everything except the time of the scan. `resultHash` covers exactly this.
+pub fn Report.body(r: Report) -> Vec<JsonField> {
+    let table = rule_table()
+    let d = r.decision
+    let policy = match r.policy {
+        .None => Json.Null,
+        .Some(p) => Json.Object([
+            entry("digest", .Text(p.digest.clone())), entry("fromProject", .Bool(p.from_project)),
+            entry("expiredEntries", .Int(p.expired)), entry("unusedEntries", .Int(p.unused)),
+        ]),
+    }
+    let dims: Vec<Json> = []
+    for x in d.dimensions {
+        dims.push(.Object([
+            entry("id", .Text(x.dimension.id())), entry("title", .Text(x.dimension.title())),
+            entry("weight", .Int(x.dimension.weight())), entry("earned", .Int(x.earned)), entry("possible", .Int(x.possible)),
+        ]))
+    }
+    let rules: Vec<Json> = []
+    for t in table {
+        for res in r.results {
+            if res.rule_id != t.id { continue }
+            rules.push(.Object([
+                entry("id", .Text(t.id.clone())), entry("title", .Text(t.title.clone())), entry("dimension", .Text(t.dimension.id())),
+                entry("severity", .Text(t.severity.label())), entry("points", .Int(t.points)),
+                entry("outcome", .Text(res.outcome.label())), entry("reason", .Text(res.why.clone())),
+            ]))
         }
-        cats.push(JsonCategory { name: c.name.clone(), score, max, checks })
     }
-    let findings: Vec<JsonFinding> = []
-    for f in r.findings { findings.push(json_finding(f)) }
-    JsonReport {
-        schema_version: SCHEMA_VERSION.clone(),
-        tool: TOOL_NAME.clone(),
-        tool_version: TOOL_VERSION.clone(),
-        target: r.target.clone(),
-        package_name: r.package_name.clone(),
-        toolchain_pin: r.toolchain_pin.clone(),
-        score: r.score,
-        grade: r.grade.clone(),
-        grade_label: grade_label(r.grade),
-        timestamp: r.timestamp.clone(),
-        scanned_files: r.scanned_files,
-        skipped_files: r.skipped_files,
-        severity_counts: r.severity_counts.clone(),
-        categories: cats,
-        findings,
-    }
-}
-
-/// Indented JSON report text.
-pub fn format_json(r: ScanReport) -> str fails { std.json.Bad } {
-    let compact = std.json.encode(json_payload(r))
-    std.json.format_pretty(compact)?
-}
-
-// ── SARIF 2.1.0 ──────────────────────────────────────────────────────────────
-
-@derive(std.Json)
-pub struct SarifText { pub text: str }
-
-@derive(std.Json)
-pub struct SarifRuleProps {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    pub tags: Vec<str>,
-    pub precision: str,
-    @std.Json(rename: "problem.severity") pub problem_severity: str,
-}
-
-@derive(std.Json)
-pub struct SarifRule {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    pub id: str,
-    pub name: str,
-    pub short_description: SarifText,
-    pub full_description: SarifText,
-    pub help: SarifText,
-    pub properties: SarifRuleProps,
-}
-
-@derive(std.Json)
-pub struct SarifArtifact { pub uri: str }
-
-@derive(std.Json)
-pub struct SarifRegion {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    pub start_line: u64,
-}
-
-@derive(std.Json)
-pub struct SarifPhysical {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    pub artifact_location: SarifArtifact,
-    @std.Json(omit_empty: true) pub r#region: Option<SarifRegion>,
-}
-
-@derive(std.Json)
-pub struct SarifLocation {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    pub physical_location: SarifPhysical,
-}
-
-@derive(std.Json)
-pub struct SarifResultProps {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    pub severity: str,
-    pub category: str,
-}
-
-@derive(std.Json)
-pub struct SarifResult {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    pub rule_id: str,
-    pub level: str,
-    pub message: SarifText,
-    @std.Json(omit_empty: true) pub locations: Vec<SarifLocation>,
-    pub properties: SarifResultProps,
-}
-
-@derive(std.Json)
-pub struct SarifDriver {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    pub name: str,
-    pub information_uri: str,
-    pub version: str,
-    pub rules: Vec<SarifRule>,
-}
-
-@derive(std.Json)
-pub struct SarifTool { pub driver: SarifDriver }
-
-@derive(std.Json)
-pub struct SarifRun {
-    @std.Json(rename_all: "camelCase") _json: () = (),
-    pub tool: SarifTool,
-    pub results: Vec<SarifResult>,
-}
-
-@derive(std.Json)
-pub struct SarifReport {
-    pub version: str,
-    @std.Json(rename: "$$schema") pub dollar_schema: str,
-    pub runs: Vec<SarifRun>,
-}
-
-/// SARIF `level` for a severity: error >= high, warning >= medium, else note.
-priv fn sarif_level(s: Severity) -> str {
-    if s.rank() >= Severity.High.rank() { "error" }
-    else if s.rank() >= Severity.Medium.rank() { "warning" }
-    else { "note" }
-}
-
-/// Renders the report as SARIF 2.1.0 JSON.
-pub fn format_sarif(r: ScanReport) -> str fails { std.json.Bad } {
-    // unique rules in first-seen order
-    let rules: Vec<SarifRule> = []
-    let seen: Vec<str> = []
+    let evidence: Vec<Json> = []
     for f in r.findings {
-        if seen.contains(f.rule_id) { continue }
-        seen.push(f.rule_id.clone())
-        rules.push(SarifRule {
-            id: f.rule_id.clone(),
-            name: f.title.clone(),
-            short_description: SarifText { text: f.title.clone() },
-            full_description: SarifText { text: f.description.clone() },
-            help: SarifText { text: if f.remediation.len() > 0 { f.remediation.clone() } else { "Review and remediate this finding.".clone() } },
-            properties: SarifRuleProps {
-                tags: [f.category.clone(), "native"],
-                precision: "high".clone(),
-                problem_severity: f.severity.label(),
-            },
-        })
-    }
-    let results: Vec<SarifResult> = []
-    for f in r.findings {
-        let locs: Vec<SarifLocation> = []
-        if f.file_path.len() > 0 {
-            locs.push(SarifLocation {
-                physical_location: SarifPhysical {
-                    artifact_location: SarifArtifact { uri: f.file_path.clone() },
-                    r#region: if f.line_number > 0 { .Some(SarifRegion { start_line: f.line_number }) } else { .None },
-                },
-            })
+        let fix = ""
+        for t in table {
+            if t.id == f.rule_id { fix = t.fix.clone() }
         }
-        results.push(SarifResult {
-            rule_id: f.rule_id.clone(),
-            level: sarif_level(f.severity),
-            message: SarifText { text: f.description.clone() },
-            locations: locs,
-            properties: SarifResultProps { severity: f.severity.label(), category: f.category.clone() },
-        })
+        let accepted = match f.suppression {
+            .None => Json.Null,
+            .Some(s) => Json.Object([entry("reason", .Text(s.reason.clone())), entry("owner", .Text(s.owner.clone())), entry("expires", .Text(s.expires.clone()))]),
+        }
+        evidence.push(.Object([
+            entry("id", .Text(f.fingerprint.clone())), entry("ruleId", .Text(f.rule_id.clone())), entry("severity", .Text(f.severity.label())),
+            entry("file", .Text(f.file.clone())), entry("line", if f.line == 0 { .Null } else { .Int(f.line) }),
+            entry("message", .Text(f.message.clone())), entry("remediation", .Text(fix)),
+            entry("testCode", text_or_null(f.test_reason)), entry("suppression", accepted),
+        ]))
     }
-    let payload = SarifReport {
-        version: "2.1.0".clone(),
-        dollar_schema: "https://json.schemastore.org/sarif-2.1.0.json".clone(),
-        runs: [SarifRun {
-            tool: SarifTool {
-                driver: SarifDriver {
-                    name: TOOL_NAME.clone(),
-                    information_uri: "https://github.com/hashgraph-online/blood-scanner".clone(),
-                    version: TOOL_VERSION.clone(),
-                    rules,
-                },
-            },
-            results,
-        }],
+    let gaps: Vec<Json> = []
+    for g in r.gaps {
+        gaps.push(.Object([
+            entry("reason", .Text(g.reason.label())), entry("meaning", .Text(g.reason.meaning())), entry("count", .Int(g.count)),
+            entry("required", .Bool(g.reason.required())), entry("examples", words(g.examples)),
+        ]))
     }
-    let compact = std.json.encode(payload)
-    std.json.format_pretty(compact)?
+    [
+        entry("$$schema", .Text(SCHEMA_URL.clone())),
+        entry("schemaVersion", .Text(REPORT_VERSION.clone())),
+        entry("input", .Object([
+            entry("repository", text_or_null(r.options.repository)), entry("commit", text_or_null(r.options.commit)),
+            entry("packagePath", text_or_null(r.options.package_path)), entry("treeDigest", .Text(r.tree_digest.clone())),
+            entry("toolchain", text_or_null(r.toolchain)),
+        ])),
+        entry("tool", .Object([
+            entry("name", .Text(TOOL_NAME.clone())), entry("version", .Text(TOOL_VERSION.clone())), entry("commit", text_or_null(r.options.tool_commit)),
+            entry("rulesetVersion", .Text(RULESET_VERSION.clone())), entry("rulesetDigest", .Text(r.rules_digest.clone())),
+            entry("scoreVersion", .Text(SCORE_VERSION.clone())), entry("profile", .Text(r.options.profile.label())), entry("policy", policy),
+        ])),
+        entry("decision", .Object([
+            entry("gate", .Text(d.gate.label())),
+            entry("score", match d.score { .Some(s) => Json.Int(s), .None => Json.Null }),
+            entry("grade", match d.grade { .Some(g) => Json.Text(g.clone()), .None => Json.Null }),
+            entry("confidence", .Text(d.confidence.label())), entry("reasons", words(d.reasons)), entry("dimensions", .List(dims)),
+        ])),
+        entry("severityCounts", .Object([
+            entry("critical", .Int(count_of(r.findings, .Critical))), entry("high", .Int(count_of(r.findings, .High))),
+            entry("medium", .Int(count_of(r.findings, .Medium))), entry("low", .Int(count_of(r.findings, .Low))),
+            entry("info", .Int(count_of(r.findings, .Info))),
+        ])),
+        entry("rules", .List(rules)),
+        entry("evidence", .List(evidence)),
+        entry("coverage", .Object([
+            entry("complete", .Bool(r.complete)), entry("filesSeen", .Int(r.files_seen)), entry("filesChecked", .Int(r.files_checked)),
+            entry("filesSkipped", .Int(r.files_seen - r.files_checked)), entry("percent", .Int(r.percent())), entry("gaps", .List(gaps)),
+        ])),
+    ]
+}
+
+/// SHA-256 of the canonical report without its `integrity` part.
+pub fn Report.result_hash(r: Report) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(Json.Object(r.body()).canonical())
+    "sha256:${hex_of(h.finish())}"
+}
+
+pub fn Report.json(r: Report) -> str {
+    let fields = r.body()
+    let day: u64 = 86_400_000_000_000
+    fields.push(entry("integrity", .Object([
+        entry("scannedAt", .Text(iso_utc(r.options.now_ns))), entry("expiresAt", .Text(iso_utc(r.options.now_ns + REPORT_DAYS * day))),
+        entry("resultHash", .Text(r.result_hash())),
+    ])))
+    Json.Object(fields).pretty()
 }

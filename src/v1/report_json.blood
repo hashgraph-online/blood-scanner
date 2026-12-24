@@ -1,0 +1,274 @@
+/// JSON and SARIF wire types and renderers.
+namespace blood_scanner.v1
+
+// ── Scan-result JSON (blood-scan-result.v1) ──────────────────────────────────
+
+@derive(std.Json)
+pub struct JsonFinding {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    pub rule_id: str,
+    pub severity: str,
+    pub category: str,
+    pub title: str,
+    pub description: str,
+    pub remediation: str,
+    pub file_path: str,
+    pub line_number: u64,
+}
+
+@derive(std.Json)
+pub struct JsonCheck {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    pub name: str,
+    pub passed: bool,
+    pub points: u64,
+    pub max_points: u64,
+    pub message: str,
+    pub applicable: bool,
+}
+
+@derive(std.Json)
+pub struct JsonCategory {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    pub name: str,
+    pub score: u64,
+    pub max: u64,
+    pub checks: Vec<JsonCheck>,
+}
+
+/// The serializable root payload.
+@derive(std.Json)
+pub struct JsonReport {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    @std.Json(rename: "schema_version") pub schema_version: str,
+    pub tool: str,
+    pub tool_version: str,
+    pub target: str,
+    pub package_name: str,
+    pub toolchain_pin: str,
+    pub score: u64,
+    pub grade: str,
+    pub grade_label: str,
+    pub timestamp: str,
+    pub scanned_files: u64,
+    pub skipped_files: u64,
+    pub severity_counts: SeverityCounts,
+    pub categories: Vec<JsonCategory>,
+    pub findings: Vec<JsonFinding>,
+}
+
+priv fn json_finding(f: Finding) -> JsonFinding {
+    JsonFinding {
+        rule_id: f.rule_id.clone(),
+        severity: f.severity.label(),
+        category: f.category.clone(),
+        title: f.title.clone(),
+        description: f.description.clone(),
+        remediation: f.remediation.clone(),
+        file_path: f.file_path.clone(),
+        line_number: f.line_number,
+    }
+}
+
+/// Builds the JSON payload for `r`.
+pub fn json_payload(r: ScanReport) -> JsonReport {
+    let cats: Vec<JsonCategory> = []
+    for c in r.categories {
+        let checks: Vec<JsonCheck> = []
+        let score: u64 = 0
+        let max: u64 = 0
+        for ch in c.checks {
+            score += ch.points
+            max += ch.max_points
+            checks.push(JsonCheck {
+                name: ch.name.clone(),
+                passed: ch.passed,
+                points: ch.points,
+                max_points: ch.max_points,
+                message: ch.message.clone(),
+                applicable: ch.applicable,
+            })
+        }
+        cats.push(JsonCategory { name: c.name.clone(), score, max, checks })
+    }
+    let findings: Vec<JsonFinding> = []
+    for f in r.findings { findings.push(json_finding(f)) }
+    JsonReport {
+        schema_version: SCHEMA_VERSION.clone(),
+        tool: TOOL_NAME.clone(),
+        tool_version: TOOL_VERSION.clone(),
+        target: r.target.clone(),
+        package_name: r.package_name.clone(),
+        toolchain_pin: r.toolchain_pin.clone(),
+        score: r.score,
+        grade: r.grade.clone(),
+        grade_label: grade_label(r.grade),
+        timestamp: r.timestamp.clone(),
+        scanned_files: r.scanned_files,
+        skipped_files: r.skipped_files,
+        severity_counts: r.severity_counts.clone(),
+        categories: cats,
+        findings,
+    }
+}
+
+/// Indented JSON report text.
+pub fn format_json(r: ScanReport) -> str fails { std.json.Bad } {
+    let compact = std.json.encode(json_payload(r))
+    std.json.format_pretty(compact)?
+}
+
+// ── SARIF 2.1.0 ──────────────────────────────────────────────────────────────
+
+@derive(std.Json)
+pub struct SarifText { pub text: str }
+
+@derive(std.Json)
+pub struct SarifRuleProps {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    pub tags: Vec<str>,
+    pub precision: str,
+    @std.Json(rename: "problem.severity") pub problem_severity: str,
+}
+
+@derive(std.Json)
+pub struct SarifRule {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    pub id: str,
+    pub name: str,
+    pub short_description: SarifText,
+    pub full_description: SarifText,
+    pub help: SarifText,
+    pub properties: SarifRuleProps,
+}
+
+@derive(std.Json)
+pub struct SarifArtifact { pub uri: str }
+
+@derive(std.Json)
+pub struct SarifRegion {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    pub start_line: u64,
+}
+
+@derive(std.Json)
+pub struct SarifPhysical {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    pub artifact_location: SarifArtifact,
+    @std.Json(omit_empty: true) pub r#region: Option<SarifRegion>,
+}
+
+@derive(std.Json)
+pub struct SarifLocation {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    pub physical_location: SarifPhysical,
+}
+
+@derive(std.Json)
+pub struct SarifResultProps {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    pub severity: str,
+    pub category: str,
+}
+
+@derive(std.Json)
+pub struct SarifResult {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    pub rule_id: str,
+    pub level: str,
+    pub message: SarifText,
+    @std.Json(omit_empty: true) pub locations: Vec<SarifLocation>,
+    pub properties: SarifResultProps,
+}
+
+@derive(std.Json)
+pub struct SarifDriver {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    pub name: str,
+    pub information_uri: str,
+    pub version: str,
+    pub rules: Vec<SarifRule>,
+}
+
+@derive(std.Json)
+pub struct SarifTool { pub driver: SarifDriver }
+
+@derive(std.Json)
+pub struct SarifRun {
+    @std.Json(rename_all: "camelCase") _json: () = (),
+    pub tool: SarifTool,
+    pub results: Vec<SarifResult>,
+}
+
+@derive(std.Json)
+pub struct SarifReport {
+    pub version: str,
+    @std.Json(rename: "$$schema") pub dollar_schema: str,
+    pub runs: Vec<SarifRun>,
+}
+
+/// SARIF `level` for a severity: error >= high, warning >= medium, else note.
+priv fn sarif_level(s: Severity) -> str {
+    if s.rank() >= Severity.High.rank() { "error" }
+    else if s.rank() >= Severity.Medium.rank() { "warning" }
+    else { "note" }
+}
+
+/// Renders the report as SARIF 2.1.0 JSON.
+pub fn format_sarif(r: ScanReport) -> str fails { std.json.Bad } {
+    // unique rules in first-seen order
+    let rules: Vec<SarifRule> = []
+    let seen: Vec<str> = []
+    for f in r.findings {
+        if seen.contains(f.rule_id) { continue }
+        seen.push(f.rule_id.clone())
+        rules.push(SarifRule {
+            id: f.rule_id.clone(),
+            name: f.title.clone(),
+            short_description: SarifText { text: f.title.clone() },
+            full_description: SarifText { text: f.description.clone() },
+            help: SarifText { text: if f.remediation.len() > 0 { f.remediation.clone() } else { "Review and remediate this finding.".clone() } },
+            properties: SarifRuleProps {
+                tags: [f.category.clone(), "native"],
+                precision: "high".clone(),
+                problem_severity: f.severity.label(),
+            },
+        })
+    }
+    let results: Vec<SarifResult> = []
+    for f in r.findings {
+        let locs: Vec<SarifLocation> = []
+        if f.file_path.len() > 0 {
+            locs.push(SarifLocation {
+                physical_location: SarifPhysical {
+                    artifact_location: SarifArtifact { uri: f.file_path.clone() },
+                    r#region: if f.line_number > 0 { .Some(SarifRegion { start_line: f.line_number }) } else { .None },
+                },
+            })
+        }
+        results.push(SarifResult {
+            rule_id: f.rule_id.clone(),
+            level: sarif_level(f.severity),
+            message: SarifText { text: f.description.clone() },
+            locations: locs,
+            properties: SarifResultProps { severity: f.severity.label(), category: f.category.clone() },
+        })
+    }
+    let payload = SarifReport {
+        version: "2.1.0".clone(),
+        dollar_schema: "https://json.schemastore.org/sarif-2.1.0.json".clone(),
+        runs: [SarifRun {
+            tool: SarifTool {
+                driver: SarifDriver {
+                    name: TOOL_NAME.clone(),
+                    information_uri: "https://github.com/hashgraph-online/blood-scanner".clone(),
+                    version: TOOL_VERSION.clone(),
+                    rules,
+                },
+            },
+            results,
+        }],
+    }
+    let compact = std.json.encode(payload)
+    std.json.format_pretty(compact)?
+}

@@ -1,0 +1,132 @@
+/// JSON output with one fixed byte form, so the same report hashes the same on every system.
+namespace blood_scanner
+
+pub enum Json {
+    Null,
+    Bool(bool),
+    Int(u64),
+    Text(str),
+    List(Vec<Json>),
+    Object(Vec<JsonField>),
+}
+
+pub struct JsonField {
+    pub name: str,
+    pub value: Json,
+}
+
+pub fn entry(name: str, move value: Json) -> JsonField { JsonField { name: name.clone(), value } }
+
+pub fn text_or_null(s: str) -> Json { if s.is_empty() { .Null } else { .Text(s.clone()) } }
+
+/// The same escapes as `JSON.stringify` in JavaScript.
+priv fn push_quoted(mut out: str, s: str) {
+    out.push("\"")
+    for c in s.chars() {
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c == 8 { out.push("\\b") }
+        else if c == 12 { out.push("\\f") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else if c < 32 {
+            out.push("\\u00")
+            out.push(hex_of([c.to_u8()]))
+        }
+        else { out.push_scalar(c) }
+    }
+    out.push("\"")
+}
+
+/// Compact, with object names sorted. This is what `resultHash` covers.
+pub fn Json.canonical(j: Json) -> str {
+    let out = ""
+    j.push_canonical(mut out)
+    out
+}
+
+priv fn Json.push_canonical(j: Json, mut out: str) {
+    match j {
+        .List(items) => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                items[i].push_canonical(mut out)
+            }
+            out.push("]")
+        },
+        .Object(fields) => {
+            let order: Vec<(str, u64)> = []
+            for i in 0..fields.len() { order.push((fields[i].name.clone(), i)) }
+            order.sort_by_key(|o| o.0.clone())
+            out.push("{")
+            for i in 0..order.len() {
+                if i > 0 { out.push(",") }
+                push_quoted(mut out, order[i].0)
+                out.push(":")
+                fields[order[i].1].value.push_canonical(mut out)
+            }
+            out.push("}")
+        },
+        _ => j.push_scalar(mut out),
+    }
+}
+
+priv fn Json.push_scalar(j: Json, mut out: str) {
+    match j {
+        .Null => out.push("null"),
+        .Bool(b) => out.push(if b { "true" } else { "false" }),
+        .Int(n) => std.text.push_u64(mut out, n),
+        .Text(s) => push_quoted(mut out, s),
+        _ => (),
+    }
+}
+
+/// Two-space indentation, names in the order they were added.
+pub fn Json.pretty(j: Json) -> str {
+    let out = ""
+    j.push_pretty(mut out, 0)
+    out
+}
+
+priv fn new_line(mut out: str, depth: u64) {
+    out.push("\n")
+    for _ in 0..depth { out.push("  ") }
+}
+
+priv fn Json.push_pretty(j: Json, mut out: str, depth: u64) {
+    match j {
+        .List(items) => {
+            if items.is_empty() {
+                out.push("[]")
+                return
+            }
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                new_line(mut out, depth + 1)
+                items[i].push_pretty(mut out, depth + 1)
+            }
+            new_line(mut out, depth)
+            out.push("]")
+        },
+        .Object(fields) => {
+            if fields.is_empty() {
+                out.push("{}")
+                return
+            }
+            out.push("{")
+            for i in 0..fields.len() {
+                if i > 0 { out.push(",") }
+                new_line(mut out, depth + 1)
+                push_quoted(mut out, fields[i].name)
+                out.push(": ")
+                fields[i].value.push_pretty(mut out, depth + 1)
+            }
+            new_line(mut out, depth)
+            out.push("}")
+        },
+        _ => j.push_scalar(mut out),
+    }
+}

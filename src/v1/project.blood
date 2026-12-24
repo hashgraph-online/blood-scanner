@@ -1,5 +1,5 @@
 /// Scanning a folder on disk: reads the snapshot and the enclosing workspace, then scores.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 /// Walks upward from the scan target for an enclosing workspace root, bounded
 /// to three levels. Returns the parent workspace's toolchain pin and whether

@@ -1,0 +1,50 @@
+namespace blood_scanner
+
+test "comments and string contents are not code" {
+    let s = split_layers("let a = 1 // std.Unsafe here\nlet b = \"std.Unsafe\"\nlet c = std.Unsafe.x()\n")
+    assert !s.malformed
+    assert s.code.count("std.Unsafe") == 1
+    assert s.text.count("std.Unsafe") == 1
+    let idx = LineIndex.of(s.code)
+    assert idx.line(s.code.find("std.Unsafe")?) == 3
+}
+
+test "code inside an interpolation stays code" {
+    let s = split_layers(r#"let a = "x ${std.Unsafe.y("in ${ z } text")} std.tail""#)
+    assert !s.malformed
+    assert s.code.contains("std.Unsafe.y(")
+    assert s.code.contains(" z ")
+    assert !s.code.contains("std.tail")
+    assert !s.code.contains("in ")
+}
+
+test "raw, block, byte and character literals" {
+    let raw = split_layers("let a = r#\"std.One \" // no\"# ; std.Two\n")
+    assert !raw.malformed && !raw.code.contains("std.One") && raw.code.contains("std.Two")
+    let block = split_layers("let a = \"\"\"\n  say \"\"\" std.One\n  \"\"\"\nstd.Two\n")
+    assert !block.malformed && !block.code.contains("std.One") && block.code.contains("std.Two")
+    let quote = split_layers("let q = '\"'\nstd.Two // '\n")
+    assert !quote.malformed && quote.code.contains("std.Two")
+    let name = split_layers("let r#type = 1\nstd.Two\n")
+    assert !name.malformed && name.code.contains("std.Two")
+}
+
+test "broken quoting never hides code" {
+    let s = split_layers("let a = \"open\nstd.Unsafe.x()\n")
+    assert s.malformed
+    assert s.code.contains("std.Unsafe")
+}
+
+test "layers keep every offset" {
+    let src = "// é\nlet a = \"é $${b}\" + 'é'\nend"
+    let s = split_layers(src)
+    assert s.code.len() == src.len() && s.text.len() == src.len()
+    assert s.code.find("end")? == src.find("end")?
+}
+
+test "test blocks are found by the keyword, not by a mention" {
+    let s = split_layers("fn a() {}\ntest \"x { y\" {\n  if a { b }\n}\nfn latest() {}\n")
+    assert s.tests.len() == 1
+    assert inside(s.tests, s.code.find("if a")?)
+    assert !inside(s.tests, s.code.find("latest")?)
+}

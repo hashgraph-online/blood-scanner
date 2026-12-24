@@ -1,336 +1,204 @@
-/// Textual parsing of `package.blood` / `workspace.blood` manifests. Manifests are
-/// data-in-Blood, not JSON, so this is a tolerant brace-matching reader that
-/// extracts the fields the checks need without evaluating anything.
+/// `package.blood` and `workspace.blood`, reduced to what the rules look at.
 namespace blood_scanner
 
-/// One `Dep { ... }` block, reduced to the fields checks care about.
-pub struct DepInfo {
+pub enum DepSource {
+    /// Another member of the same workspace, or a package the toolchain ships.
+    Local,
+    Toolchain,
+    Path,
+    Git,
+    Unknown,
+}
+
+pub struct Dep {
     pub name: str,
-    /// `.Blood`, `.Git`, `.Path`, or "unknown"/unset (workspace member by name).
-    pub source: str,
-    /// For `.Git` deps: `tag`, `branch`, `rev`, or "" when unpinned.
-    pub git_ref_kind: str,
-    /// Raw caps text inside `caps: [...]`, or "" when absent (means unrestricted).
-    pub caps: str = "",
+    pub source: DepSource,
+    pub url: str = "",
+    /// `tag`, `rev`, `branch`, or "" when a Git source names none of them.
+    pub ref_kind: str = "",
+    pub ref_value: str = "",
+    pub path: str = "",
+    pub hash: str = "",
+    /// `.None` when the manifest leaves `caps` out.
+    pub caps: Option<Vec<str>> = .None,
     pub allow_ffi: bool = false,
+    pub callbacks: Vec<str> = [],
+    pub only_tests: bool = false,
+    pub line: u64,
 }
 
-/// The parsed manifest picture used by all manifest checks.
-pub struct ManifestInfo {
-    pub present: bool = false,
-    /// `Package {` with a `name:` key was found.
-    pub parseable: bool = false,
-    pub name: str = "",
-    pub version: str = "",
-    pub toolchain: str = "",
-    pub entry: str = "",
-    pub deps: Vec<DepInfo> = [],
-    /// `workspace.blood` exists alongside or instead of a package manifest.
-    pub workspace_present: bool = false,
-    /// `toolchain:` found in workspace.blood when present — in the scan root or,
-    /// for scans of a workspace member, in the parent workspace root.
-    pub workspace_toolchain: str = "",
-    /// True when the scanned directory sits inside a parent workspace: the
-    /// workspace root then owns toolchain pinning and the lockfile, so member
-    /// scans must not fail for missing per-directory equivalents.
-    pub workspace_member: bool = false,
-    /// `ffi`, `allow_ffi`, `allow_callbacks` fields seen on the package itself.
-    pub self_ffi: bool = false,
+pub struct Grant {
+    pub via: Vec<str>,
+    pub caps: Vec<str>,
+    pub allow_ffi: bool,
+    pub line: u64,
 }
 
-/// Byte offset of the first char of `text` at or after `from` that is not
-/// whitespace or inside a `//` line comment.
-priv fn skip_ws_comments(text: str, at: u64) -> u64 {
-    let from = at
-    while from < text.len() {
-        let b = text.byte(from)
-        if b == 32 || b == 9 || b == 10 || b == 13 {
-            from += 1
-            continue
-        }
-        if b == '/' && from + 1 < text.len() && text.byte(from + 1) == '/' {
-            // skip the line comment
-            while from < text.len() && text.byte(from) != 10 { from += 1 }
-            continue
-        }
-        break
+pub struct Batch {
+    pub name: str,
+    pub is_test: bool,
+    pub include: Vec<str>,
+    pub exclude: Vec<str>,
+}
+
+pub struct Manifest {
+    /// Path of the `package.blood` itself.
+    pub path: str,
+    /// Folder holding it, "" for the scan root.
+    pub dir: str,
+    pub name: str,
+    pub version: str,
+    pub toolchain: str,
+    pub entry: str,
+    pub src: str,
+    pub caps: Option<Vec<str>>,
+    pub deps: Vec<Dep>,
+    pub grants: Vec<Grant>,
+    pub ffi_symbols: Vec<str>,
+    pub ffi_line: u64,
+    pub batches: Option<Vec<Batch>>,
+}
+
+pub struct Workspace {
+    pub members: Vec<str>,
+    pub toolchain: str,
+    pub grants: Vec<Grant>,
+}
+
+priv fn read_dep(d: Data, only_tests: bool) -> Dep {
+    let dep = Dep { name: d.string("name"), source: .Local, line: d.line, only_tests }
+    dep.caps = d.words("caps")
+    dep.allow_ffi = d.flag("allow_ffi")
+    dep.callbacks = d.words("allow_callbacks") ?? []
+    let .Some(source) = d.field("source") else { return dep }
+    dep.source = match source.text {
+        ".Blood" => .Toolchain,
+        ".Git" => .Git,
+        ".Path" => .Path,
+        _ => .Unknown,
     }
-    from
-}
-
-/// Whether `text` matches `word` at `at` with non-identifier edges.
-priv fn word_at(text: str, at: u64, word: str) -> bool {
-    if at + word.len() > text.len() { return false }
-    if text[at..at + word.len()] != word { return false }
-    if at > 0 && is_ident_byte(text.byte(at - 1)) { return false }
-    if at + word.len() < text.len() && is_ident_byte(text.byte(at + word.len())) { return false }
-    true
-}
-
-/// ASCII identifier bytes.
-priv fn is_ident_byte(b: u8) -> bool {
-    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
-}
-
-/// Finds `key:` at top level of `text` (depth 0) and returns the byte offset right
-/// after the colon, or `.None`. Only scans the depth-0 layer: nested matches don't count.
-priv fn top_level_key(text: str, key: str) -> Option<u64> {
-    let depth: u64 = 0
-    let i: u64 = 0
-    while i < text.len() {
-        let b = text.byte(i)
-        if b == '"' {
-            // skip a string literal
-            i += 1
-            while i < text.len() && text.byte(i) != '"' {
-                if text.byte(i) == 92 { i += 1 }
-                i += 1
-            }
-            i += 1
-            continue
-        }
-        if b == '/' && i + 1 < text.len() && text.byte(i + 1) == '/' {
-            while i < text.len() && text.byte(i) != 10 { i += 1 }
-            continue
-        }
-        if b == '{' || b == '[' || b == '(' { depth += 1; i += 1; continue }
-        if b == '}' || b == ']' || b == ')' { if depth > 0 { depth -= 1 }; i += 1; continue }
-        if depth == 1 && word_at(text, i, key) {
-            let j = skip_ws_comments(text, i + key.len())
-            if j < text.len() && text.byte(j) == ':' {
-                return .Some(j + 1)
-            }
-        }
-        i += 1
-    }
-    .None
-}
-
-/// Reads a `"..."` string literal starting at `at` (after ws). Returns its content or "".
-priv fn read_string(text: str, at: u64) -> str {
-    let i = skip_ws_comments(text, at)
-    if i >= text.len() || text.byte(i) != '"' { return "" }
-    i += 1
-    let start = i
-    while i < text.len() && text.byte(i) != '"' {
-        if text.byte(i) == 92 { i += 1 }
-        i += 1
-    }
-    text[start..std.num.min(i, text.len())].clone()
-}
-
-/// Reads an ident/`.Dotted` token starting at `at`.
-priv fn read_token(text: str, at: u64) -> str {
-    let i = skip_ws_comments(text, at)
-    let start = i
-    while i < text.len() && (is_ident_byte(text.byte(i)) || text.byte(i) == '.') { i += 1 }
-    text[start..i].clone()
-}
-
-/// Byte offset just past the matching `}` for the `{` that opens at or after `at`
-/// (skipping strings and line comments), or text.len().
-priv fn block_end(text: str, at: u64) -> u64 {
-    let i = skip_ws_comments(text, at)
-    if i >= text.len() || text.byte(i) != '{' { return i }
-    let depth: u64 = 0
-    while i < text.len() {
-        let b = text.byte(i)
-        if b == '"' {
-            i += 1
-            while i < text.len() && text.byte(i) != '"' {
-                if text.byte(i) == 92 { i += 1 }
-                i += 1
-            }
-            i += 1
-            continue
-        }
-        if b == '/' && i + 1 < text.len() && text.byte(i + 1) == '/' {
-            while i < text.len() && text.byte(i) != 10 { i += 1 }
-            continue
-        }
-        if b == '{' { depth += 1; i += 1; continue }
-        if b == '}' {
-            depth -= 1
-            i += 1
-            if depth == 0 { return i }
-            continue
-        }
-        i += 1
-    }
-    i
-}
-
-/// All `Dep { ... }` block bodies (between the braces) found in `text`.
-priv fn dep_bodies(text: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let i: u64 = 0
-    loop {
-        let hit = try { text.find_from("Dep", i)? } catch { _ => break }
-        if !word_at(text, hit, "Dep") { i = hit + 3; continue }
-        let j = skip_ws_comments(text, hit + 3)
-        if j >= text.len() || text.byte(j) != '{' { i = hit + 3; continue }
-        let end = block_end(text, j)
-        out.push(text[j + 1..std.num.min(end, text.len())].clone())
-        i = end
-    }
-    out
-}
-
-/// Whether `body` (a Dep-block interior) declares `key:` anywhere at its top level.
-/// `body` content is inside braces, so keys are at depth 0 here.
-priv fn body_key(body: str, key: str) -> Option<u64> {
-    let depth: u64 = 0
-    let i: u64 = 0
-    while i < body.len() {
-        let b = body.byte(i)
-        if b == '"' {
-            i += 1
-            while i < body.len() && body.byte(i) != '"' {
-                if body.byte(i) == 92 { i += 1 }
-                i += 1
-            }
-            i += 1
-            continue
-        }
-        if b == '{' || b == '[' || b == '(' { depth += 1; i += 1; continue }
-        if b == '}' || b == ']' || b == ')' { if depth > 0 { depth -= 1 }; i += 1; continue }
-        if depth == 0 && word_at(body, i, key) {
-            let j = skip_ws_comments(body, i + key.len())
-            if j < body.len() && body.byte(j) == ':' {
-                return .Some(j + 1)
-            }
-        }
-        i += 1
-    }
-    .None
-}
-
-/// Text of the `[...]` bracket body after `key:` inside a Dep block, or "".
-priv fn body_list(body: str, key: str) -> str {
-    match body_key(body, key) {
-        .Some(at) => {
-            let i = skip_ws_comments(body, at)
-            if i < body.len() && body.byte(i) == '[' {
-                let depth: u64 = 1
-                let j = i + 1
-                while j < body.len() && depth > 0 {
-                    let b = body.byte(j)
-                    if b == '[' { depth += 1 } else if b == ']' { depth -= 1 }
-                    j += 1
-                }
-                body[i + 1..j - 1].clone()
-            } else {
-                ""
-            }
-        },
-        .None => "",
-    }
-}
-
-/// Parses one Dep body into a DepInfo.
-priv fn parse_dep(body: str) -> DepInfo {
-    let dep = DepInfo { name: "", source: "", git_ref_kind: "" }
-    match body_key(body, "name") {
-        .Some(at) => dep.name = read_string(body, at),
-        .None => (),
-    }
-    match body_key(body, "source") {
-        .Some(at) => {
-            let tok = read_token(body, at)
-            if tok.starts_with(".Git") {
-                dep.source = ".Git"
-            } else if tok.starts_with(".Blood") {
-                dep.source = ".Blood"
-            } else if tok.starts_with(".Path") {
-                dep.source = ".Path"
-            } else {
-                dep.source = tok.clone()
-            }
-        },
-        .None => dep.source = "",
-    }
-    dep.caps = body_list(body, "caps")
-    dep.allow_ffi = body_key(body, "allow_ffi") is .Some(_) || body_key(body, "allow_callbacks") is .Some(_)
-    if dep.source == ".Git" {
-        // look inside the .Git { ... } block for tag/branch/rev
-        match body_key(body, "source") {
-            .Some(at) => {
-                let gb = dep_git_body(body, at)
-                if body_key(gb, "rev") is .Some(_) { dep.git_ref_kind = "rev" }
-                else if body_key(gb, "tag") is .Some(_) { dep.git_ref_kind = "tag" }
-                else if body_key(gb, "branch") is .Some(_) { dep.git_ref_kind = "branch" }
-            },
-            .None => (),
+    dep.url = source.string("url")
+    dep.path = source.string("path")
+    dep.hash = source.string("hash")
+    for kind in ["rev", "tag", "branch"] {
+        let value = source.string(kind)
+        if !value.is_empty() && dep.ref_kind.is_empty() {
+            dep.ref_kind = kind.clone()
+            dep.ref_value = value
         }
     }
     dep
 }
 
-/// The `{ ... }` body following `.Git` inside `body` starting after `at`.
-priv fn dep_git_body(body: str, at: u64) -> str {
-    let i = skip_ws_comments(body, at)
-    // expect `.Git` then `{`
-    if i + 4 < body.len() && body[i..i + 4] == ".Git" {
-        let j = skip_ws_comments(body, i + 4)
-        if j < body.len() && body.byte(j) == '{' {
-            let end = block_end(body, j)
-            return body[j + 1..std.num.min(end, body.len())].clone()
+priv fn read_grants(root: Data) -> Vec<Grant> {
+    let out: Vec<Grant> = []
+    if root.field("grants") is .Some(list) {
+        for g in list.items {
+            out.push(Grant { via: g.words("via") ?? [], caps: g.words("caps") ?? [], allow_ffi: g.flag("allow_ffi"), line: g.line })
         }
     }
-    ""
+    out
 }
 
-/// Parses `package.blood` text into a ManifestInfo.
-pub fn parse_package(text: str) -> ManifestInfo {
-    let info = ManifestInfo { present: true }
-    if !(text.contains("Package") && text.contains("{")) {
-        return info
+/// Reads one `package.blood`.
+pub fn read_manifest(path: str, source: str) -> Manifest fails { DataRefused } {
+    let root = read_data(source)?
+    if root.text != "Package" { fail DataRefused { line: root.line, why: "expected `Package { ... }`" } }
+    let deps: Vec<Dep> = []
+    if root.field("deps") is .Some(list) {
+        for d in list.items { deps.push(read_dep(d, false)) }
     }
-    match top_level_key(text, "name") {
-        .Some(at) => { info.name = read_string(text, at); info.parseable = info.name.len() > 0 },
-        .None => (),
+    if root.field("test_deps") is .Some(list) {
+        for d in list.items { deps.push(read_dep(d, true)) }
     }
-    match top_level_key(text, "version") {
-        .Some(at) => info.version = read_string(text, at),
-        .None => (),
+    let batches: Option<Vec<Batch>> = .None
+    if root.field("batches") is .Some(list) {
+        let found: Vec<Batch> = []
+        for b in list.items {
+            let marks = b.words("marks") ?? []
+            found.push(Batch {
+                name: b.string("name"),
+                is_test: marks.contains(".Test"),
+                include: b.words("include") ?? [],
+                exclude: b.words("exclude") ?? [],
+            })
+        }
+        batches = .Some(found)
     }
-    match top_level_key(text, "toolchain") {
-        .Some(at) => info.toolchain = read_string(text, at),
-        .None => (),
+    let symbols: Vec<str> = []
+    if root.field("ffi") is .Some(f) { symbols = f.words("symbols") ?? [] }
+    Manifest {
+        path: path.clone(),
+        dir: dir_name(path),
+        name: root.string("name"),
+        version: root.string("version"),
+        toolchain: root.string("toolchain"),
+        entry: root.string("entry"),
+        src: root.string("src"),
+        caps: root.words("caps"),
+        deps,
+        grants: read_grants(root),
+        ffi_symbols: symbols,
+        ffi_line: if root.field("ffi") is .Some(_) { root.line_of("ffi") } else { 0 },
+        batches,
     }
-    match top_level_key(text, "entry") {
-        .Some(at) => info.entry = read_string(text, at),
-        .None => (),
-    }
-    info.self_ffi = top_level_key(text, "ffi") is .Some(_)
-        || top_level_key(text, "allow_ffi") is .Some(_)
-        || top_level_key(text, "allow_callbacks") is .Some(_)
-    for body in dep_bodies(text) {
-        info.deps.push(parse_dep(body))
-    }
-    info
 }
 
-/// Reads just the `toolchain:` pin from a `workspace.blood` text, or "".
-pub fn workspace_toolchain(text: str) -> str {
-    match top_level_key(text, "toolchain") {
-        .Some(at) => read_string(text, at),
-        .None => "",
+pub fn read_workspace(source: str) -> Workspace fails { DataRefused } {
+    let root = read_data(source)?
+    if root.text != "Workspace" { fail DataRefused { line: root.line, why: "expected `Workspace { ... }`" } }
+    Workspace {
+        members: root.words("members") ?? [],
+        toolchain: root.string("toolchain"),
+        grants: read_grants(root),
     }
 }
 
-/// Assembles manifest info from the snapshot: package.blood plus workspace.blood.
-pub fn manifest_of(snap: Snapshot) -> ManifestInfo {
-    let info = match file_at(snap, "package.blood") {
-        .Some(f) => parse_package(f.text),
-        .None => ManifestInfo {},
+/// Matches a `/`-separated path against a pattern where `*` stays inside one name and `**`
+/// spans any number of them.
+pub fn glob_match(pattern: str, path: str) -> bool {
+    let want = pattern.split("/")
+    let have = path.split("/")
+    // One row per pattern part: which path positions the parts so far can reach.
+    let reach: Vec<bool> = [true]
+    for _ in 0..have.len() { reach.push(false) }
+    for part in want {
+        let next: Vec<bool> = []
+        for _ in 0..have.len() + 1 { next.push(false) }
+        for i in 0..have.len() + 1 {
+            if part == "**" {
+                next[i] = reach[i] || (i > 0 && next[i - 1])
+            } else if i > 0 && reach[i - 1] && name_match(part, have[i - 1]) {
+                next[i] = true
+            }
+        }
+        reach = next
     }
-    match file_at(snap, "workspace.blood") {
-        .Some(w) => {
-            info.workspace_present = true
-            info.workspace_toolchain = workspace_toolchain(w.text)
-        },
-        .None => (),
+    reach[have.len()]
+}
+
+/// `*` inside one name, in time proportional to pattern length times name length.
+priv fn name_match(pattern: str, name: str) -> bool {
+    let p: u64 = 0
+    let n: u64 = 0
+    let star: Option<u64> = .None
+    let resume: u64 = 0
+    while n < name.len() {
+        if p < pattern.len() && pattern.byte(p) == '*' {
+            star = .Some(p)
+            resume = n
+            p += 1
+        } else if p < pattern.len() && pattern.byte(p) == name.byte(n) {
+            p += 1
+            n += 1
+        } else if star is .Some(s) {
+            p = s + 1
+            resume += 1
+            n = resume
+        } else {
+            return false
+        }
     }
-    info
+    while p < pattern.len() && pattern.byte(p) == '*' { p += 1 }
+    p == pattern.len()
 }

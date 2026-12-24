@@ -18,14 +18,15 @@ blood test                 # the whole suite
 If the PR touches public-facing output, run the self-scan:
 
 ```sh
-blood build blood_scanner_cli.main -o ./blood-scanner
-./blood-scanner scan . --baseline .blood-scanner-baseline
+blood build blood_scanner_cli.main --release -o ./blood-scanner
+./blood-scanner scan .
 ```
 
 ## Rules of the road
 
 - All implementation is Blood (`*.blood`) — no new shell/python tooling in this repo.
 - Keep `*.exe`, `*.dll`, `.blood/` stores and other build outputs out of git (`.gitignore` covers them).
-- Checks are pure over the `Snapshot`: no `needs` on check functions, no reading the filesystem during scoring — scan inputs only in `snapshot.blood`/`scan.blood`.
-- New findings get a `RULE_ID` in `SCREAMING_SNAKE` plus a category that matches an existing category name.
+- Only `collect.blood` reads files. Rules work on the snapshot and need no capabilities.
+- A new rule goes in `rule_table()` in `rules.blood` with a severity, a reason and a fix, plus a test that finds the problem and one that does not. Then raise `RULESET_VERSION`; a test fails until you do.
+- `src/v1/` is the old report format. It is frozen, so do not change it.
 - Tests: `*_tests.blood` next to the code; fixture secrets in tests must be obviously fake (doc-example values).

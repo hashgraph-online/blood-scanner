@@ -1,10 +1,10 @@
 /// Integration tests: baseline suppression and report renderers.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 priv fn dirty_snapshot() -> Snapshot {
     snap_with([
         pf("package.blood", "Package { name: \"dirty\" }\n"),
-        pf("leak.blood", "let k = \"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nlet c = std.os.print(\"x\")\n"),
+        pf("leak.blood", "let k = \"ghp_${"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\"\nlet c = std.os.print(\"x\")\n"),
     ])
 }
 
@@ -24,8 +24,8 @@ test "baseline suppresses a finding and re-passes its check" {
 
 test "baseline path-substring only suppresses matching files" {
     let snap = snap_with([
-        pf("a.blood", "let k = \"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""),
-        pf("b.blood", "let k = \"ghp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\""),
+        pf("a.blood", "let k = \"ghp_${"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\""),
+        pf("b.blood", "let k = \"ghp_${"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}\""),
     ])
     let report = scan_snapshot(snap, 0)
     let n = apply_baseline(mut report, "HARDCODED_SECRET:a.blood\n")

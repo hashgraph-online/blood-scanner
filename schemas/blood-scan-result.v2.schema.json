@@ -1,0 +1,557 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/hashgraph-online/blood-scanner/main/schemas/blood-scan-result.v2.schema.json",
+  "title": "Blood scan result, version 2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "schemaVersion",
+    "input",
+    "tool",
+    "decision",
+    "severityCounts",
+    "rules",
+    "evidence",
+    "coverage",
+    "integrity"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schemaVersion": {
+      "const": "blood-scan-result.v2"
+    },
+    "input": {
+      "description": "What was scanned. Repository, commit and packagePath are what the caller said, not something the scanner found.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "commit",
+        "packagePath",
+        "treeDigest",
+        "toolchain"
+      ],
+      "properties": {
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^https://"
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "packagePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "treeDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "toolchain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "commit",
+        "rulesetVersion",
+        "rulesetDigest",
+        "scoreVersion",
+        "profile",
+        "policy"
+      ],
+      "properties": {
+        "name": {
+          "const": "blood-scanner"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "rulesetVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rulesetDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "scoreVersion": {
+          "const": "blood-scan-score.v2"
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "default",
+            "first-party"
+          ]
+        },
+        "policy": {
+          "description": "The file of accepted findings, when one was used.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "digest",
+            "fromProject",
+            "expiredEntries",
+            "unusedEntries"
+          ],
+          "properties": {
+            "digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "fromProject": {
+              "type": "boolean"
+            },
+            "expiredEntries": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unusedEntries": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "gate",
+        "score",
+        "grade",
+        "confidence",
+        "reasons",
+        "dimensions"
+      ],
+      "properties": {
+        "gate": {
+          "type": "string",
+          "enum": [
+            "clear",
+            "review",
+            "blocked",
+            "unknown"
+          ]
+        },
+        "score": {
+          "description": "0 to 100. Null when nothing applied or the scan is partial.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "grade": {
+          "enum": [
+            "A",
+            "B",
+            "C",
+            "D",
+            "F",
+            null
+          ]
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title",
+              "weight",
+              "earned",
+              "possible"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "enum": [
+                  "security",
+                  "conformance",
+                  "provenance",
+                  "authority",
+                  "maintenance",
+                  "transparency"
+                ]
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "weight": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "earned": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "possible": {
+                "description": "0 when no rule in this part applies. The part is then left out of the score.",
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "minItems": 6,
+          "maxItems": 6
+        }
+      }
+    },
+    "severityCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ],
+      "properties": {
+        "critical": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "high": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "medium": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "low": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "info": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "dimension",
+          "severity",
+          "points",
+          "outcome",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]+$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "dimension": {
+            "type": "string",
+            "enum": [
+              "security",
+              "conformance",
+              "provenance",
+              "authority",
+              "maintenance",
+              "transparency"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "info"
+            ]
+          },
+          "points": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "not-applicable",
+              "not-run"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "ruleId",
+          "severity",
+          "file",
+          "line",
+          "message",
+          "remediation",
+          "testCode",
+          "suppression"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "ruleId": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]+$"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "info"
+            ]
+          },
+          "file": {
+            "description": "Path from the scanned folder.",
+            "type": "string",
+            "minLength": 1
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "remediation": {
+            "type": "string",
+            "minLength": 1
+          },
+          "testCode": {
+            "description": "Why this counts as test code, or null.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "suppression": {
+            "description": "An accepted finding. It still counts in the score.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "reason",
+              "owner",
+              "expires"
+            ],
+            "properties": {
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "owner": {
+                "type": "string",
+                "minLength": 1
+              },
+              "expires": {
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "complete",
+        "filesSeen",
+        "filesChecked",
+        "filesSkipped",
+        "percent",
+        "gaps"
+      ],
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "filesSeen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "filesChecked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "filesSkipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "percent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "reason",
+              "meaning",
+              "count",
+              "required",
+              "examples"
+            ],
+            "properties": {
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "unreadable-folder",
+                  "unreadable-file",
+                  "depth-limit",
+                  "file-limit",
+                  "large-source",
+                  "large-file",
+                  "source-not-text",
+                  "not-text",
+                  "binary-file",
+                  "link",
+                  "outside-link",
+                  "special-file",
+                  "ignored-folder",
+                  "package-store",
+                  "unread-manifest",
+                  "unread-workflow"
+                ]
+              },
+              "meaning": {
+                "type": "string",
+                "minLength": 1
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "examples": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "maxItems": 10
+              }
+            }
+          }
+        }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scannedAt",
+        "expiresAt",
+        "resultHash"
+      ],
+      "properties": {
+        "scannedAt": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "expiresAt": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "resultHash": {
+          "description": "SHA-256 of this report without `integrity`: keys sorted, no spaces, UTF-8.",
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

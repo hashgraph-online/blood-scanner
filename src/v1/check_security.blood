@@ -1,6 +1,6 @@
 /// Security checks: secrets, native FFI boundaries, unaudited crypto/TLS,
 /// process execution, shell wrappers, and encoded blobs.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 /// All compiled pattern tables the security checks need, built once per scan.
 pub struct SecurityPats {

@@ -1,0 +1,294 @@
+/// Checks GitHub workflows and action files. They are parsed as YAML, so quoting, layout and
+/// comments cannot hide or invent a match.
+namespace blood_scanner
+
+/// One scalar in a YAML file, with the keys that lead to it joined by `/`.
+pub struct YamlLeaf {
+    pub path: Vec<str>,
+    pub value: str,
+    pub line: u64,
+}
+
+pub struct YamlRefused {
+    pub line: u64,
+    pub why: str,
+}
+
+pub const MAX_YAML_LEAVES: u64 = 100_000
+
+priv struct YamlWalk {
+    leaves: Vec<YamlLeaf>,
+    /// Search position in the file, so repeated values resolve in reading order.
+    cursor: u64 = 0,
+    visits: u64 = 0,
+}
+
+/// The parsed value of `file`, flattened. Aliases are followed; merge keys (`<<`) land on the
+/// parent.
+pub fn read_yaml(file: str) -> Vec<YamlLeaf> fails { YamlRefused } {
+    let options = yaml.Options {
+        max_depth: 64, max_nodes: 200_000, max_alias_expansions: 1_000, max_decoded_bytes: 8_388_608,
+        max_input_bytes: MAX_TEXT_BYTES,
+    }
+    let doc = try { yaml.Doc.parse_all_with(file, options)? } catch {
+        yaml.Error { line, msg, .. } => fail YamlRefused { line, why: msg },
+    }
+    let w = YamlWalk { leaves: [] }
+    let index = LineIndex.of(file)
+    for i in 0..doc.doc_count() {
+        if doc.doc_root(i) is .Some(root) { w.visit(doc, file, index, root, [], 0)? }
+    }
+    w.leaves
+}
+
+priv fn YamlWalk.visit(mut w: YamlWalk, doc: yaml.Doc, file: str, index: LineIndex, id: yaml.NodeId, path: Vec<str>, depth: u64) fails { YamlRefused } {
+    w.visits += 1
+    if depth > 80 || w.visits > MAX_YAML_LEAVES * 4 || w.leaves.len() > MAX_YAML_LEAVES {
+        fail YamlRefused { line: index.line(w.cursor), why: "the file expands to too many values" }
+    }
+    match doc.kind(id) {
+        .Scalar => {
+            let value = std.text.from_utf8_lossy(doc.as_bytes(id))
+            let at = w.locate(file, value)
+            w.leaves.push(YamlLeaf { path: path.clone(), value, line: index.line(at) })
+        },
+        .Alias => {
+            if doc.resolve(id) is .Some(target) {
+                let keep = w.cursor
+                w.visit(doc, file, index, target, path, depth + 1)?
+                w.cursor = keep
+            }
+        },
+        .Seq | .Doc => {
+            let n: u64 = 0
+            let next = doc.first_child(id)
+            while next is .Some(child) {
+                let inner = path.clone()
+                inner.push("$n")
+                w.visit(doc, file, index, child, inner, depth + 1)?
+                n += 1
+                next = doc.next_child(id, child)
+            }
+        },
+        .Map => {
+            let next = doc.first_child(id)
+            while next is .Some(key_id) {
+                let key = std.text.from_utf8_lossy(doc.as_bytes(if doc.resolve(key_id) is .Some(t) { t } else { key_id }))
+                let _ = w.locate(file, key)
+                let .Some(value_id) = doc.next_child(id, key_id) else { break }
+                let inner = path.clone()
+                if key != "<<" { inner.push(key) }
+                w.visit(doc, file, index, value_id, inner, depth + 1)?
+                next = doc.next_child(id, value_id)
+            }
+        },
+    }
+}
+
+/// Finds where `value` is written, from the last position on. Text in comments is passed over.
+priv fn YamlWalk.locate(mut w: YamlWalk, file: str, value: str) -> u64 {
+    // A block scalar's first line is enough, and its indentation is not part of the value.
+    let first = ""
+    for line in value.lines() {
+        if !line.trim().is_empty() {
+            first = line.trim().clone()
+            break
+        }
+    }
+    if first.is_empty() { return w.cursor }
+    let from = w.cursor
+    loop {
+        let hit = try { file.find_from(first, from)? } catch { _ => return w.cursor }
+        if in_yaml_comment(file, hit) {
+            from = hit + 1
+            continue
+        }
+        w.cursor = hit + first.len()
+        return hit
+    }
+}
+
+priv fn in_yaml_comment(file: str, at: u64) -> bool {
+    let i = at
+    while i > 0 && file.byte(i - 1) != 10 {
+        i -= 1
+        if file.byte(i) == '#' && (i == 0 || file.byte(i - 1) == ' ' || file.byte(i - 1) == 9 || file.byte(i - 1) == 10) { return true }
+    }
+    false
+}
+
+/// The last key of a path, or "".
+priv fn YamlLeaf.key(leaf: YamlLeaf) -> str {
+    if leaf.path.is_empty() { "" } else { leaf.path[leaf.path.len() - 1].clone() }
+}
+
+priv fn YamlLeaf.under(leaf: YamlLeaf, at: u64, key: str) -> bool { leaf.path.len() > at && leaf.path[at] == key }
+
+pub fn is_workflow_path(path: str) -> bool {
+    let yml = path.ends_with(".yml") || path.ends_with(".yaml")
+    yml && (path.starts_with(".github/workflows/") || path.contains("/.github/workflows/"))
+}
+
+pub fn is_action_path(path: str) -> bool {
+    let name = base_name(path)
+    name == "action.yml" || name == "action.yaml"
+}
+
+priv fn is_commit_id(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for i in 0..40 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false }
+    }
+    true
+}
+
+/// Whether a `uses:` value names code that cannot change.
+pub fn is_pinned_use(value: str) -> bool {
+    if value.starts_with("./") || value.starts_with("../") { return true }
+    if value.starts_with("docker://") { return value.contains("@sha256:") }
+    match last_at(value) {
+        .Some(at) => is_commit_id(value[at + 1..value.len()]),
+        .None => false,
+    }
+}
+
+priv fn last_at(s: str) -> Option<u64> {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if s.byte(i) == '@' { return .Some(i) }
+    }
+    .None
+}
+
+/// Values a stranger can choose by opening a pull request, issue or comment.
+priv const OUTSIDE_VALUES: [str; 24] = [
+    "github.event.issue.title", "github.event.issue.body", "github.event.pull_request.title",
+    "github.event.pull_request.body", "github.event.pull_request.head.ref", "github.event.pull_request.head.label",
+    "github.event.pull_request.head.repo.default_branch", "github.event.pull_request.head.repo.description",
+    "github.event.pull_request.head.repo.homepage", "github.event.comment.body", "github.event.review.body",
+    "github.event.review_comment.body", "github.event.discussion.title", "github.event.discussion.body",
+    "github.event.workflow_run.head_branch", "github.event.workflow_run.display_title",
+    "github.event.workflow_run.head_commit.message", "github.event.workflow_run.head_commit.author",
+    "github.event.head_commit.message", "github.event.head_commit.author", "github.event.commits",
+    "github.event.pages", "github.event.client_payload", "github.head_ref",
+]
+
+/// The `${{ ... }}` parts of a value, with spaces and index brackets normalised.
+pub fn expressions(value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    loop {
+        let open = try { value.find_from(r"${{", from)? } catch { _ => return out }
+        let close = try { value.find_from("}}", open + 3)? } catch { _ => value.len() }
+        let text = ""
+        let i = open + 3
+        while i < close {
+            let b = value.byte(i)
+            let d = std.text.decode_char(value, i)
+            if b == '[' {
+                text.push(".")
+            } else if b != ' ' && b != 39 && b != '"' && b != ']' && b != 10 && b != 9 && b != 13 {
+                text.push_scalar(d.c)
+            }
+            i += d.len
+        }
+        out.push(text.lower())
+        from = std.num.min(close + 2, value.len())
+        if from >= value.len() { return out }
+    }
+    out
+}
+
+priv fn names_value(expression: str, name: str) -> bool {
+    let from: u64 = 0
+    loop {
+        let hit = try { expression.find_from(name, from)? } catch { _ => return false }
+        let end = hit + name.len()
+        let left = hit == 0 || !(is_word_byte(expression.byte(hit - 1)) || expression.byte(hit - 1) == '.')
+        let right = end >= expression.len() || !is_word_byte(expression.byte(end))
+        if left && right { return true }
+        from = end
+    }
+    false
+}
+
+/// The outside value an expression passes on, if any.
+priv fn outside_value(expression: str) -> Option<str> {
+    for name in OUTSIDE_VALUES {
+        if names_value(expression, name) { return .Some(name.clone()) }
+    }
+    .None
+}
+
+priv fn is_script(leaf: YamlLeaf) -> bool {
+    let n = leaf.path.len()
+    if n < 2 { return false }
+    if leaf.path[n - 1] == "run" { return true }
+    leaf.path[n - 1] == "script" && leaf.path[n - 2] == "with"
+}
+
+priv fn is_untrusted_ref(value: str) -> bool {
+    for e in expressions(value) {
+        for name in ["github.event.pull_request.head", "github.head_ref", "github.event.workflow_run.head", "github.event.pull_request.merge_commit_sha", "github.event.issue.number", "github.event.number", "github.event.pull_request.number"] {
+            if names_value(e, name) { return true }
+        }
+    }
+    false
+}
+
+/// Checks one workflow or action file and records what it finds.
+pub fn check_workflow(path: str, text: str, mut out: Ledger) fails { YamlRefused } {
+    let leaves = read_yaml(text)?
+    let action = is_action_path(path) && !is_workflow_path(path)
+    let privileged = false
+    for leaf in leaves {
+        if !leaf.under(0, "on") && !leaf.under(0, "true") { continue }
+        let name = if leaf.path.len() > 1 && !starts_with_digit(leaf.path[1]) { leaf.path[1] } else { leaf.value }
+        if name == "pull_request_target" || name == "workflow_run" || name == "issue_comment" { privileged = true }
+    }
+    for leaf in leaves {
+        let key = leaf.key()
+        let depth = leaf.path.len()
+        if key == "uses" && (leaf.under(depth - 2, "steps") || depth >= 3) && !is_pinned_use(leaf.value) {
+            out.find("GITHUB_ACTION_UNPINNED", path, leaf.line, leaf.value, "`${clean_path(leaf.value)}` can change after review.", "")
+        }
+        if key == "image" && action && leaf.under(0, "runs") && leaf.value.starts_with("docker://") && !is_pinned_use(leaf.value) {
+            out.find("GITHUB_ACTION_UNPINNED", path, leaf.line, leaf.value, "`${clean_path(leaf.value)}` can change after review.", "")
+        }
+        if key == "permissions" && leaf.value == "write-all" && (depth == 1 || (depth == 3 && leaf.under(0, "jobs"))) {
+            let where = if depth == 1 { "the whole workflow" } else { "job `${clean_path(leaf.path[1])}`" }
+            out.find("WRITE_ALL_PERMISSIONS", path, leaf.line, std.text.join(leaf.path, "/"), "`write-all` covers $where.", "")
+        }
+        if is_script(leaf) {
+            let row: u64 = 0
+            for line in leaf.value.lines() {
+                for e in expressions(line) {
+                    if outside_value(e) is .Some(name) {
+                        out.find("WORKFLOW_SCRIPT_INJECTION", path, leaf.line + row, name, "The script contains `$name` directly.", "")
+                    } else if action && (e.starts_with("inputs.") || e.contains("(inputs.") || e.contains("|inputs.") || e.contains("&inputs.")) {
+                        out.find("ACTION_INPUT_IN_SCRIPT", path, leaf.line + row, e, "The script contains `${clean_path(e)}` directly.", "")
+                    }
+                }
+                row += 1
+            }
+        }
+        if privileged && is_untrusted_ref(leaf.value) {
+            let checkout = (key == "ref" || key == "repository") && depth >= 2 && leaf.path[depth - 2] == "with"
+            if checkout {
+                out.find("PRIVILEGED_UNTRUSTED_CHECKOUT", path, leaf.line, "with/$key", "`$key` comes from the pull request.", "")
+            }
+        }
+        if privileged && is_script(leaf) {
+            for how in ["gh pr checkout", "refs/pull/", "git fetch origin pull/"] {
+                if leaf.value.contains(how) {
+                    out.find("PRIVILEGED_UNTRUSTED_CHECKOUT", path, leaf.line, how, "The script fetches the pull request's code.", "")
+                    break
+                }
+            }
+        }
+    }
+}
+
+priv fn starts_with_digit(s: str) -> bool { !s.is_empty() && s.byte(0) >= '0' && s.byte(0) <= '9' }

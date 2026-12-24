@@ -1,0 +1,93 @@
+/// SARIF 2.1.0 for GitHub code scanning.
+namespace blood_scanner
+
+priv fn level_of(s: Severity) -> str {
+    match s {
+        .Critical | .High => "error",
+        .Medium => "warning",
+        .Low | .Info => "note",
+    }
+}
+
+/// The number GitHub turns back into a severity label.
+priv fn number_of(s: Severity) -> str {
+    match s {
+        .Critical => "9.5",
+        .High => "8.0",
+        .Medium => "5.0",
+        .Low => "2.0",
+        .Info => "0.0",
+    }
+}
+
+/// Percent-encodes everything outside the plain characters of a path.
+priv fn uri_of(path: str) -> str {
+    let out = ""
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~' || b == '/'
+        if plain {
+            out.push(path[i..i + 1])
+        } else {
+            out.push("%")
+            out.push(hex_of([b]).upper())
+        }
+    }
+    out
+}
+
+priv fn is_security(d: Dimension) -> bool { d is .Security || d is .Provenance || d is .Authority }
+
+pub fn Report.sarif(r: Report) -> str {
+    let table = rule_table()
+    let rules: Vec<Json> = []
+    for t in table {
+        let tags: Vec<Json> = [Json.Text(t.dimension.id())]
+        let props: Vec<JsonField> = [entry("precision", .Text(t.precision.clone()))]
+        if is_security(t.dimension) {
+            if t.dimension != Dimension.Security { tags.push(.Text("security")) }
+            props.push(entry("security-severity", .Text(number_of(t.severity))))
+        }
+        props.push(entry("tags", .List(tags)))
+        rules.push(.Object([
+            entry("id", .Text(t.id.clone())),
+            entry("shortDescription", .Object([entry("text", .Text(t.title.clone()))])),
+            entry("fullDescription", .Object([entry("text", .Text(t.why.clone()))])),
+            entry("help", .Object([entry("text", .Text(t.fix.clone()))])),
+            entry("defaultConfiguration", .Object([entry("level", .Text(level_of(t.severity)))])),
+            entry("properties", .Object(props)),
+        ]))
+    }
+    let results: Vec<Json> = []
+    for f in r.findings {
+        let accepted: Vec<Json> = []
+        if f.suppression is .Some(s) {
+            accepted.push(.Object([entry("kind", .Text("external")), entry("justification", .Text("${s.reason} (${s.owner}, until ${s.expires})"))]))
+        }
+        let index: u64 = 0
+        for i in 0..table.len() {
+            if table[i].id == f.rule_id { index = i }
+        }
+        results.push(.Object([
+            entry("ruleId", .Text(f.rule_id.clone())), entry("ruleIndex", .Int(index)), entry("level", .Text(level_of(f.severity))),
+            entry("message", .Object([entry("text", .Text(f.message.clone()))])),
+            entry("locations", .List([.Object([entry("physicalLocation", .Object([
+                entry("artifactLocation", .Object([entry("uri", .Text(uri_of(f.file)))])),
+                entry("region", .Object([entry("startLine", .Int(std.num.max(f.line, 1)))])),
+            ]))])])),
+            entry("partialFingerprints", .Object([entry("primaryLocationLineHash", .Text(f.fingerprint.clone()))])),
+            entry("suppressions", .List(accepted)),
+        ]))
+    }
+    Json.Object([
+        entry("$$schema", .Text("https://json.schemastore.org/sarif-2.1.0.json")),
+        entry("version", .Text("2.1.0")),
+        entry("runs", .List([.Object([
+            entry("tool", .Object([entry("driver", .Object([
+                entry("name", .Text(TOOL_NAME.clone())), entry("version", .Text(TOOL_VERSION.clone())),
+                entry("informationUri", .Text("https://github.com/hashgraph-online/blood-scanner")), entry("rules", .List(rules)),
+            ]))])),
+            entry("results", .List(results)),
+        ])])),
+    ]).pretty()
+}

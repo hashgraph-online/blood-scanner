@@ -2,7 +2,7 @@
 /// lines (`#` comments, blanks allowed). Suppressed findings are removed and any
 /// check that failed solely on suppressed findings is re-passed, with the score
 /// recomputed — the same baseline semantics as plugin-scanner's `--baseline`.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 /// Whether baseline line `rule`/`path_sub` suppresses finding `f`.
 priv fn baseline_match(rule: str, path_sub: str, f: Finding) -> bool {

@@ -1,0 +1,231 @@
+/// Reads the literal data in `package.blood`, `workspace.blood` and `package.lock`. These files
+/// are Blood values, so the reader accepts literals only and never evaluates anything.
+namespace blood_scanner
+
+pub enum DataKind {
+    Text,
+    Word,
+    List,
+    Node,
+}
+
+pub struct DataField {
+    pub name: str,
+    pub line: u64,
+    pub value: Data,
+}
+
+/// One value. `text` holds a string's contents, a bare word such as `true` or `.Blood`, or the
+/// type name in front of a `{ ... }` block.
+pub struct Data {
+    pub kind: DataKind,
+    pub text: str,
+    pub line: u64,
+    pub items: Vec<Data> = [],
+    pub fields: Vec<DataField> = [],
+}
+
+/// Why a data file could not be read.
+pub struct DataRefused {
+    pub line: u64,
+    pub why: str,
+}
+
+/// Deepest nesting read before the file is refused.
+pub const MAX_DATA_DEPTH: u64 = 24
+/// Most values read from one file.
+pub const MAX_DATA_VALUES: u64 = 200_000
+
+priv struct DataReader {
+    at: u64 = 0,
+    line: u64 = 1,
+    values: u64 = 0,
+}
+
+priv fn refuse(r: DataReader, why: str) -> DataRefused { DataRefused { line: r.line, why: why.clone() } }
+
+/// Moves past blanks and comments.
+priv fn DataReader.space(mut r: DataReader, s: str) {
+    while r.at < s.len() {
+        let b = s.byte(r.at)
+        if b == 10 {
+            r.line += 1
+            r.at += 1
+        } else if b == ' ' || b == 9 || b == 13 {
+            r.at += 1
+        } else if b == '/' && r.at + 1 < s.len() && s.byte(r.at + 1) == '/' {
+            while r.at < s.len() && s.byte(r.at) != 10 { r.at += 1 }
+        } else {
+            return
+        }
+    }
+}
+
+priv fn DataReader.peek(r: DataReader, s: str) -> u8 {
+    if r.at < s.len() { s.byte(r.at) } else { 0 }
+}
+
+priv fn DataReader.word(mut r: DataReader, s: str) -> str {
+    let start = r.at
+    while r.at < s.len() && (is_word_byte(s.byte(r.at)) || s.byte(r.at) == '.' || s.byte(r.at) == '-' || s.byte(r.at) == '#') {
+        r.at += 1
+    }
+    s[start..r.at].clone()
+}
+
+/// A quoted string. Escapes are decoded; an interpolation makes the value unknowable, so it is
+/// refused.
+priv fn DataReader.quoted(mut r: DataReader, s: str) -> str fails { DataRefused } {
+    r.at += 1
+    let out = ""
+    while r.at < s.len() {
+        let b = s.byte(r.at)
+        if b == '"' {
+            r.at += 1
+            return out
+        }
+        if b == 10 { r.line += 1 }
+        if b == '$' {
+            if r.at + 1 < s.len() && s.byte(r.at + 1) == '$' {
+                out.push("$$")
+                r.at += 2
+                continue
+            }
+            fail refuse(r, "a string here must not contain an interpolation")
+        }
+        if b == 92 {
+            if r.at + 1 >= s.len() { break }
+            let e = s.byte(r.at + 1)
+            r.at += 2
+            if e == 'n' { out.push("\n") }
+            else if e == 't' { out.push("\t") }
+            else if e == 'r' { out.push("\r") }
+            else if e == '"' { out.push("\"") }
+            else if e == 92 { out.push("\\") }
+            else if e == 39 { out.push("'") }
+            else { fail refuse(r, "this escape is not supported in a data file") }
+            continue
+        }
+        let d = std.text.decode_char(s, r.at)
+        out.push_scalar(d.c)
+        r.at += d.len
+    }
+    fail refuse(r, "a string is not closed")
+}
+
+priv fn DataReader.value(mut r: DataReader, s: str, depth: u64) -> Data fails { DataRefused } {
+    r.space(s)
+    r.values += 1
+    if depth > MAX_DATA_DEPTH { fail refuse(r, "values are nested too deeply") }
+    if r.values > MAX_DATA_VALUES { fail refuse(r, "too many values") }
+    let line = r.line
+    let b = r.peek(s)
+    if b == '"' { return Data { kind: .Text, text: r.quoted(s)?, line } }
+    if b == '[' {
+        r.at += 1
+        let items: Vec<Data> = []
+        loop {
+            r.space(s)
+            let c = r.peek(s)
+            if c == ']' {
+                r.at += 1
+                return Data { kind: .List, text: "", line, items }
+            }
+            if c == ',' {
+                r.at += 1
+                continue
+            }
+            if c == 0 { fail refuse(r, "a list is not closed") }
+            items.push(r.value(s, depth + 1)?)
+        }
+    }
+    let name = r.word(s)
+    if name.is_empty() { fail refuse(r, "expected a value") }
+    let mark = r.at
+    let mark_line = r.line
+    r.space(s)
+    if r.peek(s) != '{' {
+        r.at = mark
+        r.line = mark_line
+        return Data { kind: .Word, text: name, line }
+    }
+    r.at += 1
+    let fields: Vec<DataField> = []
+    loop {
+        r.space(s)
+        let c = r.peek(s)
+        if c == '}' {
+            r.at += 1
+            return Data { kind: .Node, text: name, line, fields }
+        }
+        if c == ',' {
+            r.at += 1
+            continue
+        }
+        if c == 0 { fail refuse(r, "a block is not closed") }
+        let field_line = r.line
+        let key = r.word(s)
+        if key.is_empty() { fail refuse(r, "expected a field name") }
+        r.space(s)
+        if r.peek(s) != ':' { fail refuse(r, "expected `:` after `$key`") }
+        r.at += 1
+        for f in fields {
+            if f.name == key { fail refuse(r, "`$key` is set twice") }
+        }
+        let value = r.value(s, depth + 1)?
+        fields.push(DataField { name: key, line: field_line, value })
+    }
+}
+
+/// Reads a file holding exactly one `Name { ... }` value.
+pub fn read_data(source: str) -> Data fails { DataRefused } {
+    let r = DataReader {}
+    let bytes: [u8] = source
+    if bytes.len >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF { r.at = 3 }
+    let root = r.value(source, 0)?
+    r.space(source)
+    if r.at < source.len() { fail refuse(r, "unexpected text after the value") }
+    if !(root.kind is .Node) { fail refuse(r, "expected a `Name { ... }` value") }
+    root
+}
+
+pub fn Data.field(d: Data, name: str) -> Option<view Data> {
+    for f in d.fields {
+        if f.name == name { return .Some(f.value) }
+    }
+    .None
+}
+
+/// The string at `name`, or "" when it is absent or not a string.
+pub fn Data.string(d: Data, name: str) -> str {
+    match d.field(name) {
+        .Some(v) => if v.kind is .Text { v.text.clone() } else { "" },
+        .None => "",
+    }
+}
+
+pub fn Data.flag(d: Data, name: str) -> bool {
+    match d.field(name) {
+        .Some(v) => v.kind is .Word && v.text == "true",
+        .None => false,
+    }
+}
+
+/// The strings or words in the list at `name`. `.None` when the field is absent.
+pub fn Data.words(d: Data, name: str) -> Option<Vec<str>> {
+    match d.field(name) {
+        .Some(v) => {
+            let out: Vec<str> = []
+            for item in v.items { out.push(item.text.clone()) }
+            .Some(out)
+        },
+        .None => .None,
+    }
+}
+
+pub fn Data.line_of(d: Data, name: str) -> u64 {
+    for f in d.fields {
+        if f.name == name { return f.line }
+    }
+    d.line
+}

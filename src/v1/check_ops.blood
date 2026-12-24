@@ -1,6 +1,6 @@
 /// Operational security checks: GitHub Actions pinning, workflow permissions,
 /// privileged triggers, and `.blood/` store hygiene.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 /// Extracts `uses:` values from a workflow text (one per line match).
 priv fn uses_refs(text: str) -> Vec<str> {

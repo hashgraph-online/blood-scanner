@@ -1,0 +1,149 @@
+/// Compiled pattern tables used by the security checks. Patterns are compiled once
+/// per scan and shared; a pattern that fails to compile is skipped (tests pin that
+/// every pattern compiles).
+namespace blood_scanner.v1
+
+/// A labeled, compiled matcher.
+pub struct NamedPattern {
+    pub id: str,
+    pub m: regex.Matcher,
+}
+
+/// Compiles `pat` or returns `.None` when the engine refuses it.
+priv fn compile_one(pat: str) -> Option<regex.Matcher> {
+    try {
+        .Some(regex.Matcher.compile(pat, regex.CompileOptions {})?)
+    } catch {
+        regex.Refused { .. } => .None,
+    }
+}
+
+/// Compiles a list of `(id, pattern)` pairs, dropping refused patterns.
+pub fn compile_table(specs: Vec<(str, str)>) -> Vec<NamedPattern> {
+    let out: Vec<NamedPattern> = []
+    for spec in specs {
+        match compile_one(spec.1) {
+            .Some(m) => out.push(NamedPattern { id: spec.0.clone(), m }),
+            .None => (),
+        }
+    }
+    out
+}
+
+/// Hardcoded-secret patterns, adapted from the plugin-scanner secret table.
+/// `(?i)` marks the case-insensitive entries.
+pub fn secret_specs() -> Vec<(str, str)> {
+    [
+        ("aws-access-key", "AKIA[0-9A-Z]{16}"),
+        ("aws-secret", "(?i)aws_secret_access_key\\s*[=:]\\s*[\"']?[A-Za-z0-9/+=]{40}"),
+        ("private-key-block", "-----BEGIN (RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY( BLOCK)?-----"),
+        ("password-literal", "(?i)password\\s*[=:]\\s*[\"'][^\\s\"']{8,}"),
+        ("secret-literal", "(?i)secret\\s*[=:]\\s*[\"'][^\\s\"']{8,}"),
+        ("token-literal", "(?i)token\\s*[=:]\\s*[\"'][^\\s\"']{8,}"),
+        ("api-key-literal", "(?i)api_?key\\s*[=:]\\s*[\"'][^\\s\"']{8,}"),
+        ("private-key-literal", "(?i)private_?key\\s*[=:]\\s*[\"'][^\\s\"']{8,}"),
+        ("github-pat", "ghp_[A-Za-z0-9]{36}"),
+        ("github-oauth", "gho_[A-Za-z0-9]{36}"),
+        ("github-user-token", "ghu_[A-Za-z0-9]{36}"),
+        ("github-app-token", "(ghs|ghr)_[A-Za-z0-9]{36}"),
+        ("github-fine-grained", "github_pat_[A-Za-z0-9_]{22,}"),
+        ("gitlab-pat", "glpat-[A-Za-z0-9\\-]{20,}"),
+        ("slack-token", "xox[bpas]-[A-Za-z0-9\\-]{10,}"),
+        ("openai-key", "sk-[A-Za-z0-9]{20,}"),
+        ("anthropic-key", "sk-ant-[A-Za-z0-9\\-]{20,}"),
+        ("generic-bearer", "(?i)bearer\\s+[A-Za-z0-9\\-._~+/]{20,}"),
+    ]
+}
+
+/// Unaudited std crypto APIs per upstream's security policy.
+pub fn crypto_use_specs() -> Vec<(str, str)> {
+    [
+        ("std-crypto", "std\\.crypto\\."),
+        ("std-hash-blake3", "std\\.hash\\.(blake3|Blake3|BLAKE3)"),
+    ]
+}
+
+/// Direct low-level OS calls that bypass the granular `std.sys.*` service boundary.
+pub fn libc_bypass_specs() -> Vec<(str, str)> {
+    [
+        ("libc-service", "std\\.os\\.Libc"),
+        ("os-print", "std\\.os\\.(print|eprint|exit)\\b"),
+    ]
+}
+
+/// Unsafe constructs and FFI declarations in Blood source.
+pub fn unsafe_specs() -> Vec<(str, str)> {
+    [
+        ("std-unsafe", "std\\.Unsafe"),
+        ("ffi-attr", "@(ffi|native)\\b"),
+    ]
+}
+
+/// Child-process execution APIs in `std.sys.Process`.
+pub fn process_exec_specs() -> Vec<(str, str)> {
+    [
+        ("process-run", "std\\.sys\\.Process\\.(run|run_status|run_raw_inherit|batch_run|run_prepared_batch)\\b"),
+        ("process-spawn", "std\\.sys\\.(spawn_io|spawn_stdin|spawn_stdin_raw|spawn_stdout_raw)\\b"),
+    ]
+}
+
+/// Shell-wrapper spellings that turn a process call into a shell injection risk.
+pub fn shell_wrapper_specs() -> Vec<(str, str)> {
+    [
+        ("sh-c", "(sh|bash)\\s+-c\\b"),
+        ("windows-shell", "(cmd\\.exe\\s+/c|cmd\\s+/c|powershell\\s+-(c|Command|EncodedCommand))"),
+        ("pipe-to-shell", "(curl|wget)[^\\n|]{0,200}\\|\\s*(ba)?sh\\b"),
+    ]
+}
+
+/// Long encoded literals that can hide an embedded payload.
+pub fn encoded_blob_specs() -> Vec<(str, str)> {
+    [
+        ("base64-blob", "\"[A-Za-z0-9+/]{160,}={0,2}\""),
+        ("hex-blob", "\"(0x)?[0-9a-fA-F]{200,}\""),
+    ]
+}
+
+/// `uses:` references inside a workflow file.
+pub fn workflow_uses_spec() -> str {
+    "(?m)^\\s*(?:-\\s*)?uses:\\s*([^\\s#]+)"
+}
+
+/// One pattern hit: which pattern, and the byte span it covered.
+pub struct PatHit {
+    pub id: str,
+    pub lo: u64,
+    pub hi: u64,
+}
+
+/// Finds every match of `pats` in `text`.
+pub fn scan_text(pats: [NamedPattern], text: str) -> Vec<PatHit> {
+    let out: Vec<PatHit> = []
+    for p in pats {
+        let from: u64 = 0
+        loop {
+            match regex.find_at(p.m, text, from) {
+                .Some(span) => {
+                    out.push(PatHit { id: p.id.clone(), lo: span.lo, hi: span.hi })
+                    if span.hi <= from {
+                        break
+                    }
+                    from = span.hi
+                },
+                .None => break,
+            }
+        }
+    }
+    out
+}
+
+/// 1-based line number for byte offset `at` in `text`.
+pub fn line_of(text: str, at: u64) -> u64 {
+    let line: u64 = 1
+    let i: u64 = 0
+    while i < at && i < text.len() {
+        if text.byte(i) == 10 { line += 1 }
+        i += 1
+    }
+    line
+}

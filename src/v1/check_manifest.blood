@@ -1,7 +1,7 @@
 /// Manifest & Packaging checks: package.blood shape, toolchain pinning, lockfile
 /// hygiene and dependency source pinning. Mirrors the manifest/package category of
 /// the plugin scanner, adapted to Blood's manifest format.
-namespace blood_scanner
+namespace blood_scanner.v1
 
 /// `package.blood` exists and declares a package name.
 pub fn check_manifest_present(snap: Snapshot, info: ManifestInfo) -> CheckResult {

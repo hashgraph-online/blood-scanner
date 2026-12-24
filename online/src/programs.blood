@@ -1,0 +1,84 @@
+/// Starts `git`, `gh` and `blood` directly, never through a shell. What a program prints to
+/// stderr is not repeated, since it can hold a sign-in.
+namespace blood_scanner_online
+
+pub struct Trouble {
+    pub message: str,
+    pub code: u8 = BAD_USAGE,
+}
+
+pub const PASSED: u8 = 0
+pub const CHECK_FAILED: u8 = 1
+pub const BAD_USAGE: u8 = 2
+pub const NOT_CHECKED: u8 = 3
+
+const TIME_LIMIT_NS: u64 = 60000000000
+
+/// `None` when the program ran and reported failure.
+pub fn ask(program: str, args: [str], move env: Option<Vec<str>>) -> Option<str> needs { std.sys.Process } fails { Trouble } {
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    // Away from the project, so its Git configuration is not read.
+    cmd.cwd = "/"
+    cmd.env = env
+    cmd.timeout_ns = TIME_LIMIT_NS
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => fail Trouble { message: "cannot start `$program`. Is it installed?", code: NOT_CHECKED },
+    }
+    if out.timed_out { fail Trouble { message: "`$program` took too long", code: NOT_CHECKED } }
+    if out.status is std.sys.Exit.Code { code: 0 } { .Some(out.stdout) } else { .None }
+}
+
+pub fn say(text: str) needs { std.sys.Stdio } fails { Trouble } {
+    try { std.sys.Stdio.write_out(text)? } catch {
+        std.sys.IoError { .. } => fail Trouble { message: "cannot write to stdout", code: NOT_CHECKED },
+    }
+}
+
+/// "owner/name", as GitHub allows it.
+pub fn is_repo(text: str) -> bool {
+    let slashes: u64 = 0
+    let last: u8 = '/'
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let word = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+        if b == '/' { slashes += 1 }
+        if b == '/' && last == '/' { return false }
+        if !word && b != '/' && b != '-' && b != '.' { return false }
+        // Rules out "..", and a name that reads as a flag.
+        if (b == '-' || b == '.') && last == '/' { return false }
+        last = b
+    }
+    slashes == 1 && last != '/'
+}
+
+/// A tag or path that is safe to put in an address: no spaces, no "..", no leading "-".
+pub fn is_plain_name(text: str) -> bool {
+    if text.is_empty() || text.starts_with("-") || text.starts_with("/") || text.contains("..") { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let good = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.' || b == '/' || b == '+'
+        if !good { return false }
+    }
+    true
+}
+
+pub fn is_commit(text: str) -> bool {
+    if text.len() != 40 { return false }
+    for i in 0..40 {
+        let b = text.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+pub fn parse_json(text: str) -> std.json.Value fails { Trouble } {
+    try { std.json.Value.parse(text)? } catch {
+        _ => fail Trouble { message: "GitHub sent an answer that is not JSON", code: NOT_CHECKED },
+    }
+}
+
+/// The text at a key, or "".
+pub fn text_at(v: std.json.Value, key: str) -> str {
+    try { v.get(key)?.as_str() ?? "" } catch { _ => "" }
+}

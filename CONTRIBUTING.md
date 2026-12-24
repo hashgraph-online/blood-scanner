@@ -19,6 +19,7 @@ If the PR touches public-facing output, run the self-scan:
 
 ```sh
 blood build blood_scanner_cli.main --release -o ./blood-scanner
+blood build blood_scanner_online.main --release -o ./blood-scanner-online
 ./blood-scanner scan .
 ```
 

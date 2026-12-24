@@ -1,0 +1,133 @@
+/// `submit`: the Awesome Blood entry for a project. Prints it, and opens a pull request only when asked.
+namespace blood_scanner_online
+
+const LIST_REPO: str = "hashgraph-online/awesome-blood"
+
+/// The largest list file that still fits in one program argument.
+const MAX_LIST_BYTES: u64 = 90000
+
+pub struct Entry {
+    pub section: str,
+    pub name: str,
+    pub url: str,
+    pub line: str,
+}
+
+/// The list's section for each `kind` a manifest can have.
+priv fn section_for(kind: str) -> str {
+    match kind {
+        "documentation" => "Documentation",
+        "toolchain" => "Compiler & Toolchain",
+        "package" => "Standard Library & Packages",
+        "editor" => "Editor & IDE",
+        "example" => "Examples & Demos",
+        "benchmark" => "Benchmarks & Verification",
+        "community" => "Community",
+        "media" => "Articles & Media",
+        _ => "Command-Line Tools",
+    }
+}
+
+/// Builds the entry from `blood-resource.json`. Text that could break out of the line is refused.
+pub fn entry_from(manifest: str) -> Entry fails { Trouble } {
+    let v = try { std.json.Value.parse(manifest)? } catch { _ => fail Trouble { message: "blood-resource.json is not valid JSON" } }
+    let name = text_at(v, "name")
+    let url = text_at(v, "url")
+    let summary = text_at(v, "summary")
+    for (key, text) in [("name", name.clone()), ("url", url.clone()), ("summary", summary.clone())] {
+        if text.is_empty() { fail Trouble { message: "blood-resource.json needs a `$key`" } }
+        let bad = blood_scanner.clean_path(text) != text
+        for mark in ["[", "]", "<", ">", "`", "\n"] { if text.contains(mark) { bad = true } }
+        if bad { fail Trouble { message: "`$key` in blood-resource.json has characters a list entry cannot hold" } }
+    }
+    if !url.starts_with("https://") || url.contains(" ") || url.contains("(") || url.contains(")") || url.contains("@") {
+        fail Trouble { message: "`url` in blood-resource.json must be a plain https address" }
+    }
+    let end = if summary.ends_with(".") { "" } else { "." }
+    Entry { section: section_for(text_at(v, "kind")), line: "- [$name]($url) - $summary$end", name, url }
+}
+
+priv fn entry_name(line: str) -> str {
+    let end = try { std.text.find(line, "](")? } catch { _ => return "" }
+    if line.starts_with("- [") { line[3..end].lower() } else { "" }
+}
+
+/// Puts the entry in its section, in the list's alphabetical order.
+pub fn add_entry(list: str, e: Entry) -> str fails { Trouble } {
+    if list.contains("](${e.url})") { fail Trouble { message: "the list already has ${e.url}" } }
+    let lines = std.text.lines(list)
+    let place: Option<u64> = .None
+    let inside = false
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        if line.starts_with("## ") { inside = line == "## ${e.section}"; continue }
+        if !inside || !line.starts_with("- [") { continue }
+        if place is .None || entry_name(line) < e.name.lower() {
+            place = .Some(if entry_name(line) < e.name.lower() { i + 1 } else { i })
+        }
+    }
+    let .Some(at) = place else { fail Trouble { message: "the list has no entries under \"${e.section}\"" } }
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        if i == at { out.push(e.line.clone()) }
+        out.push(lines[i].clone())
+    }
+    if at == lines.len() { out.push(e.line.clone()) }
+    "${std.text.join(out, "\n")}\n"
+}
+
+priv fn call(args: [str], what: str) -> str needs { std.sys.Process } fails { Trouble } {
+    let Option.Some(text) = ask("gh", args, .None)? else {
+        fail Trouble { message: "GitHub refused to $what, or `gh` is not signed in", code: NOT_CHECKED }
+    }
+    text
+}
+
+/// Branch names hold letters, digits and dashes only.
+priv fn branch_for(name: str) -> str {
+    let out = "add-"
+    for i in 0..name.len() {
+        let b = name.lower().byte(i)
+        out = if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { "$out${name.lower()[i..i + 1]}" } else { "$out-" }
+    }
+    out
+}
+
+/// Forks the list, commits the entry to a new branch there, and opens the pull request.
+priv fn open_request(e: Entry) -> str needs { std.sys.Process } fails { Trouble } {
+    let head = text_at(parse_json(call(["api", "repos/$LIST_REPO/commits/main"], "read the list")?)?, "sha")
+    if !is_commit(head) { fail Trouble { message: "GitHub sent no commit for the list", code: NOT_CHECKED } }
+    let blob = text_at(parse_json(call(["api", "repos/$LIST_REPO/contents/README.md?ref=$head"], "read the list")?)?, "sha")
+    if !is_commit(blob) { fail Trouble { message: "GitHub sent no version for the list", code: NOT_CHECKED } }
+    let list = call(["api", "-H", "Accept: application/vnd.github.raw", "repos/$LIST_REPO/contents/README.md?ref=$head"], "read the list")?
+    if list.len() > MAX_LIST_BYTES { fail Trouble { message: "the list is too long to edit this way; open the pull request by hand", code: NOT_CHECKED } }
+    let changed = add_entry(list, e)?
+    let fork = text_at(parse_json(call(["api", "-X", "POST", "repos/$LIST_REPO/forks"], "fork the list")?)?, "full_name")
+    if !is_repo(fork) { fail Trouble { message: "GitHub sent no name for the fork", code: NOT_CHECKED } }
+    let (owner, _) = split_repo(fork)
+    let branch = branch_for(e.name)
+    let title = "Add ${e.name}"
+    let _ = call(["api", "-X", "POST", "repos/$fork/git/refs", "-f", "ref=refs/heads/$branch", "-f", "sha=$head"], "create the branch $branch")?
+    let _ = call(["api", "-X", "PUT", "repos/$fork/contents/README.md", "-f", "message=$title", "-f", "branch=$branch", "-f", "sha=$blob", "-f", "content=${std.enc.base64_str(std.bytes.of_str(changed), std.enc.Base64.Standard)}"], "save the entry")?
+    let body = "Adds ${e.name} to ${e.section}.\n\n${e.line}"
+    let made = call(["api", "-X", "POST", "repos/$LIST_REPO/pulls", "-f", "title=$title", "-f", "head=$owner:$branch", "-f", "base=main", "-f", "body=$body"], "open the pull request")?
+    text_at(parse_json(made)?, "html_url")
+}
+
+priv fn split_repo(repo: str) -> (str, str) {
+    let parts = std.text.split(repo, "/")
+    (parts[0].clone(), parts[1].clone())
+}
+
+pub fn run_submit(target: str, open_pr: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    let text = try { std.sys.Fs.read_text("$target/blood-resource.json")? } catch {
+        _ => fail Trouble { message: "no readable blood-resource.json in \"$target\"" },
+    }
+    let e = entry_from(text)?
+    if !open_pr {
+        say("Section: ${e.section}\n\n${e.line}\n\nNothing was sent. Add this line to https://github.com/$LIST_REPO yourself, or pass --open-pr.\n")?
+        return PASSED
+    }
+    say("Opened ${open_request(e)?}\nThe list also asks contributors to star it: https://github.com/$LIST_REPO\n")?
+    PASSED
+}

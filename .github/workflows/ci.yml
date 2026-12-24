@@ -39,16 +39,26 @@ jobs:
             cp "$RUNNER_TEMP/main.blood" cli/src/main.blood
           done
 
+      # Outside the project, so the self-scan reads only the project.
       - name: Build scanner binary
-        run: blood build blood_scanner_cli.main --release -o ./blood-scanner
+        run: blood build blood_scanner_cli.main --release -o "$RUNNER_TEMP/blood-scanner"
+
+      - name: Build the online commands
+        run: |
+          set -euo pipefail
+          blood build blood_scanner_online.main --release -o "$RUNNER_TEMP/blood-scanner-online"
+          "$RUNNER_TEMP/blood-scanner-online" verify .
+          "$RUNNER_TEMP/blood-scanner-online" submit .
 
       - name: Rule guide is up to date
-        run: ./blood-scanner lint --list-rules --format markdown | diff docs/rules.md -
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/blood-scanner" lint --list-rules --format markdown | diff docs/rules.md -
 
       - name: Self-scan
         run: |
           set -euo pipefail
-          ./blood-scanner scan . --min-score 85 --fail-on-severity high \
+          "$RUNNER_TEMP/blood-scanner" scan . --min-score 85 --fail-on-severity high \
             --report "json=$RUNNER_TEMP/a.json" --report "sarif=$RUNNER_TEMP/a.sarif"
           jq -e '.schemaVersion == "blood-scan-result.v2" and .decision.gate == "clear"' "$RUNNER_TEMP/a.json"
           jq -e '.version == "2.1.0"' "$RUNNER_TEMP/a.sarif"
@@ -56,11 +66,13 @@ jobs:
       - name: Same files, same result hash
         run: |
           set -euo pipefail
-          ./blood-scanner scan . --format json --output "$RUNNER_TEMP/b.json" > /dev/null
+          "$RUNNER_TEMP/blood-scanner" scan . --format json --output "$RUNNER_TEMP/b.json" > /dev/null
           test "$(jq -r .integrity.resultHash "$RUNNER_TEMP/a.json")" = "$(jq -r .integrity.resultHash "$RUNNER_TEMP/b.json")"
 
       - name: Old report format
-        run: ./blood-scanner scan . --schema v1 --format json | jq -e '.schema_version == "blood-scan-result.v1"'
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/blood-scanner" scan . --schema v1 --format json | jq -e '.schema_version == "blood-scan-result.v1"'
 
   dogfood:
     name: composite action self-scan

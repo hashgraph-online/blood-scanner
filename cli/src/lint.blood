@@ -9,7 +9,7 @@ pub struct LintRequest {
     pub format: str = "text",
 }
 
-priv fn say(text: str) needs { std.sys.Stdio } fails { CliError } {
+pub fn say(text: str) needs { std.sys.Stdio } fails { CliError } {
     try { std.sys.Stdio.write_out(text)? } catch {
         std.sys.IoError { .. } => fail CliError { message: "cannot write to stdout", code: SCANNER_ERROR },
     }
@@ -33,7 +33,7 @@ priv fn ignore_store(folder: str) needs { std.sys.Fs } fails { CliError } {
     write_file(path, "$old$gap.blood/\n")?
 }
 
-priv fn look_at(target: str) -> blood_scanner.Report needs { std.sys.Fs } fails { CliError } {
+pub fn look_at(target: str) -> blood_scanner.Report needs { std.sys.Fs } fails { CliError } {
     let snap = try { blood_scanner.collect_snapshot(target)? } catch {
         std.sys.IoError { .. } => fail CliError { message: "cannot read target directory \"$target\"" },
     }

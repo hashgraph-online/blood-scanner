@@ -32,19 +32,26 @@ pub const FINDINGS_CAP: u64 = 20
 /// Whether `path` should be scanned for secrets (all text files).
 priv fn scannable(f: ProjectFile) -> bool { true }
 
-/// No hardcoded secrets in any scanned text file.
+/// No hardcoded secrets in any scanned text file. Matches inside `*_tests.blood`
+/// fixtures are reported at low severity instead of high: test vectors dominate
+/// there, but a real secret in a fixture still surfaces instead of disappearing.
 pub fn check_no_secrets(snap: Snapshot, pats: SecurityPats) -> CheckResult {
     let findings: Vec<Finding> = []
     for f in snap.files {
         if findings.len() >= FINDINGS_CAP { break }
+        let in_tests = is_test_source(f.path)
         for h in scan_text(pats.secrets, f.text) {
             findings.push(Finding {
                 rule_id: "HARDCODED_SECRET",
-                severity: Severity.High,
+                severity: if in_tests { Severity.Low } else { Severity.High },
                 category: "security",
-                title: "Hardcoded secret detected",
+                title: if in_tests { "Secret-shaped literal in test source" } else { "Hardcoded secret detected" },
                 description: "Pattern `${h.id}` matched in ${f.path}.",
-                remediation: "Remove the secret from source control and load it securely at runtime.",
+                remediation: if in_tests {
+                    "Confirm this is a non-sensitive fixture; move real credentials out of source control either way."
+                } else {
+                    "Remove the secret from source control and load it securely at runtime."
+                },
                 file_path: f.path.clone(),
                 line_number: line_of(f.text, h.lo),
             })

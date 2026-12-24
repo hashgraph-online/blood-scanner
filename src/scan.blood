@@ -5,7 +5,20 @@ namespace blood_scanner
 /// Runs all categories over a snapshot and returns the scored report.
 /// `now_ns` seeds the report timestamp.
 pub fn scan_snapshot(snap: Snapshot, now_ns: u64) -> ScanReport {
+    scan_snapshot_ws(snap, now_ns, "", false)
+}
+
+/// Full scan with parent-workspace context: `ws_toolchain` is the toolchain pin
+/// read from an enclosing workspace root and `workspace_member` marks the scan
+/// target as a member whose manifest hygiene lives at the workspace root.
+pub fn scan_snapshot_ws(snap: Snapshot, now_ns: u64, move ws_toolchain: str, workspace_member: bool) -> ScanReport {
     let info = manifest_of(snap)
+    if ws_toolchain.len() > 0 && info.workspace_toolchain.len() == 0 {
+        info.workspace_toolchain = ws_toolchain
+    }
+    if workspace_member {
+        info.workspace_member = true
+    }
     let pats = security_pats()
 
     let categories: Vec<CategoryResult> = [
@@ -38,15 +51,15 @@ pub fn scan_snapshot(snap: Snapshot, now_ns: u64) -> ScanReport {
                 check_actions_pinned(snap),
                 check_no_write_all(snap),
                 check_no_privileged_checkout(snap),
-                check_blood_gitignored(snap),
+                check_blood_gitignored(snap, workspace_member),
             ],
         },
         CategoryResult {
             name: "Best Practices",
             checks: [
                 check_readme(snap),
-                check_license(snap),
-                check_security_md(snap),
+                check_license(snap, workspace_member),
+                check_security_md(snap, workspace_member),
                 check_tests_present(snap),
                 check_no_env_files(snap),
             ],

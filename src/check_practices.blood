@@ -23,8 +23,12 @@ pub fn check_readme(snap: Snapshot) -> CheckResult {
     )
 }
 
-/// LICENSE file present; recognizes Apache-2.0 and MIT.
-pub fn check_license(snap: Snapshot) -> CheckResult {
+/// LICENSE file present; recognizes Apache-2.0 and MIT. Workspace members
+/// inherit licensing from the workspace root, so the check is n/a for them.
+pub fn check_license(snap: Snapshot, workspace_member: bool) -> CheckResult {
+    if workspace_member {
+        return check_na("LICENSE found", "workspace member: licensing is inherited from the workspace root")
+    }
     let names: Vec<str> = ["LICENSE", "LICENSE.md", "LICENSE.txt", "LICENSE-APACHE", "LICENSE-MIT", "COPYING"]
     for name in names {
         match file_at(snap, name) {
@@ -57,8 +61,12 @@ pub fn check_license(snap: Snapshot) -> CheckResult {
     )
 }
 
-/// SECURITY.md present for responsible disclosure guidance.
-pub fn check_security_md(snap: Snapshot) -> CheckResult {
+/// SECURITY.md present for responsible disclosure guidance. Disclosure policy
+/// is a repository-level concern owned by the workspace root for members.
+pub fn check_security_md(snap: Snapshot, workspace_member: bool) -> CheckResult {
+    if workspace_member {
+        return check_na("SECURITY.md found", "workspace member: disclosure policy lives at the workspace root")
+    }
     if has_file(snap, "SECURITY.md") || has_file(snap, "SECURITY") || has_file(snap, ".github/SECURITY.md") {
         return check_pass("SECURITY.md found", 3, "SECURITY.md found")
     }

@@ -27,8 +27,13 @@ pub struct ManifestInfo {
     pub deps: Vec<DepInfo> = [],
     /// `workspace.blood` exists alongside or instead of a package manifest.
     pub workspace_present: bool = false,
-    /// `toolchain:` found in workspace.blood when present.
+    /// `toolchain:` found in workspace.blood when present — in the scan root or,
+    /// for scans of a workspace member, in the parent workspace root.
     pub workspace_toolchain: str = "",
+    /// True when the scanned directory sits inside a parent workspace: the
+    /// workspace root then owns toolchain pinning and the lockfile, so member
+    /// scans must not fail for missing per-directory equivalents.
+    pub workspace_member: bool = false,
     /// `ffi`, `allow_ffi`, `allow_callbacks` fields seen on the package itself.
     pub self_ffi: bool = false,
 }

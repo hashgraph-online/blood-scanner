@@ -1,0 +1,49 @@
+/// Tests for the `lint` command.
+namespace blood_scanner_cli
+
+fn lint_code(q: LintRequest) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try { run_lint(q)? } catch { CliError { code, .. } => code }
+}
+
+test "lint answers with its exit code" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        project()?
+        assert lint_code(LintRequest { target: .Some("/work/demo") }) == PASSED
+        leak()?
+        assert lint_code(LintRequest { target: .Some("/work/demo") }) == POLICY_FAILED
+        assert lint_code(LintRequest { target: .Some("/work/nothing") }) == BAD_USAGE
+        assert lint_code(LintRequest {}) == BAD_USAGE
+        assert lint_code(LintRequest { list_rules: true }) == PASSED
+        assert lint_code(LintRequest { list_rules: true, target: .Some("/work/demo") }) == BAD_USAGE
+        assert lint_code(LintRequest { explain: .Some("FFI_SELF") }) == PASSED
+        assert lint_code(LintRequest { explain: .Some("NOPE") }) == BAD_USAGE
+        assert lint_code(LintRequest { explain: .Some("FFI_SELF"), fix: true }) == BAD_USAGE
+    }
+}
+
+test "fixing twice changes nothing the second time" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        project()?
+        std.sys.write_text("/work/demo/.gitignore", "build/")?
+        let fix = LintRequest { target: .Some("/work/demo"), fix: true }
+        assert lint_code(fix) == PASSED
+        let once = std.sys.Fs.read_text("/work/demo/.gitignore")?
+        assert once == "build/\n.blood/\n"
+        assert lint_code(fix) == PASSED
+        assert std.sys.Fs.read_text("/work/demo/.gitignore")? == once
+    }
+}
+
+test "without --fix nothing is written, and a link is never followed" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        project()?
+        std.sys.write_text("/work/demo/.gitignore", "build/\n")?
+        assert lint_code(LintRequest { target: .Some("/work/demo") }) == POLICY_FAILED
+        assert std.sys.Fs.read_text("/work/demo/.gitignore")? == "build/\n"
+        std.sys.write_text("/work/outside", "keep\n")?
+        std.sys.Fs.remove("/work/demo/.gitignore")?
+        std.sys.Fs.symlink("/work/outside", "/work/demo/.gitignore")?
+        assert lint_code(LintRequest { target: .Some("/work/demo"), fix: true }) == BAD_USAGE
+        assert std.sys.Fs.read_text("/work/outside")? == "keep\n"
+    }
+}

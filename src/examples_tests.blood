@@ -1,0 +1,39 @@
+/// Tests for the rule examples and the rule guide.
+namespace blood_scanner
+
+/// The clean demo project with the example's files on top.
+fn try_out(files: [Sample]) -> Report fails { ScanFault } {
+    let extra: Vec<(str, str)> = []
+    for f in files { extra.push((f.path.clone(), f.text.clone())) }
+    let snap = demo(extra)
+    let kept: Vec<ProjectFile> = []
+    for f in snap.files { if !f.text.is_empty() { kept.push(f.clone()) } }
+    snap.files = kept
+    scan_snapshot(move snap, ScanOptions {})?
+}
+
+test "every rule has an example, in the order of the table" {
+    let rules = rule_table()
+    let all = rule_examples()
+    assert rules.len() == all.len()
+    for i in 0..rules.len() { assert rules[i].id == all[i].rule_id }
+}
+
+test "each dangerous example is found and each safe one is not" {
+    let wrong: Vec<str> = []
+    for e in rule_examples() {
+        if e.dangerous.is_empty() || e.dangerous[0].path == "$$" { continue }
+        if outcome(try_out(e.dangerous)?, e.rule_id) != "failed" { wrong.push("${e.rule_id} dangerous") }
+        if outcome(try_out(e.safe)?, e.rule_id) == "failed" { wrong.push("${e.rule_id} safe") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "the guide names every rule and hides nothing" {
+    let guide = rules_markdown()
+    for r in rule_table() { assert guide.contains("## ${r.id}\n") }
+    assert !guide.contains("\u{202E}") && guide.contains("<U+202E>")
+    let one = explain_rule("dep_unpinned") ?? ""
+    assert one.contains("DEP_UNPINNED") && one.contains("Set `tag` or `rev`.")
+    assert explain_rule("NOPE") is .None
+}

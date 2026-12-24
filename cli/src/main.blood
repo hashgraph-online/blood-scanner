@@ -52,6 +52,24 @@ pub enum ScannerCmd {
         @cli.Command(long: "schema", default: "v2", value_name: "VERSION")
         schema: str,
     },
+    /// List findings one per line, explain rules, or make safe fixes
+    Lint {
+        /// Directory to check
+        @cli.Command(positional: true)
+        target: Option<str>,
+        /// List every rule
+        @cli.Command(long: "list-rules")
+        list_rules: bool,
+        /// Explain one rule, with a dangerous and a safe example
+        @cli.Command(long: "explain", value_name: "RULE")
+        explain: Option<str>,
+        /// Make fixes that cannot break anything: today, ignoring `.blood` in Git
+        @cli.Command(long: "fix")
+        fix: bool,
+        /// Output format: text, or markdown with --list-rules
+        @cli.Command(long: "format", default: "text", value_name: "FMT")
+        format: str,
+    },
 }
 
 pub const PASSED: u8 = 0
@@ -256,26 +274,30 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     let cmd: ScannerCmd = try { cli.try_parse_env_as<ScannerCmd>("blood-scanner", blood_scanner.TOOL_VERSION)? } catch {
         u => return cli.report(u),
     }
-    let ScannerCmd.Scan { target, format, output, report, min_score, fail_on_severity, strict, baseline, profile, diff_base, repository, commit, package_path, tool_commit, schema } = cmd
     try {
-        if schema == "v1" {
-            if !report.is_empty() || profile != "default" || !repository.is_empty() || !commit.is_empty() || !package_path.is_empty() || !tool_commit.is_empty() || diff_base is .Some(_) {
-                fail CliError { message: "--schema v1 does not support --report, --profile, --repository, --commit, --package-path, --tool-commit or --diff-base" }
-            }
-            std.sys.Stdio.eprintln("--schema v1 is deprecated and goes away in the next minor release")
-            run_v1(target, format, output, min_score, fail_on_severity, strict, baseline)?
-        } else if schema != "v2" {
-            fail CliError { message: "invalid --schema \"$schema\" (expected v2 or v1)" }
-        } else {
-            let chosen = match profile {
-                "default" => blood_scanner.Profile.Default,
-                "first-party" => blood_scanner.Profile.FirstParty,
-                _ => fail CliError { message: "invalid --profile \"$profile\" (expected default or first-party)" },
-            }
-            run_scan(ScanRequest {
-                target, format, output, reports: report, min_score, fail_on_severity, strict, baseline, diff_base,
-                options: blood_scanner.ScanOptions { profile: chosen, repository, commit, package_path, tool_commit },
-            })?
+        match cmd {
+            .Lint { target, list_rules, explain, fix, format } => run_lint(LintRequest { target, list_rules, explain, fix, format })?,
+            .Scan { target, format, output, report, min_score, fail_on_severity, strict, baseline, profile, diff_base, repository, commit, package_path, tool_commit, schema } => {
+                if schema == "v1" {
+                    if !report.is_empty() || profile != "default" || !repository.is_empty() || !commit.is_empty() || !package_path.is_empty() || !tool_commit.is_empty() || diff_base is .Some(_) {
+                        fail CliError { message: "--schema v1 does not support --report, --profile, --repository, --commit, --package-path, --tool-commit or --diff-base" }
+                    }
+                    std.sys.Stdio.eprintln("--schema v1 is deprecated and goes away in the next minor release")
+                    run_v1(target, format, output, min_score, fail_on_severity, strict, baseline)?
+                } else if schema != "v2" {
+                    fail CliError { message: "invalid --schema \"$schema\" (expected v2 or v1)" }
+                } else {
+                    let chosen = match profile {
+                        "default" => blood_scanner.Profile.Default,
+                        "first-party" => blood_scanner.Profile.FirstParty,
+                        _ => fail CliError { message: "invalid --profile \"$profile\" (expected default or first-party)" },
+                    }
+                    run_scan(ScanRequest {
+                        target, format, output, reports: report, min_score, fail_on_severity, strict, baseline, diff_base,
+                        options: blood_scanner.ScanOptions { profile: chosen, repository, commit, package_path, tool_commit },
+                    })?
+                }
+            },
         }
     } catch {
         CliError { message, code } => {

@@ -48,7 +48,7 @@ This is the scanner's result for its own code:
 ```console
 $ ./blood-scanner scan .
 Blood scan: 85/100 (B)
-Gate: Clear. Confidence: high. Checked 100 of 100 files.
+Gate: Clear. Confidence: high. Checked 101 of 101 files.
 
   Security behaviour: 44 of 51 points, weight 30
   Package conformance: 23 of 23 points, weight 20
@@ -301,7 +301,7 @@ A report also has `json()`, `markdown()`, `sarif()` and `text()`. To see every p
     fail_on_severity: high
 ```
 
-The Action installs Blood 0.0.22, checks its checksum, builds the scanner from the commit you pinned and scans once.
+The Action downloads one released scanner file, checks it against the digest in [`scanner-release.json`](scanner-release.json) at the commit you pinned, and scans once. The same pinned commit always runs the same file. It works on Linux (x86-64 and arm64) and macOS (arm64) runners, and stops if the digest is wrong or there is no file for the runner.
 
 | Input | Default | |
 | --- | --- | --- |

@@ -21,3 +21,5 @@ The long number after `@` pins one released scanner. Your result changes only wh
 ## See it on HOL
 
 Projects in [Awesome Blood](https://github.com/hashgraph-online/awesome-blood) are scanned each night. Their results are on [hol.org](https://hol.org/registry/blood-lang), with a badge for your README. That scan is separate from the one in your repository.
+
+You can also send your own result. Add `report_to_hol: true` under `with:`, and `id-token: write` under `permissions:`. It then shows on the same page as "Reported by the project", next to the nightly one. [What is sent](../README.md#send-your-result-to-hol).

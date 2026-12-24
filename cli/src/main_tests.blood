@@ -133,8 +133,8 @@ test "neither a credential nor the folder on disk reaches any report" {
 test "flags reach the request" {
     let cmd = cli.parse<ScannerCmd>(["scan", ".", "--report", "json=a", "--report", "sarif=b", "--min-score", "80", "--baseline", "x"])?
     let ScannerCmd.Scan { report, min_score, baseline, schema, profile, .. } = cmd else { assert false; return }
-    assert report.len() == 2 && min_score == 80 && baseline == Option.Some("x")
-    assert schema == "v2" && profile == "default"
+    assert report.len() == 2 && min_score == Option.Some(80u64) && baseline == Option.Some("x")
+    assert schema == "v2" && profile is .None
 }
 
 test "a missing base folder is an error, and a real one is compared" {

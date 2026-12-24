@@ -1,0 +1,46 @@
+/// Finds the configuration file. The scanned project's own file counts only when the caller says so.
+namespace blood_scanner_cli
+
+pub struct Settings {
+    pub limits: blood_scanner.Config = blood_scanner.Config {},
+    pub origin: Option<blood_scanner.ConfigSource> = .None,
+}
+
+priv fn folder_of(path: str) -> str {
+    let cut: Option<u64> = .None
+    for i in 0..path.len() { if path.byte(i) == '/' { cut = .Some(i) } }
+    match cut {
+        .Some(0) => "/",
+        .Some(i) => path[0..i].clone(),
+        .None => ".",
+    }
+}
+
+pub fn find_config(target: str, named: Option<str>, trust_project: bool) -> Settings needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let own = "$target/${blood_scanner.CONFIG_NAME}"
+    if named is .Some(_) && trust_project { fail CliError { message: "use --config or --trust-project-config, not both" } }
+    let path = match named {
+        .Some(p) => p,
+        .None => {
+            if !trust_project {
+                let there = try std.sys.Fs.lstat(own)
+                if there is .Ok(_) { std.sys.Stdio.eprintln("The project's own ${blood_scanner.CONFIG_NAME} was not used. Pass --trust-project-config to use it.") }
+                return Settings {}
+            }
+            own
+        },
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        _ => fail CliError { message: "cannot read the configuration file \"$path\"" },
+    }
+    let limits = try { blood_scanner.read_config(text)? } catch {
+        blood_scanner.ConfigRefused { why } => fail CliError { message: "configuration \"$path\": $why" },
+    }
+    if limits.baseline is .Some(b) {
+        if !b.starts_with("/") { limits.baseline = .Some("${folder_of(path)}/$b") }
+    }
+    let h = std.crypto.Sha256.new()
+    h.update(text)
+    let origin = blood_scanner.ConfigSource { digest: "sha256:${blood_scanner.hex_of(h.finish())}", from_project: lies_inside(path, target) }
+    Settings { limits, origin: .Some(origin) }
+}

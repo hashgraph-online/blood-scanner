@@ -80,7 +80,8 @@
         "rulesetDigest",
         "scoreVersion",
         "profile",
-        "policy"
+        "policy",
+        "config"
       ],
       "properties": {
         "name": {
@@ -112,8 +113,31 @@
           "type": "string",
           "enum": [
             "default",
-            "first-party"
+            "first-party",
+            "public-registry",
+            "strict-security"
           ]
+        },
+        "config": {
+          "description": "The configuration file that set limits, when one was used.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "digest",
+            "fromProject"
+          ],
+          "properties": {
+            "digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "fromProject": {
+              "type": "boolean"
+            }
+          }
         },
         "policy": {
           "description": "The file of accepted findings, when one was used.",

@@ -1,0 +1,29 @@
+/// Tests for finding the configuration file.
+namespace blood_scanner_cli
+
+test "the scanned project's file is ignored unless the caller trusts it" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        project()?
+        std.sys.write_text("/work/demo/.blood-scanner.toml", "[scanner]\nmin_score = 1\nbaseline = \"mine.toml\"\n")?
+        let ignored = find_config("/work/demo", .None, false)?
+        assert ignored.limits.min_score is .None && ignored.origin is .None
+        let used = find_config("/work/demo", .None, true)?
+        assert used.limits.min_score == Option.Some(1u64) && used.limits.baseline == Option.Some("/work/demo/mine.toml")
+        let .Some(o) = used.origin else { assert false; return }
+        assert o.from_project && o.digest.starts_with("sha256:")
+        std.sys.write_text("/work/ours.toml", "[scanner]\nmin_score = 90\n")?
+        let ours = find_config("/work/demo", .Some("/work/ours.toml"), false)?
+        let .Some(from) = ours.origin else { assert false; return }
+        assert !from.from_project
+    }
+}
+
+test "a missing or wrong file is an error" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        project()?
+        for (named, trust) in [(Option.Some("/work/none.toml"), false), (Option.None, true), (Option.Some("/work/x"), true)] {
+            let stopped = try { let _ = find_config("/work/demo", named, trust)?; false } catch { CliError { code, .. } => code == BAD_USAGE }
+            assert stopped
+        }
+    }
+}

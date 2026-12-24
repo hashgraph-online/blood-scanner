@@ -19,20 +19,26 @@ pub enum ScannerCmd {
         @cli.Command(long: "report", value_name: "FMT=FILE")
         report: Vec<str>,
         /// Fail if the score is below this number (0-100)
-        @cli.Command(long: "min-score", default: "0", value_name: "N")
-        min_score: u64,
+        @cli.Command(long: "min-score", value_name: "N")
+        min_score: Option<u64>,
         /// Fail if any finding has this severity or a higher one
-        @cli.Command(long: "fail-on-severity", default: "none", value_name: "SEV")
-        fail_on_severity: str,
+        @cli.Command(long: "fail-on-severity", value_name: "SEV")
+        fail_on_severity: Option<str>,
         /// Fail when there is any finding
         @cli.Command(long: "strict")
         strict: bool,
         /// TOML file of accepted findings; they still count in the score
         @cli.Command(long: "baseline", value_name: "FILE")
         baseline: Option<str>,
-        /// Rule profile: default or first-party
-        @cli.Command(long: "profile", default: "default", value_name: "NAME")
-        profile: str,
+        /// Rules that must pass: default, public-registry, strict-security or first-party
+        @cli.Command(long: "profile", value_name: "NAME")
+        profile: Option<str>,
+        /// TOML file with your usual limits; flags win over it
+        @cli.Command(long: "config", value_name: "FILE")
+        config: Option<str>,
+        /// Use the .blood-scanner.toml of the scanned project
+        @cli.Command(long: "trust-project-config")
+        trust_project_config: bool,
         /// Folder with an earlier version; new powers since then come first in the report
         @cli.Command(long: "diff-base", value_name: "DIR")
         diff_base: Option<str>,
@@ -277,24 +283,28 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     try {
         match cmd {
             .Lint { target, list_rules, explain, fix, format } => run_lint(LintRequest { target, list_rules, explain, fix, format })?,
-            .Scan { target, format, output, report, min_score, fail_on_severity, strict, baseline, profile, diff_base, repository, commit, package_path, tool_commit, schema } => {
+            .Scan { target, format, output, report, min_score, fail_on_severity, strict, baseline, profile, diff_base, repository, commit, package_path, tool_commit, schema, config, trust_project_config } => {
                 if schema == "v1" {
-                    if !report.is_empty() || profile != "default" || !repository.is_empty() || !commit.is_empty() || !package_path.is_empty() || !tool_commit.is_empty() || diff_base is .Some(_) {
-                        fail CliError { message: "--schema v1 does not support --report, --profile, --repository, --commit, --package-path, --tool-commit or --diff-base" }
+                    if !report.is_empty() || profile is .Some(_) || config is .Some(_) || trust_project_config || !repository.is_empty() || !commit.is_empty() || !package_path.is_empty() || !tool_commit.is_empty() || diff_base is .Some(_) {
+                        fail CliError { message: "--schema v1 does not support --report, --profile, --repository, --commit, --package-path, --tool-commit, --config, --trust-project-config or --diff-base" }
                     }
                     std.sys.Stdio.eprintln("--schema v1 is deprecated and goes away in the next minor release")
-                    run_v1(target, format, output, min_score, fail_on_severity, strict, baseline)?
+                    run_v1(target, format, output, min_score ?? 0, fail_on_severity ?? "none", strict, baseline)?
                 } else if schema != "v2" {
                     fail CliError { message: "invalid --schema \"$schema\" (expected v2 or v1)" }
                 } else {
-                    let chosen = match profile {
-                        "default" => blood_scanner.Profile.Default,
-                        "first-party" => blood_scanner.Profile.FirstParty,
-                        _ => fail CliError { message: "invalid --profile \"$profile\" (expected default or first-party)" },
+                    let usual = find_config(target, config, trust_project_config)?
+                    let name = profile ?? usual.limits.profile ?? "default"
+                    let .Some(chosen) = blood_scanner.Profile.parse(name) else {
+                        fail CliError { message: "invalid --profile \"$name\" (expected default, public-registry, strict-security or first-party)" }
                     }
                     run_scan(ScanRequest {
-                        target, format, output, reports: report, min_score, fail_on_severity, strict, baseline, diff_base,
-                        options: blood_scanner.ScanOptions { profile: chosen, repository, commit, package_path, tool_commit },
+                        target, format, output, reports: report, diff_base,
+                        min_score: min_score ?? usual.limits.min_score ?? 0,
+                        fail_on_severity: fail_on_severity ?? usual.limits.fail_on_severity ?? "none",
+                        strict: strict || (usual.limits.strict ?? false),
+                        baseline: if baseline is .Some(_) { baseline } else { usual.limits.baseline },
+                        options: blood_scanner.ScanOptions { profile: chosen, repository, commit, package_path, tool_commit, config: usual.origin },
                     })?
                 }
             },

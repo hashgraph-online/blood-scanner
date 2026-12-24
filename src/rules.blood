@@ -2,7 +2,7 @@
 namespace blood_scanner
 
 /// Raised whenever a rule, its severity, its weight or its matching changes.
-pub const RULESET_VERSION: str = "2.0.0"
+pub const RULESET_VERSION: str = "2.1.0"
 
 /// The six parts of the score and their weights.
 @derive(Copy, Eq)
@@ -159,6 +159,15 @@ pub fn rule_table() -> Vec<Rule> {
         rule("LIBC_BYPASS", .Medium, .Authority, 3, "high", "Direct operating system calls",
             "These calls go around the services that permissions and tests control.",
             "Use `std.sys` services."),
+        rule("DEP_OVER_GRANTED", .Medium, .Authority, 3, "high", "Dependency is given powers it does not use",
+            "An unused power does nothing today and is there for the next version, or for an attacker.",
+            "Remove the unused names from `caps`."),
+        rule("DEP_RISKY_CAPS", .Medium, .Authority, 3, "very-high", "Outside dependency can read data and send it",
+            "Code from another repository that has the network next to files, variables or programs can send away what it reads.",
+            "Drop one of the powers, or review the dependency and pin the reviewed commit."),
+        rule("NATIVE_BINARY_COMMITTED", .Medium, .Authority, 3, "very-high", "Compiled native code is committed",
+            "Nobody can read a compiled file, and no permission limits it once it runs.",
+            "Build it from source, or publish it as a release file with a checksum."),
 
         rule("RELEASE_HISTORY", .Info, .Maintenance, 1, "very-high", "Release history",
             "A folder on disk does not show how a project is maintained.",

@@ -14,6 +14,52 @@ priv fn count_of(findings: [Finding], severity: Severity) -> u64 {
 /// Percent of seen files whose contents were checked, rounded down.
 pub fn Report.percent(r: Report) -> u64 { if r.files_seen == 0 { 0 } else { r.files_checked * 100 / r.files_seen } }
 
+priv fn changes_json(items: [PowerChange]) -> Json {
+    let out: Vec<Json> = []
+    for c in items {
+        out.push(.Object([
+            entry("kind", .Text(c.kind.clone())), entry("subject", .Text(c.subject.clone())), entry("package", text_or_null(c.package)),
+            entry("caps", words(c.caps)), entry("nativeCode", .Bool(c.native)), entry("isNew", .Bool(c.is_new)),
+            entry("file", .Text(c.file.clone())), entry("line", if c.line == 0 { .Null } else { .Int(c.line) }),
+        ]))
+    }
+    .List(out)
+}
+
+priv fn Report.capabilities(r: Report) -> Json {
+    let packages: Vec<Json> = []
+    for x in r.inventory.packages {
+        packages.push(.Object([
+            entry("name", .Text(x.name.clone())), entry("file", .Text(x.file.clone())),
+            entry("declared", match x.declared { .Some(c) => words(c), .None => Json.Null }),
+            entry("used", words(x.used)), entry("nativeCode", .Bool(x.native)),
+        ]))
+    }
+    let deps: Vec<Json> = []
+    for x in r.inventory.dependencies {
+        deps.push(.Object([
+            entry("package", text_or_null(x.package)), entry("file", .Text(clean_path(x.file))), entry("line", if x.line == 0 { .Null } else { .Int(x.line) }),
+            entry("via", .List([Json.Text(clean_path(s)) for s in x.via])), entry("caps", words(x.caps)), entry("basis", .Text(x.basis.label())),
+            entry("nativeCode", .Bool(x.native)), entry("callbacks", .List([Json.Text(clean_path(s)) for s in x.callbacks])), entry("testOnly", .Bool(x.only_tests)),
+        ]))
+    }
+    let native: Vec<Json> = []
+    for x in r.inventory.native {
+        native.push(.Object([
+            entry("kind", .Text(x.kind.clone())), entry("file", .Text(x.file.clone())), entry("line", if x.line == 0 { .Null } else { .Int(x.line) }),
+            entry("detail", .Text(x.detail.clone())), entry("explained", .Bool(x.explained)), entry("testOnly", .Bool(x.only_tests)),
+        ]))
+    }
+    let changes = match r.changes {
+        .None => Json.Null,
+        .Some(c) => Json.Object([
+            entry("baseTreeDigest", .Text(c.base_tree.clone())), entry("complete", .Bool(c.complete)),
+            entry("added", changes_json(c.added)), entry("removed", changes_json(c.removed)),
+        ]),
+    }
+    .Object([entry("packages", .List(packages)), entry("dependencies", .List(deps)), entry("native", .List(native)), entry("changes", changes)])
+}
+
 /// Everything except the time of the scan. `resultHash` covers exactly this.
 pub fn Report.body(r: Report) -> Vec<JsonField> {
     let table = rule_table()
@@ -93,6 +139,7 @@ pub fn Report.body(r: Report) -> Vec<JsonField> {
         ])),
         entry("rules", .List(rules)),
         entry("evidence", .List(evidence)),
+        entry("capabilities", r.capabilities()),
         entry("coverage", .Object([
             entry("complete", .Bool(r.complete)), entry("filesSeen", .Int(r.files_seen)), entry("filesChecked", .Int(r.files_checked)),
             entry("filesSkipped", .Int(r.files_seen - r.files_checked)), entry("percent", .Int(r.percent())), entry("gaps", .List(gaps)),

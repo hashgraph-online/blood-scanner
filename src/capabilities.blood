@@ -1,0 +1,554 @@
+/// What each package can reach: files, network, other programs, native code. Read from the
+/// manifests and the code, never by running anything.
+namespace blood_scanner
+
+/// Every power a manifest can name, with what it lets code do.
+pub const CAPS: [(str, str); 10] = [
+    ("Net", "use the network"), ("Process", "start other programs"), ("Fs", "read and write files"),
+    ("Env", "read environment variables"), ("Db", "use databases"), ("Stdio", "read and write standard streams"),
+    ("Tty", "control the terminal"), ("Scheduler", "start tasks"), ("Clock", "read the time"),
+    ("Random", "get random numbers"),
+]
+
+pub fn cap_meaning(cap: str) -> str {
+    for c in CAPS {
+        if c.0 == cap { return c.1.clone() }
+    }
+    "a power this scanner does not know"
+}
+
+/// How a dependency's powers were established.
+@derive(Copy, Eq)
+pub enum CapBasis {
+    /// The manifest lists them.
+    Declared,
+    /// A grant passes them on.
+    Granted,
+    /// A workspace or path package without `caps`: what its code uses.
+    Inferred,
+    /// Without `caps` the compiler gives a fetched package nothing.
+    None,
+    /// An official package that needs powers the manifest does not list.
+    Unstated,
+}
+
+pub fn CapBasis.label(b: CapBasis) -> str {
+    match b {
+        .Declared => "declared",
+        .Granted => "granted",
+        .Inferred => "inferred",
+        .None => "none",
+        .Unstated => "unstated",
+    }
+}
+
+pub struct PackagePower {
+    pub name: str,
+    pub file: str,
+    /// The package's own `caps`, when it sets them.
+    pub declared: Option<Vec<str>>,
+    /// Services its shipped code names.
+    pub used: Vec<str>,
+    pub native: bool,
+}
+
+pub struct DepPower {
+    /// Name of the package that holds the entry, or "" for the workspace file.
+    pub package: str,
+    pub file: str,
+    pub line: u64,
+    /// The dependency, or the chain a grant follows.
+    pub via: Vec<str>,
+    pub caps: Vec<str>,
+    pub basis: CapBasis,
+    pub native: bool,
+    pub callbacks: Vec<str>,
+    pub only_tests: bool,
+}
+
+/// One place where code leaves what the compiler can check.
+pub struct NativePlace {
+    pub kind: str,
+    pub file: str,
+    pub line: u64,
+    pub detail: str,
+    /// A comment stands next to it, or the README names the file.
+    pub explained: bool,
+    pub only_tests: bool,
+}
+
+pub struct Inventory {
+    pub packages: Vec<PackagePower> = [],
+    pub dependencies: Vec<DepPower> = [],
+    pub native: Vec<NativePlace> = [],
+}
+
+/// A set of powers, plus the two cases where the set cannot be trusted to be complete.
+priv struct Reach {
+    caps: Vec<str> = [],
+    /// The code names `std.sys.Host`, which is every power.
+    all: bool = false,
+    /// Part of the code is outside this project.
+    unknown: bool = false,
+}
+
+priv fn Reach.add(mut r: Reach, cap: str) { if !r.caps.contains(cap) { r.caps.push(cap.clone()) } }
+
+priv fn Reach.join(mut r: Reach, other: Reach) {
+    for c in other.caps { r.add(c) }
+    if other.all { r.all = true }
+    if other.unknown { r.unknown = true }
+}
+
+/// The powers in table order.
+priv fn Reach.list(r: Reach) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in CAPS {
+        if r.all || r.caps.contains(c.0) { out.push(c.0.clone()) }
+    }
+    out
+}
+
+/// Words of a manifest's `caps`, in table order. An unknown word is kept, cleaned, at the end.
+priv fn cap_words(words: [str]) -> Vec<str> {
+    let names: Vec<str> = []
+    for w in words { names.push(clean_path(if w.starts_with(".") { w[1..w.len()] } else { w })) }
+    let out: Vec<str> = []
+    for c in CAPS {
+        if names.contains(c.0) { out.push(c.0.clone()) }
+    }
+    for n in names {
+        if !out.contains(n) { out.push(n.clone()) }
+    }
+    out
+}
+
+priv fn merged(a: [str], b: [str]) -> Vec<str> {
+    let all: Vec<str> = []
+    for x in a { all.push(x.clone()) }
+    for x in b { all.push(x.clone()) }
+    cap_words(all)
+}
+
+/// Adds the powers behind the service names in a match such as `std.sys.{Net, Clock}`.
+priv fn add_services(text: str, mut into: Reach) {
+    let i: u64 = 0
+    while i < text.len() {
+        if !is_word_byte(text.byte(i)) {
+            i += 1
+            continue
+        }
+        let end = i
+        while end < text.len() && is_word_byte(text.byte(end)) { end += 1 }
+        let word = text[i..end].clone()
+        i = end
+        match word {
+            "Host" => { into.all = true },
+            "Tasks" => into.add("Scheduler"),
+            "Dns" => into.add("Net"),
+            "Signals" => into.add("Process"),
+            _ => {
+                for c in CAPS {
+                    if c.0 == word { into.add(word) }
+                }
+            },
+        }
+    }
+}
+
+/// What the code of each package names, in the order of `p.manifests`.
+priv struct Named {
+    /// Shipped code only.
+    shipped: Vec<Reach>,
+    /// Shipped and test code. A grant is only called too wide when neither needs it.
+    any: Vec<Reach>,
+}
+
+priv fn read_named(p: Project, patterns: [Pattern]) -> Named {
+    let named = Named { shipped: [], any: [] }
+    for _ in p.manifests {
+        named.shipped.push(Reach {})
+        named.any.push(Reach {})
+    }
+    for i in 0..p.sources.len() {
+        let .Some(owner) = p.owner_at(p.sources[i].path) else { continue }
+        let code = p.sources[i].layers.code
+        for h in match_all(patterns, code) {
+            let text = code[h.lo..h.hi]
+            add_services(text, mut named.any[owner])
+            if p.test_reason(i, h.lo).is_empty() { add_services(text, mut named.shipped[owner]) }
+        }
+    }
+    named
+}
+
+/// Where a dependency leads.
+priv enum Target {
+    /// Index into `Project.manifests`.
+    Package(u64),
+    Official(str),
+    /// Code fetched from somewhere else, so not in this scan.
+    Outside,
+    Unknown,
+}
+
+priv fn Project.target(p: Project, m: Manifest, d: Dep) -> Target {
+    match d.source {
+        .Toolchain => .Official(d.name.clone()),
+        .Git => .Outside,
+        .Unknown => .Unknown,
+        .Path => {
+            let folder = resolve_link(m.dir, d.path)
+            for i in 0..p.manifests.len() {
+                if folder is .Some(want) {
+                    if p.manifests[i].dir == want { return .Package(i) }
+                }
+            }
+            .Unknown
+        },
+        .Local => {
+            for i in 0..p.manifests.len() {
+                if p.manifests[i].name == d.name { return .Package(i) }
+            }
+            .Unknown
+        },
+    }
+}
+
+/// Follows a grant's chain. Once it enters fetched code, everything after that is outside too.
+priv fn Project.chain_target(p: Project, at: Option<u64>, via: [str]) -> Target {
+    if via.is_empty() { return .Unknown }
+    let here = at
+    let found = Target.Unknown
+    for step in 0..via.len() {
+        let next = Target.Unknown
+        for i in 0..p.manifests.len() {
+            if here is .Some(only) {
+                if i != only { continue }
+            }
+            for d in p.manifests[i].deps {
+                if next is .Unknown && d.name == via[step] { next = p.target(p.manifests[i], d) }
+            }
+        }
+        found = next
+        match found {
+            .Package(i) => { here = .Some(i) },
+            // An official package only depends on official packages.
+            .Official(_) => return .Official(via[via.len() - 1].clone()),
+            .Outside => return .Outside,
+            .Unknown => return .Unknown,
+        }
+    }
+    found
+}
+
+/// Everything package `at` needs: its own code and what it passes on.
+priv fn Project.reach(p: Project, own: [Reach], at: u64, known: bool, mut seen: Vec<u64>) -> Reach {
+    let out = Reach {}
+    if seen.contains(at) { return out }
+    seen.push(at)
+    out.join(own[at])
+    for d in p.manifests[at].deps {
+        match p.target(p.manifests[at], d) {
+            .Package(i) => out.join(p.reach(own, i, known, mut seen)),
+            .Official(name) => match official_package(name) {
+                .Some(o) => {
+                    if !known { out.unknown = true }
+                    for c in o.caps { out.add(c) }
+                },
+                .None => { out.unknown = true },
+            },
+            .Outside => { for c in cap_words(d.caps ?? []) { out.add(c) } },
+            .Unknown => { out.unknown = true },
+        }
+    }
+    for g in p.manifests[at].grants {
+        for c in cap_words(g.caps) { out.add(c) }
+    }
+    out
+}
+
+priv fn without(caps: [str], needed: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in caps {
+        let used = false
+        for n in needed { if n == c { used = true } }
+        if !used { out.push(c.clone()) }
+    }
+    out
+}
+
+/// `Net` next to a way to collect something worth sending.
+priv fn is_risky(caps: [str]) -> bool {
+    let net = false
+    let source = false
+    for c in caps {
+        if c == "Net" { net = true }
+        if c == "Fs" || c == "Env" || c == "Process" { source = true }
+    }
+    net && source
+}
+
+priv struct Counts {
+    /// Entries whose need could be worked out.
+    compared: u64 = 0,
+    /// Entries for code fetched from elsewhere.
+    outside: u64 = 0,
+}
+
+/// Compares one entry with what its target needs.
+priv fn Project.judge_entry(p: Project, own: [Reach], known: bool, target: Target, entry: DepPower, mut n: Counts, mut out: Ledger) {
+    let label = clean_path(std.text.join(entry.via, " > "))
+    let key = std.text.join(entry.via, ">")
+    let reason = if entry.only_tests { "A test-only dependency." } else { "" }
+    let needed: Option<Vec<str>> = .None
+    match target {
+        .Package(i) => {
+            let seen: Vec<u64> = []
+            let r = p.reach(own, i, known, mut seen)
+            if !r.unknown { needed = .Some(r.list()) }
+        },
+        .Official(name) => {
+            if known {
+                if official_package(name) is .Some(o) { needed = .Some(o.caps) }
+            }
+        },
+        .Outside => {
+            n.outside += 1
+            if is_risky(entry.caps) {
+                out.find("DEP_RISKY_CAPS", entry.file, entry.line, key, "`$label` can use the network and also ${risky_words(entry.caps)}.", reason)
+            }
+        },
+        .Unknown => {},
+    }
+    if needed is .Some(list) {
+        n.compared += 1
+        let extra = without(entry.caps, list)
+        if !extra.is_empty() {
+            out.find("DEP_OVER_GRANTED", entry.file, entry.line, key, "`$label` is given ${std.text.join(extra, ", ")}, which nothing in it uses.", reason)
+        }
+    }
+}
+
+priv fn risky_words(caps: [str]) -> str {
+    let out: Vec<str> = []
+    for c in CAPS {
+        for have in caps {
+            if have == c.0 && (c.0 == "Fs" || c.0 == "Env" || c.0 == "Process") { out.push(c.1.clone()) }
+        }
+    }
+    std.text.join(out, ", ")
+}
+
+/// Builds the list of powers and settles the two rules about them.
+pub fn check_powers(p: Project, patterns: [Pattern], mut out: Ledger) {
+    if p.manifests.is_empty() {
+        out.skip("DEP_OVER_GRANTED", "No package manifest that could be read.")
+        out.skip("DEP_RISKY_CAPS", "No package manifest that could be read.")
+        return
+    }
+    let named = read_named(p, patterns)
+    let known = out.toolchain == OFFICIAL_TOOLCHAIN
+    let n = Counts {}
+    for i in 0..p.manifests.len() {
+        let m = p.manifests[i]
+        out.inventory.packages.push(PackagePower {
+            name: clean_path(m.name),
+            file: clean_path(m.path),
+            declared: match m.caps { .Some(c) => Option.Some(cap_words(c)), .None => Option.None },
+            used: named.shipped[i].list(),
+            native: m.ffi_line > 0,
+        })
+        for d in m.deps {
+            let target = p.target(m, d)
+            let entry = DepPower {
+                package: clean_path(m.name), file: m.path.clone(), line: d.line, via: [d.name.clone()], caps: [],
+                basis: .None, native: d.allow_ffi || !d.callbacks.is_empty(), callbacks: d.callbacks.clone(), only_tests: d.only_tests,
+            }
+            if d.caps is .Some(c) {
+                entry.caps = cap_words(c)
+                entry.basis = .Declared
+                p.judge_entry(named.any, known, target, entry, mut n, mut out)
+            } else {
+                match target {
+                    .Package(at) => {
+                        let seen: Vec<u64> = []
+                        entry.caps = p.reach(named.shipped, at, known, mut seen).list()
+                        entry.basis = .Inferred
+                    },
+                    .Official(name) => {
+                        if official_package(name) is .Some(o) {
+                            if known && !o.caps.is_empty() { entry.basis = .Unstated }
+                        }
+                    },
+                    .Outside => { n.outside += 1 },
+                    .Unknown => { entry.basis = .Unstated },
+                }
+            }
+            out.inventory.dependencies.push(entry)
+        }
+        for g in m.grants { p.add_grant(named.any, known, .Some(i), m.name, m.path, g, mut n, mut out) }
+    }
+    if p.workspace is .Some(w) {
+        for g in w.grants { p.add_grant(named.any, known, .None, "", p.workspace_file, g, mut n, mut out) }
+    }
+    if n.compared == 0 {
+        out.skip("DEP_OVER_GRANTED", "No dependency is given powers that this scan can compare with its code.")
+    } else {
+        out.settle("DEP_OVER_GRANTED", "Compared ${n.compared} dependency(ies). None is given more than it uses.")
+    }
+    if n.outside == 0 {
+        out.skip("DEP_RISKY_CAPS", "No dependencies from other repositories.")
+    } else {
+        out.settle("DEP_RISKY_CAPS", "No outside dependency joins the network with files, variables or programs.")
+    }
+}
+
+priv fn Project.add_grant(p: Project, own: [Reach], known: bool, at: Option<u64>, package: str, file: str, g: Grant, mut n: Counts, mut out: Ledger) {
+    let entry = DepPower {
+        package: clean_path(package), file: file.clone(), line: g.line, via: g.via.clone(), caps: cap_words(g.caps),
+        basis: .Granted, native: g.allow_ffi, callbacks: [], only_tests: false,
+    }
+    p.judge_entry(own, known, p.chain_target(at, g.via), entry, mut n, mut out)
+    out.inventory.dependencies.push(entry)
+}
+
+/// Whether the text says something about `line`: a comment on it, or right above it. Attributes
+/// between the comment and the line are passed over.
+priv fn has_comment(text: str, line: u64) -> bool {
+    if line == 0 { return false }
+    let rows = text.lines()
+    if line > rows.len() { return false }
+    let own = rows[line - 1]
+    let at = std.text.rfind(own, "//") ?? own.len()
+    if at < own.len() && (at == 0 || own.byte(at - 1) != ':') && own[at..own.len()].trim().len() > 5 { return true }
+    let i = line - 1
+    while i > 0 {
+        i -= 1
+        let t = rows[i].trim()
+        if t.starts_with("//") { return t.len() > 5 }
+        if !t.starts_with("@") { return false }
+    }
+    false
+}
+
+/// Lists native code from the findings already made, so the list and the rules cannot disagree.
+pub fn list_native(snap: Snapshot, mut out: Ledger) {
+    let readme = ""
+    for f in snap.files {
+        if dir_name(f.path).is_empty() && base_name(f.path).lower().starts_with("readme") { readme = f.text.clone() }
+    }
+    for f in out.findings {
+        let kind = match f.rule_id {
+            "UNSAFE_CODE" => if f.key == "ffi-attr" { "native-function" } else { "unsafe" },
+            "LIBC_BYPASS" => "operating-system-call",
+            "FFI_SELF" => "native-library",
+            "FFI_DEP" => "native-dependency",
+            "NATIVE_BINARY_COMMITTED" => "native-binary",
+            _ => continue,
+        }
+        let explained = if kind == "native-binary" {
+            readme.contains(base_name(f.file))
+        } else if snap.file(f.file) is .Some(source) {
+            has_comment(source.text, f.line)
+        } else { false }
+        out.inventory.native.push(NativePlace {
+            kind: kind.clone(), file: f.file.clone(), line: f.line, detail: f.message.clone(), explained,
+            only_tests: !f.test_reason.is_empty(),
+        })
+    }
+}
+
+/// One power the scanned version has and the base did not.
+pub struct PowerChange {
+    /// "dependency", "package" or "native".
+    pub kind: str,
+    pub subject: str,
+    /// Package that holds the entry, or "".
+    pub package: str,
+    pub caps: Vec<str>,
+    pub native: bool,
+    /// The dependency or package itself is new.
+    pub is_new: bool,
+    pub file: str,
+    pub line: u64,
+}
+
+pub struct PowerDiff {
+    pub base_tree: str,
+    /// Both versions were read completely. If not, the list can miss or repeat something.
+    pub complete: bool,
+    pub added: Vec<PowerChange>,
+    pub removed: Vec<PowerChange>,
+}
+
+/// An inventory reduced to entries that can be looked up by name.
+priv fn Inventory.entries(inv: Inventory) -> Vec<(str, PowerChange)> {
+    let out: Vec<(str, PowerChange)> = []
+    for d in inv.dependencies {
+        let kind = if d.only_tests { "test dependency" } else { "dependency" }
+        out.push(("$kind\0${d.file}\0${std.text.join(d.via, "\0")}", PowerChange {
+            kind: kind.clone(), subject: clean_path(std.text.join(d.via, " > ")), package: d.package.clone(), caps: d.caps.clone(),
+            native: d.native, is_new: false, file: d.file.clone(), line: d.line,
+        }))
+    }
+    for x in inv.packages {
+        out.push(("package\0${x.file}", PowerChange {
+            kind: "package", subject: x.name.clone(), package: "", caps: merged(x.used, x.declared ?? []),
+            native: x.native, is_new: false, file: x.file.clone(), line: 0,
+        }))
+    }
+    for x in inv.native {
+        if x.kind == "native-dependency" || x.kind == "native-library" || x.only_tests { continue }
+        out.push(("native\0${x.file}\0${x.kind}\0${x.detail}", PowerChange {
+            kind: "native", subject: x.detail.clone(), package: "", caps: [], native: true, is_new: false, file: x.file.clone(), line: x.line,
+        }))
+    }
+    out
+}
+
+/// What `now` can do and `before` could not.
+priv fn gained(now: Inventory, before: Inventory) -> Vec<PowerChange> {
+    let out: Vec<PowerChange> = []
+    let old = before.entries()
+    let listed: std.Map<str, u64> = std.Map.new()
+    for i in 0..old.len() { listed.insert(old[i].0.clone(), i) }
+    let seen: Set<str> = Set.new()
+    for (key, entry) in now.entries() {
+        if seen.contains(key) { continue }
+        seen.insert(key.clone())
+        let change = entry.clone()
+        let at = listed.get(key) ?? old.len()
+        if at == old.len() {
+            change.is_new = true
+        } else {
+            if entry.kind == "native" { continue }
+            change.caps = without(entry.caps, old[at].1.caps)
+            change.native = entry.native && !old[at].1.native
+        }
+        if !change.caps.is_empty() || change.native { out.push(change) }
+    }
+    // Network and program access first, then the rest, always in the same order.
+    out.sort_by_key(|c| "${danger(c)}${c.kind}\0${c.subject}\0${c.file}\0${c.package}")
+    out
+}
+
+/// Place in `CAPS` of the strongest power, as one letter.
+priv fn danger(c: PowerChange) -> str {
+    for i in 0..CAPS.len() {
+        if c.caps.contains(CAPS[i].0) { return ["a", "b", "d", "e", "f", "g", "h", "i", "j", "k"][i].clone() }
+    }
+    "c"
+}
+
+pub fn compare_powers(now: Inventory, before: Inventory, base_tree: str, complete: bool) -> PowerDiff {
+    PowerDiff { base_tree: base_tree.clone(), complete, added: gained(now, before), removed: gained(before, now) }
+}
+
+/// "Net (use the network), native code"
+pub fn PowerChange.words(c: PowerChange) -> str {
+    let out: Vec<str> = []
+    for cap in c.caps { out.push("$cap (${cap_meaning(cap)})") }
+    if c.native { out.push("native code") }
+    std.text.join(out, ", ")
+}

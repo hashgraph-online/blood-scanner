@@ -40,6 +40,8 @@ pub struct Patterns {
     pub shell_text: Vec<Pattern>,
     pub download_pipe: Vec<Pattern>,
     pub blobs: Vec<Pattern>,
+    /// Service names that stand for a power.
+    pub powers: Vec<Pattern>,
 }
 
 /// Fails only when a pattern itself is wrong, which tests rule out.
@@ -97,6 +99,11 @@ pub fn Patterns.compile() -> Patterns fails { regex.Refused } {
             ("base64-blob", "", "long Base64 text", r#""[A-Za-z0-9+/]{160,}={0,2}""#),
             ("hex-blob", "", "long hexadecimal text", r#""(0x)?[0-9a-fA-F]{200,}""#),
         ])?,
+        powers: table([
+            ("sys-service", "sys", "a system service", r"\bstd\s*\.\s*sys\s*\.\s*(Fs|Net|Dns|Process|Signals|Env|Stdio|Tty|Clock|Random|Db|Host)\b"),
+            ("sys-group", "sys", "system services", r"\bstd\s*\.\s*sys\s*\.\s*\{[^}]*\}"),
+            ("tasks-service", "tasks", "the task service", r"\bstd\s*\.\s*tasks\s*\.\s*Tasks\b"),
+        ])?,
     }
 }
 
@@ -118,6 +125,7 @@ pub fn Patterns.digest(p: Patterns) -> str {
     feed(p.shell_text, mut h)
     feed(p.download_pipe, mut h)
     feed(p.blobs, mut h)
+    feed(p.powers, mut h)
     "sha256:${hex_of(h.finish())}"
 }
 

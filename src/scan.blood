@@ -57,6 +57,10 @@ pub struct Report {
     pub gaps: Vec<Gap>,
     pub complete: bool,
     pub policy: Option<Policy>,
+    /// What each package and dependency can reach.
+    pub inventory: Inventory,
+    /// Set once the report was compared with another version of the project.
+    pub changes: Option<PowerDiff>,
 }
 
 /// Fills fingerprints and puts the worst findings first. The order never depends on the system.
@@ -85,7 +89,7 @@ pub fn scan_snapshot(move snap: Snapshot, options: ScanOptions) -> Report fails 
         first.on = true
     }
     let ledger = run_checks(mut snap, first)?
-    let Ledger { findings, results, malformed, toolchain, rules_digest } = ledger
+    let Ledger { findings, results, malformed, toolchain, rules_digest, inventory } = ledger
     order_findings(mut findings)
     let complete = snap.complete()
     let narrow = malformed > 0
@@ -97,7 +101,7 @@ pub fn scan_snapshot(move snap: Snapshot, options: ScanOptions) -> Report fails 
     if malformed > 0 { decision.reasons.push("$malformed Blood file(s) did not follow the language's quoting rules. All their text was treated as code.") }
     Report {
         options: options.clone(), tree_digest: snap.tree_digest.clone(), rules_digest, toolchain, decision, results, findings,
-        files_seen: snap.files_seen, files_checked: snap.files.len(), gaps: snap.gaps, complete, policy: .None,
+        files_seen: snap.files_seen, files_checked: snap.files.len(), gaps: snap.gaps, complete, policy: .None, inventory, changes: .None,
     }
 }
 
@@ -113,6 +117,11 @@ pub fn Report.accept(mut r: Report, text: str, from_project: bool) fails { Suppr
         if rule.expires < today { policy.expired += 1 } else if !rule.used { policy.unused += 1 }
     }
     r.policy = .Some(policy)
+}
+
+/// Records which powers are new compared with `base`. The score does not change.
+pub fn Report.compare(mut r: Report, base: Report) {
+    r.changes = .Some(compare_powers(r.inventory, base.inventory, base.tree_digest, r.complete && base.complete))
 }
 
 /// Findings that no suppression covers.

@@ -82,8 +82,8 @@ pub fn read_project(mut snap: Snapshot, mut out: Ledger) -> Project {
     project
 }
 
-/// The nearest package folder at or above a file.
-pub fn Project.owner(p: Project, path: str) -> Option<view Manifest> {
+/// Index of the nearest package at or above a file.
+pub fn Project.owner_at(p: Project, path: str) -> Option<u64> {
     let best: Option<u64> = .None
     let depth: u64 = 0
     for i in 0..p.manifests.len() {
@@ -94,7 +94,12 @@ pub fn Project.owner(p: Project, path: str) -> Option<view Manifest> {
             depth = dir.len()
         }
     }
-    match best {
+    best
+}
+
+/// The nearest package folder at or above a file.
+pub fn Project.owner(p: Project, path: str) -> Option<view Manifest> {
+    match p.owner_at(path) {
         .Some(i) => .Some(p.manifests[i]),
         .None => .None,
     }

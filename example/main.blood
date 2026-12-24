@@ -1,0 +1,26 @@
+/// Uses the scanner as a library: scans the current folder and prints what was found.
+namespace scan_example
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let snapshot = try { blood_scanner.collect_snapshot(".")? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot read this folder")
+            return 2
+        },
+    }
+    let now = std.sys.Clock.wall().ns
+    let options = blood_scanner.ScanOptions { now_ns: if now < 0 { 0 } else { now.to_u64() } }
+    let report = try { blood_scanner.scan_snapshot(move snapshot, options)? } catch {
+        blood_scanner.ScanFault { why } => {
+            std.sys.Stdio.eprintln(why)
+            return 4
+        },
+    }
+    for f in report.findings { std.sys.Stdio.write_out("${f.severity.label()} ${f.rule_id} ${f.file}:${f.line}\n")? }
+    let gate = report.decision.gate.label()
+    match report.decision.score {
+        .Some(score) => std.sys.Stdio.write_out("$gate, $score/100\n")?,
+        .None => std.sys.Stdio.write_out("$gate, no score\n")?,
+    }
+    0
+}

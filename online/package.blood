@@ -9,4 +9,5 @@ Package {
     deps: [
         Dep { name: "blood_scanner", source: .Path { path: ".." }, caps: [.Fs] }
     ]
+    test_deps: [Dep { name: "repo_rules", source: .Git { url: "https://github.com/hashgraph-online/awesome-blood.git", tag: "repo_rules-v0.1.0", path: "pkg/repo_rules" } }]
 }

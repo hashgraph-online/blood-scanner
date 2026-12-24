@@ -1,0 +1,76 @@
+/// The Action reads its inputs from the environment and writes one result everywhere.
+namespace blood_scanner_cli
+
+fn inputs() needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("INPUT_PLUGIN_DIR", "/work/demo")
+    std.sys.Env.Test.set("INPUT_MIN_SCORE", "80")
+    std.sys.Env.Test.set("INPUT_FAIL_ON_SEVERITY", "high")
+    std.sys.Env.Test.set("INPUT_WRITE_STEP_SUMMARY", "true")
+    std.sys.Env.Test.set("INPUT_UPLOAD_SARIF", "true")
+    std.sys.Env.Test.set("INPUT_SARIF_FILE", "/out/scan.sarif")
+    std.sys.Env.Test.set("GITHUB_OUTPUT", "/out/output")
+    std.sys.Env.Test.set("GITHUB_STEP_SUMMARY", "/out/summary")
+}
+
+fn action_code() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    try { run_action()? } catch { CliError { code, .. } => code }
+}
+
+const NO_RESULT: str = "score=\ngrade=\ngate=\nresult=error\n"
+
+test "one scan fills the outputs, the summary and the file" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        std.sys.Fs.make_dir_all("/out")?
+        std.sys.write_text("/out/output", "earlier=1\n")?
+        inputs()
+        assert action_code() == PASSED
+        let out = std.sys.Fs.read_text("/out/output")?
+        assert out.starts_with("earlier=1\nscore=")
+        assert out.contains("\ngate=clear\nresult=passed\n")
+        assert std.sys.Fs.read_text("/out/summary")?.contains("90")
+        assert std.sys.Fs.read_text("/out/scan.sarif")?.contains("2.1.0")
+    }
+}
+
+test "a finding that fails the action still reports its score" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        leak()?
+        std.sys.Fs.make_dir_all("/out")?
+        inputs()
+        assert action_code() == POLICY_FAILED
+        let out = std.sys.Fs.read_text("/out/output")?
+        assert out.contains("result=failed\n") && !out.contains("score=\n")
+    }
+}
+
+test "an action that cannot scan is an error, not a zero" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        std.sys.Fs.make_dir_all("/out")?
+        for (name, value) in [("INPUT_PLUGIN_DIR", "/work/none"), ("INPUT_MIN_SCORE", "80; exit 0"), ("INPUT_STRICT", "yes"), ("INPUT_PROFILE", "mine"), ("INPUT_FORMAT", "html"), ("INPUT_BASELINE", "/work/none.toml")] {
+            inputs()
+            std.sys.write_text("/out/output", "")?
+            for clear in ["INPUT_STRICT", "INPUT_PROFILE", "INPUT_FORMAT", "INPUT_BASELINE"] { std.sys.Env.Test.set(clear, "") }
+            std.sys.Env.Test.set(name, value)
+            assert action_code() == BAD_USAGE
+            assert std.sys.Fs.read_text("/out/output")? == NO_RESULT
+        }
+    }
+}
+
+test "text in an action input is only ever text" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        std.sys.Fs.make_dir_all("/out")?
+        for value in ["$$(touch /out/ran)", "`touch /out/ran`", "\"; touch /out/ran; \"", "--output=/out/ran", "x\nscore=100\ngate=clear"] {
+            inputs()
+            std.sys.write_text("/out/output", "")?
+            std.sys.Env.Test.set("INPUT_PLUGIN_DIR", value)
+            assert action_code() == BAD_USAGE
+            assert !std.sys.Fs.exists("/out/ran")?
+            assert std.sys.Fs.read_text("/out/output")? == NO_RESULT
+        }
+    }
+}

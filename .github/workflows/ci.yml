@@ -88,3 +88,16 @@ jobs:
           min_score: 85
           fail_on_severity: high
           write_step_summary: 'true'
+
+      - name: Scan with a hostile folder name
+        id: hostile
+        continue-on-error: true
+        uses: ./
+        with:
+          plugin_dir: '"; echo ran > "$RUNNER_TEMP/ran"; "'
+
+      - name: The hostile name was only text, and the result was an error
+        env:
+          RESULT: ${{ steps.hostile.outputs.result }}
+          SCORE: ${{ steps.hostile.outputs.score }}
+        run: test ! -e "$RUNNER_TEMP/ran" && test "$RESULT" = error && test -z "$SCORE"

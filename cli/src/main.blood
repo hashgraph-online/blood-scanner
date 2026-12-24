@@ -67,6 +67,8 @@ pub enum ScannerCmd {
         @cli.Command(long: "online")
         online: bool,
     },
+    /// Run as the GitHub Action, with the inputs in environment variables
+    Action,
     /// List findings one per line, explain rules, or make safe fixes
     Lint {
         /// Directory to check
@@ -163,6 +165,16 @@ priv fn lies_inside(path: str, folder: str) -> bool needs { std.sys.Fs } {
 
 /// Runs a scan and returns the exit code.
 pub fn run_scan(q: ScanRequest) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    scan_once(q)?.code
+}
+
+pub struct Scanned {
+    pub code: u8,
+    pub report: blood_scanner.Report,
+}
+
+/// Scans once, writes every report asked for, and gives back the result with its exit code.
+pub fn scan_once(q: ScanRequest) -> Scanned needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let formats = ["text", "json", "markdown", "sarif"]
     let known = false
     for f in formats { if f == q.format { known = true } }
@@ -236,7 +248,8 @@ pub fn run_scan(q: ScanRequest) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     }
     if q.output is .Some(path) { write_file(path, body)? }
     for (name, path) in extra { write_file(path, render(r, name))? }
-    judge(r, q, threshold)
+    let code = judge(r, q, threshold)
+    Scanned { code, report: r }
 }
 
 /// Turns a report into an exit code. Accepted findings are left out here and only here.
@@ -291,6 +304,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     }
     try {
         match cmd {
+            .Action => run_action()?,
             .Verify { target, online } => run_verify(target, online)?,
             .Lint { target, list_rules, explain, fix, format } => run_lint(LintRequest { target, list_rules, explain, fix, format })?,
             .Scan { target, format, output, report, min_score, fail_on_severity, strict, baseline, profile, diff_base, repository, commit, package_path, tool_commit, schema, config, trust_project_config } => {

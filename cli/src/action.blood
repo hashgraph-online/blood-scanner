@@ -1,0 +1,106 @@
+/// The GitHub Action. Inputs arrive as environment variables, so no shell ever reads their text.
+/// One scan gives the log, the outputs, the summary and the files, so they always agree.
+namespace blood_scanner_cli
+
+/// GitHub refuses a step summary above 1 MiB.
+const SUMMARY_LIMIT: u64 = 1000000
+
+priv fn input(name: str) -> str needs { std.sys.Env } {
+    std.text.trim(std.sys.Env.var("INPUT_$name") ?? "")
+}
+
+priv fn some_input(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = input(name)
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+priv fn switch_input(name: str) -> bool needs { std.sys.Env } fails { CliError } {
+    let value = std.text.lower(input(name))
+    if value == "true" { return true }
+    if value == "false" || value.is_empty() { return false }
+    fail CliError { message: "input ${std.text.lower(name)} must be true or false" }
+}
+
+priv fn append(path: str, more: str) needs { std.sys.Fs } fails { CliError } {
+    let there = try { std.sys.Fs.exists(path)? } catch { _ => false }
+    let kept = if !there { "" } else {
+        try { std.sys.Fs.read_text(path)? } catch { _ => fail CliError { message: "cannot read \"$path\"", code: SCANNER_ERROR } }
+    }
+    write_file(path, "$kept$more")?
+}
+
+priv fn result_word(code: u8) -> str {
+    match code {
+        PASSED => "passed",
+        POLICY_FAILED => "failed",
+        PARTIAL_SCAN => "partial",
+        _ => "error",
+    }
+}
+
+priv fn is_commit(text: str) -> bool {
+    if text.len() != 40 { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn action_request() -> ScanRequest needs { std.sys.Env } fails { CliError } {
+    let min = input("MIN_SCORE")
+    let min_score = if min.is_empty() { 0 } else {
+        try { min.parse_u64()? } catch { _ => fail CliError { message: "input min_score must be a number from 0 to 100" } }
+    }
+    let name = some_input("PROFILE") ?? "default"
+    let .Some(profile) = blood_scanner.Profile.parse(name) else {
+        fail CliError { message: "input profile must be default, public-registry, strict-security or first-party" }
+    }
+    let reports: Vec<str> = []
+    if switch_input("UPLOAD_SARIF")? { reports.push("sarif=${input("SARIF_FILE")}") }
+    let at = std.sys.Env.var("ACTION_COMMIT") ?? ""
+    ScanRequest {
+        target: some_input("PLUGIN_DIR") ?? ".",
+        format: some_input("FORMAT") ?? "text",
+        output: some_input("OUTPUT"),
+        reports,
+        min_score,
+        fail_on_severity: some_input("FAIL_ON_SEVERITY") ?? "none",
+        strict: switch_input("STRICT")?,
+        baseline: some_input("BASELINE"),
+        options: blood_scanner.ScanOptions { profile, tool_commit: if is_commit(at) { at } else { "" } },
+    }
+}
+
+priv fn scan_for_action() -> Scanned needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let done = scan_once(action_request()?)?
+    if switch_input("WRITE_STEP_SUMMARY")? {
+        if std.sys.Env.var("GITHUB_STEP_SUMMARY") is .Some(path) {
+            let text = done.report.markdown()
+            if text.len() > SUMMARY_LIMIT { text = "The report is too long for this page. Set the output input to keep it as a file.\n" }
+            append(path, text)?
+        }
+    }
+    done
+}
+
+/// A scan that could not run has no score, grade or gate. Its result is "error", never a zero.
+pub fn run_action() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let code = SCANNER_ERROR
+    let lines = ""
+    try {
+        let done = scan_for_action()?
+        code = done.code
+        let d = done.report.decision
+        let score = match d.score { .Some(n) => "$n", .None => "" }
+        lines = "score=$score\ngrade=${d.grade ?? ""}\ngate=${d.gate.label()}\n"
+    } catch {
+        CliError { message, code: why } => {
+            std.sys.Stdio.eprintln("blood-scanner: $message")
+            code = why
+            lines = "score=\ngrade=\ngate=\n"
+        },
+    }
+    if std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) { append(path, "${lines}result=${result_word(code)}\n")? }
+    code
+}

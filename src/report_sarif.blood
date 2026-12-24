@@ -53,6 +53,7 @@ pub fn Report.sarif(r: Report) -> str {
             entry("id", .Text(t.id.clone())),
             entry("shortDescription", .Object([entry("text", .Text(t.title.clone()))])),
             entry("fullDescription", .Object([entry("text", .Text(t.why.clone()))])),
+            entry("helpUri", .Text(rule_url(t.id))),
             entry("help", .Object([entry("text", .Text(t.fix.clone()))])),
             entry("defaultConfiguration", .Object([entry("level", .Text(level_of(t.severity)))])),
             entry("properties", .Object(props)),

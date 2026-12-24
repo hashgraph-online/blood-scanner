@@ -2,7 +2,7 @@
 
 Checks a [Blood](https://github.com/anomalyco/blood) project for things a reviewer would want to know before using it: committed secrets, dependencies that can change, native code, risky workflows, missing tests and more. Written in Blood.
 
-It only reads files. It never builds or runs the project it checks, never downloads anything, and never writes into the project's folder.
+It only reads files. It never builds or runs the project it checks, never downloads anything, and writes nothing into the project's folder unless you ask for `lint --fix`.
 
 A clear result means these checks found nothing. It is not a security audit. Blood itself is pre-alpha, and its cryptography and TLS packages have not been audited.
 
@@ -34,7 +34,7 @@ This is the scanner's result for its own code:
 ```console
 $ ./blood-scanner scan .
 Blood scan: 88/100 (B)
-Gate: Clear. Confidence: high. Checked 72 of 72 files.
+Gate: Clear. Confidence: high. Checked 78 of 78 files.
 
   Security behaviour: 43 of 46 points, weight 30
   Package conformance: 23 of 23 points, weight 20
@@ -132,47 +132,15 @@ Grades: A from 90, B from 80, C from 70, D from 60, F below 60. A scan of a fold
 
 ## What it checks
 
-| Rule | Severity | Finds |
-| --- | --- | --- |
-| `HARDCODED_SECRET` | high | Credential in a committed file |
-| `HIDDEN_TEXT` | high | Invisible characters in code, scripts or workflows |
-| `PRIVILEGED_UNTRUSTED_CHECKOUT` | high | Privileged workflow checks out code from a pull request |
-| `WRITE_ALL_PERMISSIONS` | high | Workflow token can write to everything |
-| `WORKFLOW_SCRIPT_INJECTION` | high | Workflow pastes outside text into a script |
-| `ACTION_INPUT_IN_SCRIPT` | medium | Action pastes an input into a script |
-| `GITHUB_ACTION_UNPINNED` | medium | Action is not pinned to a commit |
-| `SHELL_WRAPPER` | high | Command text handed to a shell |
-| `PROCESS_EXEC` | medium | Starts other programs |
-| `ENCODED_BLOB` | low | Long encoded text in source |
-| `ENV_FILE_COMMITTED` | medium | Environment file is committed |
-| `UNAUDITED_CRYPTO_DEP` | medium | Depends on cryptography nobody has audited |
-| `UNAUDITED_CRYPTO_USE` | medium | Uses cryptography nobody has audited |
-| `MANIFEST_MISSING` | medium | No package manifest |
-| `MANIFEST_INVALID` | medium | Package manifest cannot be read |
-| `TOOLCHAIN_UNPINNED` | medium | Compiler version is not pinned |
-| `VERSION_MISSING` | low | Package has no version |
-| `TESTS_MISSING` | medium | No tests found |
-| `DBG_LEFTOVER` | low | Debug print left in shipped code |
-| `MERGE_CONFLICT_MARKER` | medium | Unresolved merge conflict |
-| `RESOURCE_INVALID` | medium | `blood-resource.json` does not follow the specification |
-| `DEP_UNPINNED` | high | Git dependency has no tag or commit |
-| `DEP_BRANCH_PIN` | medium | Git dependency follows a branch |
-| `LOCKFILE_MISSING` | medium | No `package.lock` |
-| `BLOOD_STORE_NOT_IGNORED` | medium | `.blood` is not ignored by Git |
-| `LOCKFILE_MISMATCH` | medium | `package.lock` does not match the manifests |
-| `DEP_NAME_IMPERSONATES` | medium | Dependency from another repository has an official package's name |
-| `LOOKALIKE_NAME` | medium | Name or address looks like another one |
-| `STORE_COMMITTED` | high | Downloaded packages in `.blood` are committed |
-| `UNSAFE_CODE` | high | Unsafe or native code |
-| `FFI_SELF` | high | Package calls native libraries |
-| `FFI_DEP` | high | Dependency may call native libraries |
-| `LIBC_BYPASS` | medium | Direct operating system calls |
-| `DEP_OVER_GRANTED` | medium | Dependency is given powers it does not use |
-| `DEP_RISKY_CAPS` | medium | Dependency from another repository has the network next to files, variables or programs |
-| `NATIVE_BINARY_COMMITTED` | medium | Compiled native code is committed |
-| `README_MISSING` | low | No README |
-| `LICENSE_MISSING` | low | No licence |
-| `SECURITY_MD_MISSING` | low | No security policy |
+Every rule is in [docs/rules.md](docs/rules.md), with its severity, its weight, how to fix a finding, and a dangerous and a safe example. The rules cover:
+
+- **Security behaviour:** committed credentials, invisible characters, unsafe workflows, shell commands, starting programs, unaudited cryptography
+- **Package conformance:** a readable manifest, a pinned compiler, a version, tests, a valid `blood-resource.json`
+- **Dependencies:** pinned sources, a lock file that matches, look-alike names, a committed `.blood` folder
+- **Powers and native code:** unsafe code, native libraries, dependencies with more powers than they use, compiled files
+- **Transparency:** README, licence, security policy
+
+`blood-scanner lint DIR` prints one line per finding. `lint --explain RULE` shows one rule and `lint --list-rules` shows all of them. `lint --fix` makes only changes that cannot break anything; today that is adding `.blood/` to `.gitignore`.
 
 Blood code is split into code, comments and text before the rules run, so naming `std.Unsafe` in a comment is not a finding. Findings in test code are shown at low severity and cost no points. A file only counts as test code when it holds tests and no shipped file uses it; its name alone is not enough.
 

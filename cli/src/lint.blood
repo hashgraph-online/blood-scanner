@@ -1,0 +1,89 @@
+/// The `lint` command: findings one per line, the rule guide, and safe fixes.
+namespace blood_scanner_cli
+
+pub struct LintRequest {
+    pub target: Option<str> = .None,
+    pub list_rules: bool = false,
+    pub explain: Option<str> = .None,
+    pub fix: bool = false,
+    pub format: str = "text",
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { CliError } {
+    try { std.sys.Stdio.write_out(text)? } catch {
+        std.sys.IoError { .. } => fail CliError { message: "cannot write to stdout", code: SCANNER_ERROR },
+    }
+}
+
+/// Adds `.blood/` to `.gitignore`.
+priv fn ignore_store(folder: str) needs { std.sys.Fs } fails { CliError } {
+    let path = "$folder/.gitignore"
+    let old = ""
+    let there = try std.sys.Fs.lstat(path)
+    if there is .Ok(_) {
+        // Links are refused, so a fix never writes outside the project.
+        try { std.sys.Fs.read_regular_bounded_nofollow(path, 1048576)? } catch {
+            _ => fail CliError { message: "\"$path\" is not a plain file, so nothing was changed" },
+        }
+        old = try { std.sys.Fs.read_text(path)? } catch {
+            _ => fail CliError { message: "\"$path\" is not plain text, so nothing was changed" },
+        }
+    }
+    let gap = if old.is_empty() || old.ends_with("\n") { "" } else { "\n" }
+    write_file(path, "$old$gap.blood/\n")?
+}
+
+priv fn look_at(target: str) -> blood_scanner.Report needs { std.sys.Fs } fails { CliError } {
+    let snap = try { blood_scanner.collect_snapshot(target)? } catch {
+        std.sys.IoError { .. } => fail CliError { message: "cannot read target directory \"$target\"" },
+    }
+    try { blood_scanner.scan_snapshot(move snap, blood_scanner.ScanOptions {})? } catch {
+        blood_scanner.ScanFault { why } => fail CliError { message: "scanner error: $why", code: SCANNER_ERROR },
+    }
+}
+
+priv fn has(r: blood_scanner.Report, rule_id: str) -> bool {
+    for f in r.findings { if f.rule_id == rule_id { return true } }
+    false
+}
+
+/// Prints findings and returns the exit code: 1 when there is a finding, 3 when part was not checked.
+pub fn run_lint(q: LintRequest) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let modes: u64 = (if q.list_rules { 1 } else { 0 }) + (if q.explain is .Some(_) { 1 } else { 0 }) + (if q.target is .Some(_) { 1 } else { 0 })
+    if modes != 1 { fail CliError { message: "lint needs one of: a folder, --list-rules or --explain RULE" } }
+    if q.format != "text" && !(q.list_rules && q.format == "markdown") {
+        fail CliError { message: "invalid --format \"${q.format}\" (expected text, or markdown with --list-rules)" }
+    }
+    if q.list_rules {
+        if q.fix { fail CliError { message: "--fix needs a folder" } }
+        say(if q.format == "markdown" { blood_scanner.rules_markdown() } else { blood_scanner.rules_text() })?
+        return PASSED
+    }
+    if q.explain is .Some(id) {
+        if q.fix { fail CliError { message: "--fix needs a folder" } }
+        let about = blood_scanner.explain_rule(id)
+        let .Some(text) = about else { fail CliError { message: "there is no rule \"$id\"; see lint --list-rules" } }
+        say(text)?
+        return PASSED
+    }
+    let target = q.target ?? "."
+    let r = look_at(target)?
+    if q.fix && has(r, "BLOOD_STORE_NOT_IGNORED") {
+        ignore_store(target)?
+        std.sys.Stdio.eprintln("fixed: added `.blood/` to .gitignore")
+        r = look_at(target)?
+    }
+    let lines: Vec<str> = []
+    for f in r.findings {
+        let spot = if f.line == 0 { "${f.file}" } else { "${f.file}:${f.line}" }
+        let where_at = if spot.is_empty() { "." } else { spot.clone() }
+        lines.push("$where_at: ${f.severity.label()} ${f.rule_id}: ${f.message}\n")
+    }
+    say(std.text.join(lines, ""))?
+    if !r.findings.is_empty() { return POLICY_FAILED }
+    if !r.complete {
+        std.sys.Stdio.eprintln("Partial scan: part of the project was not checked.")
+        return PARTIAL_SCAN
+    }
+    PASSED
+}

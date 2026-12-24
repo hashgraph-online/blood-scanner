@@ -260,11 +260,12 @@ The Action installs Blood 0.0.22, checks its checksum, builds the scanner from t
 | `fail_on_severity` | `high` | Severity that fails the step |
 | `strict` | `false` | Fail on any finding |
 | `format`, `output` | `text` | Report in the log, and a file to write it to |
+| `profile` | `default` | Rules that must pass |
 | `baseline` | | Accepted findings |
 | `write_step_summary` | `true` | Add the report to the job summary |
 | `upload_sarif`, `sarif_file` | `false`, `scan.sarif` | Send findings to GitHub code scanning. The job needs `security-events: write` |
 
-Outputs: `score`, `grade` and `gate`. Score and grade are empty when a scan has none, so read `gate` first.
+Outputs: `result`, `gate`, `score` and `grade`. `result` is `passed`, `failed`, `partial` or `error`. Score and grade are empty when a scan has none, so read `result` and `gate` first.
 
 ## Development
 

@@ -32,6 +32,12 @@ inputs:
     description: Report format (text, json, markdown, sarif)
     required: false
     default: "text"
+  profile:
+    description: >-
+      Rules that must pass (default, public-registry, strict-security,
+      first-party)
+    required: false
+    default: "default"
   baseline:
     description: TOML file of accepted findings. They stop failing the step but still count in the score
     required: false
@@ -58,13 +64,18 @@ inputs:
 outputs:
   score:
     description: Score from 0 to 100, or empty when the scan has no score
-    value: ${{ steps.score.outputs.score }}
+    value: ${{ steps.scan.outputs.score }}
   grade:
     description: Grade from A to F, or empty when the scan has no score
-    value: ${{ steps.score.outputs.grade }}
+    value: ${{ steps.scan.outputs.grade }}
   gate:
     description: clear, review, blocked or unknown
-    value: ${{ steps.score.outputs.gate }}
+    value: ${{ steps.scan.outputs.gate }}
+  result:
+    description: >-
+      passed, failed, partial when part of the project was not checked, or
+      error when the scan could not run
+    value: ${{ steps.scan.outputs.result }}
 
 runs:
   using: composite
@@ -87,46 +98,22 @@ runs:
       id: scan
       shell: bash
       env:
-        TARGET: ${{ inputs.plugin_dir }}
-        FORMAT: ${{ inputs.format }}
-        MIN_SCORE: ${{ inputs.min_score }}
-        FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
-        STRICT: ${{ inputs.strict }}
-        BASELINE: ${{ inputs.baseline }}
-        OUTPUT: ${{ inputs.output }}
-        SARIF_FILE: ${{ inputs.upload_sarif == 'true' && inputs.sarif_file || '' }}
-        TOOL_REF: ${{ github.action_ref }}
-      run: |
-        set -euo pipefail
-        # One scan writes every report, so they always describe the same result.
-        args=(scan "$TARGET" --format "$FORMAT" --min-score "$MIN_SCORE" --fail-on-severity "$FAIL_ON_SEVERITY")
-        args+=(--report "json=$RUNNER_TEMP/blood-scan.json" --report "markdown=$RUNNER_TEMP/blood-scan.md")
-        if [ "$STRICT" = "true" ]; then args+=(--strict); fi
-        if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
-        if [ -n "$OUTPUT" ]; then args+=(--output "$OUTPUT"); fi
-        if [ -n "$SARIF_FILE" ]; then args+=(--report "sarif=$SARIF_FILE"); fi
-        if [[ "$TOOL_REF" =~ ^[0-9a-f]{40}$ ]]; then args+=(--tool-commit "$TOOL_REF"); fi
-        rm -f "$RUNNER_TEMP/blood-scan.json" "$RUNNER_TEMP/blood-scan.md"
-        "$RUNNER_TEMP/blood-scanner" "${args[@]}"
-
-    - name: Read the result
-      id: score
-      if: always() && steps.scan.conclusion != 'skipped'
-      shell: bash
-      run: |
-        set -euo pipefail
-        if [ ! -f "$RUNNER_TEMP/blood-scan.json" ]; then exit 0; fi
-        jq -r '.decision | "score=\(.score // "")", "grade=\(.grade // "")", "gate=\(.gate)"' "$RUNNER_TEMP/blood-scan.json" >> "$GITHUB_OUTPUT"
-
-    - name: Write step summary
-      if: always() && steps.scan.conclusion != 'skipped' && inputs.write_step_summary == 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        if [ -f "$RUNNER_TEMP/blood-scan.md" ]; then cat "$RUNNER_TEMP/blood-scan.md" >> "$GITHUB_STEP_SUMMARY"; fi
+        INPUT_PLUGIN_DIR: ${{ inputs.plugin_dir }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_MIN_SCORE: ${{ inputs.min_score }}
+        INPUT_FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_WRITE_STEP_SUMMARY: ${{ inputs.write_step_summary }}
+        INPUT_UPLOAD_SARIF: ${{ inputs.upload_sarif }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif_file }}
+        ACTION_COMMIT: ${{ github.action_ref }}
+      run: '"$RUNNER_TEMP/blood-scanner" action'
 
     - name: Upload SARIF to code scanning
-      if: always() && steps.score.outputs.gate != '' && inputs.upload_sarif == 'true'
+      if: always() && steps.scan.outputs.gate != '' && inputs.upload_sarif == 'true'
       uses: github/codeql-action/upload-sarif@c10b8064de6f491fea524254123dbe5e09572f13 # v4.32.x
       with:
         sarif_file: ${{ inputs.sarif_file }}

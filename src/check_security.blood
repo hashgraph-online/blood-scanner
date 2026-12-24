@@ -32,6 +32,16 @@ pub const FINDINGS_CAP: u64 = 20
 /// Whether `path` should be scanned for secrets (all text files).
 priv fn scannable(f: ProjectFile) -> bool { true }
 
+/// Security-pattern hits inside test sources cap at low severity: `*_tests.blood`
+/// fixtures deliberately exercise the dangerous constructs they verify rejection
+/// of, so the raw severity would distort every well-tested project's score. The
+/// finding still surfaces — nothing is hidden — but it no longer scores as if it
+/// were shipped production code.
+pub fn test_aware_severity(path: str, base: Severity) -> Severity {
+    if is_test_source(path) && base.rank() > Severity.Low.rank() { return Severity.Low }
+    base
+}
+
 /// No hardcoded secrets in any scanned text file. Matches inside `*_tests.blood`
 /// fixtures are reported at low severity instead of high: test vectors dominate
 /// there, but a real secret in a fixture still surfaces instead of disappearing.
@@ -164,7 +174,7 @@ pub fn check_no_unsafe(snap: Snapshot, pats: SecurityPats) -> CheckResult {
         for h in scan_text(pats.unsafe_, f.text) {
             findings.push(Finding {
                 rule_id: "UNSAFE_CODE",
-                severity: Severity.High,
+                severity: test_aware_severity(f.path, Severity.High),
                 category: "security",
                 title: "Unsafe/FFI construct in Blood source",
                 description: "Pattern `${h.id}` matched in ${f.path}.",
@@ -223,7 +233,7 @@ pub fn check_no_libc_bypass(snap: Snapshot, pats: SecurityPats) -> CheckResult {
         for h in scan_text(pats.libc, f.text) {
             findings.push(Finding {
                 rule_id: "LIBC_BYPASS",
-                severity: Severity.Medium,
+                severity: test_aware_severity(f.path, Severity.Medium),
                 category: "security",
                 title: "Direct low-level OS API bypass",
                 description: "Pattern `${h.id}` matched in ${f.path}; prefer granular `std.sys.*` services.",
@@ -249,7 +259,7 @@ pub fn check_no_process_exec(snap: Snapshot, pats: SecurityPats) -> CheckResult 
         for h in scan_text(pats.proc, f.text) {
             findings.push(Finding {
                 rule_id: "PROCESS_EXEC",
-                severity: Severity.Medium,
+                severity: test_aware_severity(f.path, Severity.Medium),
                 category: "security",
                 title: "Child-process execution",
                 description: "Pattern `${h.id}` matched in ${f.path}: the project can spawn child processes.",
@@ -274,7 +284,7 @@ pub fn check_no_shell_wrappers(snap: Snapshot, pats: SecurityPats) -> CheckResul
         for h in scan_text(pats.shell, f.text) {
             findings.push(Finding {
                 rule_id: "SHELL_WRAPPER",
-                severity: Severity.High,
+                severity: test_aware_severity(f.path, Severity.High),
                 category: "security",
                 title: "Shell wrapper or pipe-to-shell pattern",
                 description: "Pattern `${h.id}` matched in ${f.path}.",

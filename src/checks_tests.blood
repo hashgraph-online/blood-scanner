@@ -80,6 +80,15 @@ test "secret-shaped literal in test sources downgrades to low" {
     assert r.findings[0].title.contains("test source")
 }
 
+test "unsafe construct in test sources caps at low severity" {
+    let snap = snap_with([pf("cap_tests.blood", "fn t() { std.Unsafe.pin(1) }")])
+    let r = check_no_unsafe(snap, security_pats())
+    assert !r.passed && r.findings[0].severity.rank() == Severity.Low.rank()
+    let shipped = snap_with([pf("cap.blood", "fn t() { std.Unsafe.pin(1) }")])
+    let r2 = check_no_unsafe(shipped, security_pats())
+    assert r2.findings[0].severity.rank() == Severity.High.rank()
+}
+
 test "private key block is detected" {
     let snap = snap_with([pf("k.blood", "-----BEGIN PRIVATE KEY-----\nxyz")])
     assert !check_no_secrets(snap, security_pats()).passed

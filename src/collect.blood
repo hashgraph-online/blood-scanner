@@ -116,6 +116,8 @@ pub struct Enclosing {
 pub struct BinaryFile {
     pub path: str,
     pub format: str,
+    /// Its first bytes show the format. A name alone proves nothing.
+    pub by_content: bool,
 }
 
 pub struct Snapshot {
@@ -256,10 +258,12 @@ pub fn is_binary_name(name: str) -> bool {
     false
 }
 
+pub const WEBASSEMBLY: str = "a WebAssembly module"
+
 /// Endings of compiled code, and what they stand for.
 const NATIVE_ENDINGS: [(str, str); 11] = [
     (".so", "a Linux library"), (".dylib", "a macOS library"), (".dll", "a Windows library"), (".exe", "a Windows program"),
-    (".a", "a native library"), (".lib", "a native library"), (".o", "a native object file"), (".wasm", "a WebAssembly module"),
+    (".a", "a native library"), (".lib", "a native library"), (".o", "a native object file"), (".wasm", WEBASSEMBLY),
     (".jar", "a Java archive"), (".class", "a Java class"), (".pyc", "compiled Python"),
 ]
 
@@ -271,7 +275,7 @@ pub fn native_format(head: [u8]) -> Option<str> {
         "7f454c46" => return .Some("a Linux program or library"),
         "feedface" | "feedfacf" | "cefaedfe" | "cffaedfe" => return .Some("a macOS program or library"),
         "cafebabe" => return .Some("a macOS program or a Java class"),
-        "0061736d" => return .Some("a WebAssembly module"),
+        "0061736d" => return .Some(WEBASSEMBLY.clone()),
         "213c6172" => return .Some("a native library"),
         _ => {},
     }
@@ -287,13 +291,14 @@ pub fn native_format(head: [u8]) -> Option<str> {
 /// Notes a compiled file, by its first bytes or else by its name.
 priv fn Snapshot.note_binary(mut snap: Snapshot, path: str, head: [u8]) {
     let format = native_format(head)
-    if format is .None {
+    let by_content = format is .Some(_)
+    if !by_content {
         let low = base_name(path).lower()
         for (ending, what) in NATIVE_ENDINGS {
             if low.ends_with(ending) || (ending == ".so" && low.contains(".so.")) { format = .Some(what.clone()) }
         }
     }
-    if format is .Some(what) { snap.binaries.push(BinaryFile { path: path.clone(), format: what }) }
+    if format is .Some(what) { snap.binaries.push(BinaryFile { path: path.clone(), format: what, by_content }) }
 }
 
 priv fn is_source_name(name: str) -> bool { name.ends_with(".blood") || name == "package.lock" }

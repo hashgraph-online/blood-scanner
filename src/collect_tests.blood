@@ -155,3 +155,34 @@ test "compiled files are noted under any name, in the folder and by size" {
     provide { std.sys.MemFs } { assert one_file("docs/mz.txt", [c for c in std.bytes.of_str("MZ is a name.\n")])?.binaries.is_empty() }
     provide { std.sys.MemFs } { assert one_file("logo.png", [137u8, 80u8, 78u8, 71u8, 0u8])?.binaries.is_empty() }
 }
+
+/// How the compiled-file rule ends for `head` saved at `path`, beside a program with `source` in it.
+fn binary_outcome(path: str, head: Vec<u8>, source: str) -> str fails { std.sys.IoError, ScanFault } {
+    provide { std.sys.MemFs } {
+        one_file("src/demo.blood", [c for c in std.bytes.of_str(source)])?
+        let r = scan_snapshot(one_file(path, head)?, ScanOptions {})?
+        let seen: u64 = 0
+        for f in r.findings { if f.rule_id == "NATIVE_BINARY_COMMITTED" { seen += 1 } }
+        // Counted or not, the file is always listed.
+        assert seen == 1
+        outcome(r, "NATIVE_BINARY_COMMITTED")
+    }
+}
+
+test "a WebAssembly test file does not count as shipped code" {
+    let wasm: Vec<u8> = [0u8, 97u8, 115u8, 109u8, 1u8, 0u8, 0u8, 0u8]
+    let elf: Vec<u8> = [127u8, 69u8, 76u8, 70u8, 2u8, 1u8, 0u8, 0u8]
+    let quiet = "namespace demo\n"
+    assert binary_outcome("tests/data/trap.wasm", wasm.clone(), quiet)? == "passed"
+    assert binary_outcome("test/trap.wasm", wasm.clone(), quiet)? == "passed"
+    // Shipped, or only near a test folder.
+    assert binary_outcome("trap.wasm", wasm.clone(), quiet)? == "failed"
+    assert binary_outcome("src/tests/trap.wasm", wasm.clone(), quiet)? == "failed"
+    assert binary_outcome("tests-data/trap.wasm", wasm.clone(), quiet)? == "failed"
+    // The program names the file, so it may load it.
+    assert binary_outcome("tests/trap.wasm", wasm, "namespace demo\n\nconst FILE: str = \"tests/trap.wasm\"\n")? == "failed"
+    // Native code, under its own name or a borrowed one, and a name with nothing behind it.
+    assert binary_outcome("tests/libx.so", elf.clone(), quiet)? == "failed"
+    assert binary_outcome("tests/trap.wasm", elf, quiet)? == "failed"
+    assert binary_outcome("tests/trap.wasm", [1u8, 2u8, 3u8, 4u8], quiet)? == "failed"
+}

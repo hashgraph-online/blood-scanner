@@ -2,6 +2,8 @@
 
 Measured with ruleset 2.2.0 on 24 December 2026.
 
+Ruleset 2.3.0 changed one rule, `NATIVE_BINARY_COMMITTED`. While checking public projects we found it wrong about [ryuzcorp/blade](https://github.com/ryuzcorp/blade): 17 WebAssembly files under `tests/` were counted as compiled code the project ships. They are test data. A WebAssembly file in the top `tests/` or `test/` folder that nothing outside it names is now listed at low severity and costs no points. The numbers below do not cover that rule and were not measured again.
+
 ## What was scanned
 
 122 scans of public code, each pinned to a commit:

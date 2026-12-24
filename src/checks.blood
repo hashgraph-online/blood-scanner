@@ -384,8 +384,32 @@ priv fn check_ffi(p: Project, mut out: Ledger) {
     if deps == 0 { out.skip("FFI_DEP", "No dependencies.") } else { out.settle("FFI_DEP", "No dependency is granted native calls.") }
 }
 
+/// Folders at the top of a project that hold only tests.
+const TEST_FOLDERS: [str; 2] = ["tests/", "test/"]
+
+priv fn in_test_folder(path: str) -> bool {
+    for folder in TEST_FOLDERS {
+        if path.starts_with(folder) { return true }
+    }
+    false
+}
+
+/// Why a compiled file only serves the tests, or "". This holds for real WebAssembly only: it has no
+/// access of its own, while a native library in the same folder could run with every right of the user.
+/// A file outside the test folder that names it may ship it, so then the finding counts in full.
+priv fn binary_test_reason(snap: Snapshot, b: BinaryFile) -> str {
+    if !b.by_content || b.format != WEBASSEMBLY || !in_test_folder(b.path) { return "" }
+    let name = base_name(b.path)
+    for f in snap.files {
+        if !in_test_folder(f.path) && f.text.contains(name) { return "" }
+    }
+    "WebAssembly in the test folder that nothing outside it names."
+}
+
 priv fn check_binaries(snap: Snapshot, mut out: Ledger) {
-    for b in snap.binaries { out.find("NATIVE_BINARY_COMMITTED", b.path, 0, "binary", "The file is ${b.format}.", "") }
+    for b in snap.binaries {
+        out.find("NATIVE_BINARY_COMMITTED", b.path, 0, "binary", "The file is ${b.format}.", binary_test_reason(snap, b))
+    }
     if snap.files_seen == 0 { out.skip("NATIVE_BINARY_COMMITTED", "The project is empty.") } else { out.settle("NATIVE_BINARY_COMMITTED", "No compiled files found.") }
 }
 

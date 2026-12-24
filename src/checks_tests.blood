@@ -186,9 +186,9 @@ test "pull_request_target with head sha checkout is flagged" {
 
 test "gitignore without .blood fails" {
     let snap = snap_with([pf(".gitignore", "target/\n")])
-    assert !check_blood_gitignored(snap).passed
+    assert !check_blood_gitignored(snap, false).passed
     let ok = snap_with([pf(".gitignore", ".blood/\n")])
-    assert check_blood_gitignored(ok).passed
+    assert check_blood_gitignored(ok, false).passed
 }
 
 // ── Best practices ──────────────────────────────────────────────────────────

@@ -36,6 +36,12 @@ inputs:
     description: Path to a baseline suppression file inside the scanned project
     required: false
     default: ""
+  output:
+    description: >-
+      Optional path the report is written to in the requested format, in
+      addition to stdout; useful for artifacts and downstream jobs
+    required: false
+    default: ""
   blood_version:
     description: Blood toolchain version to install
     required: false
@@ -72,8 +78,8 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-        sh install.sh --version "${{ inputs.blood_version }}"
+        curl -fsSL https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh -o "$RUNNER_TEMP/blood-install.sh"
+        sh "$RUNNER_TEMP/blood-install.sh" --version "${{ inputs.blood_version }}"
         echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
     - name: Build blood-scanner
@@ -95,6 +101,7 @@ runs:
           --min-score "${{ inputs.min_score }}" --fail-on-severity "${{ inputs.fail_on_severity }}")
         if [ "${{ inputs.strict }}" = "true" ]; then args+=(--strict); fi
         if [ -n "${{ inputs.baseline }}" ]; then args+=(--baseline "${{ inputs.baseline }}"); fi
+        if [ -n "${{ inputs.output }}" ]; then args+=(--output "${{ inputs.output }}"); fi
         rc=0
         "$RUNNER_TEMP/blood-scanner" "${args[@]}" || rc=$?
         echo "exit_code=$rc" >> "$GITHUB_OUTPUT"

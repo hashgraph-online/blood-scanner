@@ -131,7 +131,10 @@ pub fn check_no_privileged_checkout(snap: Snapshot) -> CheckResult {
 }
 
 /// `.gitignore` excludes `.blood/` stores (never trust a committed store).
-pub fn check_blood_gitignored(snap: Snapshot) -> CheckResult {
+pub fn check_blood_gitignored(snap: Snapshot, workspace_member: bool) -> CheckResult {
+    if workspace_member {
+        return check_na(".blood store gitignored", "workspace member: .gitignore is owned by the workspace root")
+    }
     match file_at(snap, ".gitignore") {
         .Some(f) => {
             let covered = false

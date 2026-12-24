@@ -51,15 +51,15 @@ pub fn scan_snapshot_ws(snap: Snapshot, now_ns: u64, move ws_toolchain: str, wor
                 check_actions_pinned(snap),
                 check_no_write_all(snap),
                 check_no_privileged_checkout(snap),
-                check_blood_gitignored(snap),
+                check_blood_gitignored(snap, workspace_member),
             ],
         },
         CategoryResult {
             name: "Best Practices",
             checks: [
                 check_readme(snap),
-                check_license(snap),
-                check_security_md(snap),
+                check_license(snap, workspace_member),
+                check_security_md(snap, workspace_member),
                 check_tests_present(snap),
                 check_no_env_files(snap),
             ],

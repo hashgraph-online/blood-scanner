@@ -49,13 +49,29 @@ pub fn apply_baseline(mut report: ScanReport, baseline_text: str) -> u64 {
             }
             if dropped > 0 {
                 suppressed += dropped
+                // Mirror the scan-time verdict: a check fails only when a
+                // finding survives in shipped sources. Count before the move
+                // because findings confined to test sources stay attached as
+                // evidence but never keep the check failed.
+                let shipped: u64 = 0
+                let ki: u64 = 0
+                while ki < kept.len() {
+                    if !is_test_source(kept[ki].file_path) { shipped += 1 }
+                    ki += 1
+                }
                 ch.findings = kept
-                if !ch.passed && ch.findings.len() == 0 {
-                    ch.passed = true
-                    ch.points = ch.max_points
-                    let m = ch.message.clone()
-                    m.push(" [suppressed via baseline]")
-                    ch.message = m
+                if !ch.passed {
+                    if shipped == 0 {
+                        ch.passed = true
+                        ch.points = ch.max_points
+                        if ch.findings.len() == 0 {
+                            let m = ch.message.clone()
+                            m.push(" [suppressed via baseline]")
+                            ch.message = m
+                        } else {
+                            ch.message = "${ch.findings.len()} finding(s) confined to test sources; shipped hits suppressed via baseline"
+                        }
+                    }
                 }
             }
         }

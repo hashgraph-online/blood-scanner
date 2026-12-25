@@ -225,17 +225,14 @@ jobs:
           sed -i -E "s|hashgraph-online/blood-scanner@[0-9a-f]{40} # action-v[0-9.]+|$PIN|" README.md docs/templates/blood-scan.yml
           sed -i -E "s#(blood-scanner@v|release download v|--branch v)[0-9]+\.[0-9]+\.[0-9]+#\1$VERSION#" README.md
           grep -qF "$PIN" README.md && grep -qF "$PIN" docs/templates/blood-scan.yml
-          jq -n --arg repo "$GH_REPO" --arg head "$(git rev-parse HEAD)" --arg message "docs: pin action-v$VERSION in examples" \
-            --rawfile release scanner-release.json --rawfile readme README.md --rawfile template docs/templates/blood-scan.yml '{
-              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { url } } }",
-              variables: { input: {
-                branch: { repositoryNameWithOwner: $repo, branchName: "main" },
-                expectedHeadOid: $head,
-                message: { headline: $message },
-                fileChanges: { additions: [
-                  { path: "scanner-release.json", contents: ($release | @base64) },
-                  { path: "README.md", contents: ($readme | @base64) },
-                  { path: "docs/templates/blood-scan.yml", contents: ($template | @base64) }
-                ] }
-              } }
-            }' | gh api graphql --input - --jq .data.createCommitOnBranch.commit.url
+
+      - name: Commit the examples to main
+        env:
+          QUERY: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { url } } }"
+        run: |
+          set -euo pipefail
+          jq -n --arg query "$QUERY" --arg repo "$GH_REPO" --arg head "$(git rev-parse HEAD)" --arg title "docs: pin action-v$VERSION in examples" \
+            --rawfile a scanner-release.json --rawfile b README.md --rawfile c docs/templates/blood-scan.yml \
+            '{query: $query, variables: {input: {branch: {repositoryNameWithOwner: $repo, branchName: "main"}, expectedHeadOid: $head, message: {headline: $title},
+              fileChanges: {additions: [{path: "scanner-release.json", contents: ($a | @base64)}, {path: "README.md", contents: ($b | @base64)}, {path: "docs/templates/blood-scan.yml", contents: ($c | @base64)}]}}}}' |
+            gh api graphql --input - --jq .data.createCommitOnBranch.commit.url

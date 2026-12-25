@@ -34,6 +34,7 @@ pub struct Patterns {
     pub crypto: Vec<Pattern>,
     pub libc: Vec<Pattern>,
     pub unsafe_code: Vec<Pattern>,
+    pub native_code: Vec<Pattern>,
     pub process: Vec<Pattern>,
     pub debug: Vec<Pattern>,
     pub shell_calls: Vec<Pattern>,
@@ -74,6 +75,8 @@ pub fn Patterns.compile() -> Patterns fails { regex.Refused } {
         ])?,
         unsafe_code: table([
             ("std-unsafe", "unsafe", "`std.Unsafe`", r"\bstd\s*\.\s*Unsafe\b"),
+        ])?,
+        native_code: table([
             ("ffi-attr", "ffi|native", "a native function", r"@\s*(ffi|native)\b"),
         ])?,
         process: table([
@@ -119,6 +122,7 @@ pub fn Patterns.digest(p: Patterns) -> str {
     feed(p.crypto, mut h)
     feed(p.libc, mut h)
     feed(p.unsafe_code, mut h)
+    feed(p.native_code, mut h)
     feed(p.process, mut h)
     feed(p.debug, mut h)
     feed(p.shell_calls, mut h)

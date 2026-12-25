@@ -4,6 +4,36 @@ Measured with ruleset 2.2.0 on 24 December 2026.
 
 Ruleset 2.3.0 changed one rule, `NATIVE_BINARY_COMMITTED`. While checking public projects we found it wrong about [ryuzcorp/blade](https://github.com/ryuzcorp/blade): 17 WebAssembly files under `tests/` were counted as compiled code the project ships. They are test data. A WebAssembly file in the top `tests/` or `test/` folder that nothing outside it names is now listed at low severity and costs no points. The numbers below do not cover that rule and were not measured again.
 
+Ruleset 2.4.0 changed how native code counts. The next section shows what that did to the scores. The sections after it are from ruleset 2.2.0.
+
+## What ruleset 2.4.0 changed
+
+Calling a native library used to be a high finding, so the score could not go above 69 and the project needed a review. Most of the projects this held back had nothing else against them: a binding to an operating system library has to call native code. Calling native code is now a medium finding, and the report says "Uses native code".
+
+These still need a review:
+
+- Native code in a project that also holds a compiled file, because nobody can read that file.
+- Native code that is new since the version given with `--diff-base`.
+- Unsafe code, shell commands, secrets and every other high finding, as before.
+
+On 25 December 2026 we scanned 239 folders in five public repositories with both rulesets. Packages of the compiler used `--profile first-party` where it fits.
+
+| Folders | Count | Needs review, before | Needs review, now | A / B / C / D / F, before | A / B / C / D / F, now |
+| --- | --- | --- | --- | --- | --- |
+| Packages of the Blood compiler, under `pkg/` | 119 | 34 | 2 | 60 / 24 / 1 / 34 / 0 | 60 / 54 / 3 / 2 / 0 |
+| Other folders of the Blood repository | 67 | 42 | 5 | 6 / 6 / 3 / 41 / 11 | 6 / 16 / 12 / 22 / 11 |
+| Other public projects | 53 | 6 | 0 | 0 / 3 / 0 / 50 / 0 | 0 / 3 / 2 / 48 / 0 |
+
+No score went down.
+
+| Project | Commit |
+| --- | --- |
+| [anomalyco/blood](https://github.com/anomalyco/blood) | `f028655c07915cdb37bf2ae92bde3141fe8c306f` |
+| [anomalyco/tree-sitter-blood](https://github.com/anomalyco/tree-sitter-blood) | `53868306130cb4039580b2d12bf9d57684f93ab8` |
+| [anomalyco/blood-benchmarks](https://github.com/anomalyco/blood-benchmarks) | `0e90979cd3e180ba52350dc0aea21c9154237f90` |
+| [orhun/batatui](https://github.com/orhun/batatui) | `148b86ce2f21cf4f38402358762f7bb8d625d682` |
+| [rvcas/spatter](https://github.com/rvcas/spatter) | `62c4d0ad771fa731d41704a90346138b4850315e` |
+
 ## What was scanned
 
 122 scans of public code, each pinned to a commit:

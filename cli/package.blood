@@ -1,7 +1,7 @@
 /// The `blood-scanner` command.
 Package {
     name: "blood_scanner_cli"
-    version: "0.2.3"
+    version: "0.2.4"
     src: "src"
     caps: [.Fs, .Env, .Stdio, .Clock]
     entry: "blood_scanner_cli.main"

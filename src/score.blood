@@ -110,15 +110,24 @@ pub fn decide(results: [RuleResult], findings: [Finding], complete: bool, narrow
     let score = weighted(dims, results)
     let critical: u64 = 0
     let high: u64 = 0
+    let native: u64 = 0
+    let compiled: u64 = 0
     for f in findings {
         if f.severity is .Critical { critical += 1 }
         if f.severity is .High { high += 1 }
+        if !f.test_reason.is_empty() { continue }
+        if f.rule_id == "FFI_SELF" || f.rule_id == "FFI_DEP" { native += 1 }
+        if f.rule_id == "NATIVE_BINARY_COMMITTED" { compiled += 1 }
     }
     let reasons: Vec<str> = []
     let gate = Gate.Clear
-    if high > 0 {
+    if high > 0 { reasons.push("${high} high severity finding(s). The score cannot be above $HIGH_CAP.") }
+    if native > 0 { reasons.push("Uses native code. Permissions do not limit what it can do.") }
+    // Native code nobody can read needs a person to look at it.
+    let unread = native > 0 && compiled > 0
+    if unread { reasons.push("Uses native code and holds ${compiled} compiled file(s). The score cannot be above $HIGH_CAP.") }
+    if high > 0 || unread {
         gate = .Review
-        reasons.push("${high} high severity finding(s). The score cannot be above $HIGH_CAP.")
         if score is .Some(s) { score = .Some(std.num.min(s, HIGH_CAP)) }
     }
     if !complete {

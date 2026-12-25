@@ -270,7 +270,7 @@ An accepted finding no longer fails your own run. It keeps its effect on the sco
 | Gate | Meaning |
 | --- | --- |
 | `clear` | No high or critical finding, and nothing that matters was skipped |
-| `review` | At least one high finding. The score cannot be above 69 |
+| `review` | At least one high finding, or native code next to a compiled file: the score cannot be above 69. Also when `--diff-base` shows native code that is new |
 | `blocked` | A critical finding, or a rule your profile requires failed or did not run. The score is 0 |
 | `unknown` | Part of the project could not be checked. There is no score |
 

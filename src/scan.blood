@@ -112,9 +112,15 @@ pub fn Report.accept(mut r: Report, text: str, from_project: bool) fails { Suppr
     r.policy = .Some(policy)
 }
 
-/// Records which powers are new compared with `base`. The score does not change.
+/// Records which powers are new compared with `base`. The score does not change. New native code
+/// needs a review.
 pub fn Report.compare(mut r: Report, base: Report) {
-    r.changes = .Some(compare_powers(r.inventory, base.inventory, base.tree_digest, r.complete && base.complete))
+    let changes = compare_powers(r.inventory, base.inventory, base.tree_digest, r.complete && base.complete)
+    if changes.new_native() {
+        r.decision.reasons.push("Native code is new since the version this was compared with.")
+        if r.decision.gate is .Clear { r.decision.gate = .Review }
+    }
+    r.changes = .Some(changes)
 }
 
 /// Findings that no suppression covers.

@@ -54,8 +54,11 @@ priv fn entry_name(line: str) -> str {
 
 /// Puts the entry in its section, in the list's alphabetical order.
 pub fn add_entry(list: str, e: Entry) -> str fails { Trouble } {
-    if list.contains("](${e.url})") { fail Trouble { message: "the list already has ${e.url}" } }
     let lines = std.text.lines(list)
+    for line in lines {
+        // Only an entry counts. The list's own text may link to a project too.
+        if line.starts_with("- [") && line.contains("](${e.url}) - ") { fail Trouble { message: "the list already has ${e.url}" } }
+    }
     let place: Option<u64> = .None
     let inside = false
     for i in 0..lines.len() {

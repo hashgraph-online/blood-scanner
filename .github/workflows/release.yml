@@ -144,11 +144,10 @@ jobs:
       - name: Tag the Action that runs these files
         run: |
           set -euo pipefail
-          sum() { sha256sum "files/$1" | cut -d ' ' -f 1; }
-          jq --arg v "$VERSION" --arg c "$GITHUB_SHA" --arg x "$(sum blood-scanner-linux-x86_64)" \
-            --arg a "$(sum blood-scanner-linux-arm64)" --arg m "$(sum blood-scanner-macos-arm64)" \
-            '.version = $v | .commit = $c | .files["Linux-X64"].sha256 = $x | .files["Linux-ARM64"].sha256 = $a | .files["macOS-ARM64"].sha256 = $m' \
-            scanner-release.json > "$RUNNER_TEMP/scanner-release.json"
+          jq --arg v "$VERSION" --arg c "$GITHUB_SHA" --rawfile sums files/SHA256SUMS \
+            '($sums | split("\n") | map(select(. != "") | split("  ") | {(.[1]): .[0]}) | add) as $of | def digest: $of[.] // error("no digest for " + .);
+            .version = $v | .commit = $c | .files |= map_values(. + {sha256: (.name | digest),
+              onlineSha256: (.name | sub("^blood-scanner-"; "blood-scanner-online-") | digest)})' scanner-release.json > "$RUNNER_TEMP/scanner-release.json"
           tree=$(jq -n --arg base "$(git rev-parse 'HEAD^{tree}')" --rawfile text "$RUNNER_TEMP/scanner-release.json" \
             '{base_tree: $base, tree: [{path: "scanner-release.json", mode: "100644", type: "blob", content: $text}]}' |
             gh api "repos/$GH_REPO/git/trees" --input - --jq .sha)

@@ -87,6 +87,19 @@ inputs:
       requests. The job needs id-token write permission
     required: false
     default: "false"
+  submit:
+    description: >-
+      Open a pull request that adds the project to Awesome Blood, from the
+      entry in blood-resource.json. Only when you start the workflow by hand,
+      and only for a public repository. Needs submit_token
+    required: false
+    default: "false"
+  submit_token:
+    description: >-
+      Your own GitHub token for submit, from a repository secret. It opens the
+      pull request in your name, from your fork
+    required: false
+    default: ""
 
 outputs:
   score:
@@ -112,6 +125,9 @@ outputs:
       passed, failed, partial when part of the project was not checked, or
       error when the scan could not run
     value: ${{ steps.scan.outputs.result }}
+  submit_url:
+    description: The pull request submit opened or found open, or empty
+    value: ${{ steps.submit.outputs.url }}
 
 runs:
   using: composite
@@ -226,3 +242,29 @@ runs:
           409) echo "hol.org already has this result." ;;
           *) echo "::warning::hol.org did not take the result ($answer)" ;;
         esac
+
+    # The author's token reaches this step only. An open pull request is found, not opened twice.
+    - name: Submit the project to Awesome Blood
+      id: submit
+      if: inputs.submit == 'true' && github.event_name == 'workflow_dispatch'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.submit_token }}
+        DIR: ${{ inputs.plugin_dir }}
+        PUBLIC: ${{ github.event.repository.private == false }}
+        GATE: ${{ steps.scan.outputs.gate }}
+        RELEASE: ${{ github.action_path }}/scanner-release.json
+        PLATFORM: ${{ runner.os }}-${{ runner.arch }}
+        RELEASES: https://github.com/hashgraph-online/blood-scanner/releases/download
+      run: |
+        set -euo pipefail
+        [ "$PUBLIC" = true ] && [ "$GATE" != blocked ] || { echo "::error::submit needs a public repository and a gate other than blocked"; exit 1; }
+        [ -n "$GH_TOKEN" ] || { echo "::error::submit needs submit_token"; exit 1; }
+        file=$(jq -er --arg p "$PLATFORM" '.files[$p].name | sub("^blood-scanner-"; "blood-scanner-online-")' "$RELEASE")
+        curl --proto '=https' -fsSL --retry 3 -o "$RUNNER_TEMP/blood-scanner-online" "$RELEASES/v$(jq -er .version "$RELEASE")/$file"
+        echo "$(jq -er --arg p "$PLATFORM" '.files[$p].onlineSha256' "$RELEASE")  $RUNNER_TEMP/blood-scanner-online" | shasum -a 256 -c -
+        chmod +x "$RUNNER_TEMP/blood-scanner-online"
+        "$RUNNER_TEMP/blood-scanner-online" submit "$DIR" --open-pr | tee "$RUNNER_TEMP/submit.txt"
+        url=$(sed -n 's/^Pull request: \(https:.*\)$/\1/p' "$RUNNER_TEMP/submit.txt")
+        echo "url=$url" >> "$GITHUB_OUTPUT"
+        printf '\nPull request for Awesome Blood: %s\n' "$url" >> "$GITHUB_STEP_SUMMARY"

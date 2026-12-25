@@ -100,6 +100,7 @@ Without a limit the step reports and passes, whatever it finds. It fails when th
 | `format`, `output` | `text` | Report in the log, and a file to write it to |
 | `upload_sarif`, `sarif_file` | `false`, `scan.sarif` | Send findings to GitHub code scanning. The job needs `security-events: write` |
 | `report_to_hol` | `false` | Send the result to hol.org, see below |
+| `submit`, `submit_token` | `false` | [Submit the project](#submit-your-project) to Awesome Blood when you start the workflow by hand |
 
 ### Outputs
 
@@ -109,12 +110,38 @@ Without a limit the step reports and passes, whatever it finds. It fails when th
 | `gate`, `score`, `grade` | See [the result](#the-result). Score and grade are empty when a scan has none, so read `result` and `gate` first |
 | `findings`, `highest_severity` | Number of findings, and the worst severity among them |
 | `report_path` | The file named in `output` |
+| `submit_url` | The pull request that `submit` opened, or the one already open |
 
 ### Send your result to HOL
 
 Set `report_to_hol: true` and give the job `id-token: write`. After a push, the Action scans again as JSON and sends that report to hol.org: file paths, line numbers and findings, never file contents. It uses a short-lived GitHub token that names your repository and the digest of that one report, so there is no secret to store. Pull requests and private repositories are never sent, and a failed send does not fail your job.
 
 HOL shows it as "Reported by the project". It does not change HOL's own result.
+
+### Submit your project
+
+The Action can open the pull request that adds your project to [Awesome Blood](https://github.com/hashgraph-online/awesome-blood). It takes the entry from [`blood-resource.json`](blood-resource.json) in your scanned folder. Nothing is sent unless you start the workflow by hand and turn `submit` on:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      submit:
+        description: Submit this project to Awesome Blood
+        type: boolean
+        default: false
+```
+
+Then add two inputs to the scan step:
+
+```yaml
+submit: ${{ inputs.submit }}
+submit_token: ${{ secrets.AWESOME_BLOOD_TOKEN }}
+```
+
+The token is your own, saved as a repository secret. A classic token with only the `public_repo` scope is enough. The job's own token cannot open a pull request in another repository. The pull request comes from your fork, in your name, and a second run finds it again instead of opening another. Delete the token when you are done.
+
+The same step without the Action: `blood-scanner-online submit . --open-pr`, see [Checks that go online](#checks-that-go-online).
 
 ### Show the result in your README
 

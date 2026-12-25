@@ -9,7 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hashgraph-online/blood-scanner/releases/latest"><img src="https://img.shields.io/github/v/release/hashgraph-online/blood-scanner?label=Release&color=dc1f3a" alt="Latest release"></a>
+  <a href="https://github.com/hashgraph-online/blood-scanner/releases"><img src="https://img.shields.io/github/v/release/hashgraph-online/blood-scanner?filter=v*&label=Release&color=dc1f3a" alt="Latest release"></a>
+  <a href="https://github.com/marketplace/actions/hol-blood-scanner"><img src="https://img.shields.io/badge/GitHub_Marketplace-HOL_Blood_Scanner-dc1f3a?logo=github" alt="HOL Blood Scanner on GitHub Marketplace"></a>
   <a href="https://github.com/hashgraph-online/blood-scanner/actions/workflows/ci.yml"><img src="https://github.com/hashgraph-online/blood-scanner/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.22"><img src="https://img.shields.io/badge/Blood-0.0.22-dc1f3a" alt="Blood 0.0.22"></a>
   <a href="https://hol.org/blood-lang"><img src="https://img.shields.io/badge/Browse-Registry-green" alt="Browse the HOL Blood registry"></a>
@@ -41,7 +42,7 @@ It only reads files. It never builds or runs the project it checks, never downlo
 
 ## GitHub Action
 
-Save this as `.github/workflows/blood-scan.yml`:
+The Action is on the [GitHub Marketplace](https://github.com/marketplace/actions/hol-blood-scanner). Save this as `.github/workflows/blood-scan.yml`:
 
 ```yaml
 name: Blood scan

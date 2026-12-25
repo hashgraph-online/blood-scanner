@@ -70,18 +70,41 @@ pub fn power_line(name: str, answer: str) -> Option<str> fails { Trouble } {
     .Some("$name||")
 }
 
+/// The compiler versions a new table holds for. The older ones stay unless a package now needs
+/// something else, or is gone.
+priv fn versions_for(before: str, version: str, old: [str], rows: [str]) -> str {
+    for o in old {
+        let same = false
+        for r in rows { if r == o { same = true } }
+        if !same { return version.clone() }
+    }
+    for v in before.split(" ") { if v == version { return before.clone() } }
+    "$before $version"
+}
+
 /// Puts a new table in the text of `src/official.blood`.
 pub fn with_table(text: str, version: str, rows: [str]) -> str fails { Trouble } {
-    let out: Vec<str> = []
+    let head = "pub const OFFICIAL_TOOLCHAINS: str = \""
+    let before = ""
+    let old: Vec<str> = []
     let inside = false
+    for line in std.text.lines(text) {
+        if line.starts_with(head) && line.ends_with("\"") { before = line[head.len()..line.len() - 1].clone() }
+        if line == "\"" { inside = false }
+        if inside { old.push(line.clone()) }
+        if line.starts_with("const OFFICIAL_PACKAGES: str = r\"") { inside = true }
+    }
+    let versions = versions_for(before, version, old, rows)
+    let out: Vec<str> = []
+    inside = false
     let found: u64 = 0
     for line in std.text.lines(text) {
         if inside {
             if line != "\"" { continue }
             inside = false
         }
-        if line.starts_with("pub const OFFICIAL_TOOLCHAIN: str = ") {
-            out.push("pub const OFFICIAL_TOOLCHAIN: str = \"$version\"")
+        if line.starts_with(head) {
+            out.push("$head$versions\"")
             found += 1
             continue
         }

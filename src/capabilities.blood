@@ -348,7 +348,7 @@ pub fn check_powers(p: Project, patterns: [Pattern], mut out: Ledger) {
         return
     }
     let named = read_named(p, patterns)
-    let known = out.toolchain == OFFICIAL_TOOLCHAIN
+    let known = official_known(out.toolchain)
     let n = Counts {}
     for i in 0..p.manifests.len() {
         let m = p.manifests[i]

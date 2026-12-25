@@ -57,14 +57,15 @@ jobs:
           printf 'OLD=%s\nCOMMIT=%s\n' "$old" "$commit" >> "$GITHUB_ENV"
           echo "version=$new" >> "$GITHUB_OUTPUT"
 
-      # Release notes and the accuracy report name the version they were written with.
+      # Release notes and the accuracy report name the version they were written with. The table of
+      # official packages keeps its own versions.
       - name: Write the new version
         if: steps.newest.outputs.version != ''
         env:
           NEW: ${{ steps.newest.outputs.version }}
         run: |
           set -euo pipefail
-          git grep -lF "$OLD" -- . ':!docs/releases' ':!docs/calibration.md' ':!package.lock' ':!.github' | xargs sed -i -E "s/(^|[^0-9.])${OLD//./[.]}\b/\1$NEW/g"
+          git grep -lF "$OLD" -- . ':!docs/releases' ':!docs/calibration.md' ':!package.lock' ':!src/official.blood' ':!.github' | xargs sed -i -E "s/(^|[^0-9.])${OLD//./[.]}\b/\1$NEW/g"
           sed -i -E "s|(setup-blood@)[0-9a-f]{40} # Blood .*|\1$COMMIT # Blood $NEW|" "$SETUP"
           grep -q "setup-blood@$COMMIT # Blood $NEW$" "$SETUP"
 

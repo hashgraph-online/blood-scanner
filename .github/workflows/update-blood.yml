@@ -1,0 +1,155 @@
+name: Update Blood
+
+# Follows the Blood version that Awesome Blood builds its tools with. It opens one pull request
+# that moves every place naming the version, measures the official packages again, and says
+# there whether the scanner still builds and passes its tests. A person merges it.
+#
+#   try   has a read-only token; it installs the new version and runs the tests with it
+#   open  runs nothing from the new version; it opens the pull request
+
+on:
+  schedule:
+    - cron: "41 7 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: update-blood
+  cancel-in-progress: false
+
+env:
+  SETUP: .github/actions/setup-blood/action.yml
+
+jobs:
+  try:
+    name: Try the newer Blood
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.newest.outputs.version }}
+      tests: ${{ steps.tests.outcome }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # A version that already had its pull request, open or closed, is not offered again.
+      - name: Look for a newer version
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIST: repos/hashgraph-online/awesome-blood
+        run: |
+          set -euo pipefail
+          commit=$(gh api "$LIST/commits?path=$SETUP&per_page=1" --jq '.[0].sha | select(test("^[0-9a-f]{40}$"))')
+          new=$(gh api "$LIST/contents/$SETUP?ref=$commit" -H "Accept: application/vnd.github.raw" | sed -n -E 's/^ *BLOOD_VERSION: "([0-9]+[.][0-9]+[.][0-9]+)"$/\1/p')
+          old=$(sed -n -E 's/^ *toolchain: "([0-9.]+)"$/\1/p' workspace.blood)
+          echo "pinned $old, newest ${new:?}"
+          if [ "$new" = "$old" ] || [ "$(printf '%s\n' "$old" "$new" | sort -V | tail -n 1)" = "$old" ]; then exit 0; fi
+          seen=$(gh pr list --repo "$GITHUB_REPOSITORY" --state all --head "automation/blood-$new" --json number --jq length)
+          if [ "$seen" != 0 ]; then echo "Blood $new already has a pull request"; exit 0; fi
+          printf 'OLD=%s\nCOMMIT=%s\n' "$old" "$commit" >> "$GITHUB_ENV"
+          echo "version=$new" >> "$GITHUB_OUTPUT"
+
+      # Release notes and the accuracy report name the version they were written with. The table of
+      # official packages keeps its own versions.
+      - name: Write the new version
+        if: steps.newest.outputs.version != ''
+        env:
+          NEW: ${{ steps.newest.outputs.version }}
+        run: |
+          set -euo pipefail
+          git grep -lF "$OLD" -- . ':!docs/releases' ':!docs/calibration.md' ':!package.lock' ':!src/official.blood' ':!.github' | xargs sed -i -E "s/(^|[^0-9.])${OLD//./[.]}\b/\1$NEW/g"
+          sed -i -E "s|(setup-blood@)[0-9a-f]{40} # Blood .*|\1$COMMIT # Blood $NEW|" "$SETUP"
+          grep -q "setup-blood@$COMMIT # Blood $NEW$" "$SETUP"
+
+      - name: Install it
+        if: steps.newest.outputs.version != ''
+        uses: ./.github/actions/setup-blood
+
+      - name: Lock the packages that come with it
+        if: steps.newest.outputs.version != ''
+        run: blood pkg update
+
+      - name: Measure, check and test
+        id: tests
+        if: steps.newest.outputs.version != ''
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/empty"
+          blood build official_powers.main --release -o "$RUNNER_TEMP/official-powers"
+          "$RUNNER_TEMP/official-powers" "$RUNNER_TEMP/empty"
+          blood check --all-errors
+          blood test --release
+          blood build blood_scanner_cli.main --release -o "$RUNNER_TEMP/blood-scanner"
+          "$RUNNER_TEMP/blood-scanner" lint --list-rules --format markdown > docs/rules.md
+          "$RUNNER_TEMP/blood-scanner" scan . --min-score 85 --fail-on-severity high
+
+      - name: Pack the changed files
+        if: steps.newest.outputs.version != ''
+        run: git diff --name-only -z | tar --null -cf "$RUNNER_TEMP/changes.tar" -T -
+
+      - name: Keep the changed files
+        if: steps.newest.outputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: changes
+          path: ${{ runner.temp }}/changes.tar
+          retention-days: 7
+
+  open:
+    name: Open the pull request
+    needs: try
+    if: needs.try.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    env:
+      BRANCH: automation/blood-${{ needs.try.outputs.version }}
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TITLE: "chore: use Blood ${{ needs.try.outputs.version }}"
+      VERSION: ${{ needs.try.outputs.version }}
+    steps:
+      - name: Download the changed files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: changes
+
+      - name: Commit them to a branch
+        run: |
+          set -euo pipefail
+          mkdir new
+          tar -xf changes.tar -C new
+          main=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$BRANCH" 2>/dev/null || true
+          gh api "repos/$GH_REPO/git/refs" -f "ref=refs/heads/$BRANCH" -f "sha=$main" --jq .ref
+          (cd new && find . -type f -printf '%P\n') | while read -r file; do
+            gh api "repos/$GH_REPO/contents/$file?ref=$BRANCH" --jq .sha > old.txt
+            base64 -w 0 "new/$file" | jq -Rs --arg branch "$BRANCH" --arg message "$TITLE" --rawfile sha old.txt '{branch: $branch, message: $message, sha: ($sha | rtrimstr("\n")), content: .}' |
+              gh api -X PUT "repos/$GH_REPO/contents/$file" --input - --jq .commit.sha
+          done
+
+      # A pull request opened with this token starts no workflow, so the checks are asked for.
+      - name: Open the pull request
+        env:
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TESTS: ${{ needs.try.outputs.tests }}
+        run: |
+          set -euo pipefail
+          draft=()
+          result="The scanner builds and passes its tests with it: [see the run]($RUN)."
+          if [ "$TESTS" != success ]; then draft=(--draft); result="The scanner does not build or pass its tests with it yet: [see the run]($RUN)."; fi
+          notes="https://github.com/anomalyco/blood/releases/tag/v$VERSION"
+          gh pr create --base main --head "$BRANCH" --title "$TITLE" "${draft[@]}" --body "Moves this repository to [Blood $VERSION]($notes) and measures what its official packages ask for. $result Read the release's changes for anything the scan rules should follow."
+          gh workflow run ci.yml --ref "$BRANCH"

@@ -1,9 +1,10 @@
-/// The powers official packages ask for, as compiler 0.0.22 reports them. Measured by adding each
-/// package to an empty project and reading what `blood pkg add` said it needs.
+/// The powers official packages ask for, as the compiler reports them. Measured by adding each
+/// package to an empty project and reading what `blood pkg add` said it needs. Written by `powers`.
 namespace blood_scanner
 
-/// The compiler version `OFFICIAL_PACKAGES` was measured with.
-pub const OFFICIAL_TOOLCHAIN: str = "0.0.22"
+/// The compiler versions `OFFICIAL_PACKAGES` holds for, oldest first. It was measured with the last.
+/// An older one stays while every package it had still needs the same.
+pub const OFFICIAL_TOOLCHAINS: str = "0.0.22"
 
 /// `name|powers|native`, one package per line.
 const OFFICIAL_PACKAGES: str = r"
@@ -21,8 +22,8 @@ blood_core||
 bls||native
 brotli||
 bsqlite|Clock,Fs,Stdio|
-bsqlite.acid||
 bsqlite.cabi|Clock,Fs,Stdio|native
+bsqlite.acid||
 cache||
 cbor||
 color||
@@ -100,16 +101,21 @@ tree_sitter|Random|
 trie||
 tui|Env|native
 ui||native
+ui.android||
+ui.app||
 ui.authority||
 ui.desktop||native
 ui.doc||
+ui.examples||
 ui.handoff||
 ui.inbox||
 ui.inbox.darwin||native
 ui.render_plan||
 ui.terminal|Clock,Fs,Net,Process,Random,Scheduler|native
 ui.tokens||
+ui.web||
 uint||
+verify||
 vt||
 walk|Env,Fs|native
 watch|Clock,Env,Fs|native
@@ -125,6 +131,12 @@ pub struct Official {
     pub caps: Vec<str>,
     /// Needs `allow_ffi` or `allow_callbacks`.
     pub native: bool,
+}
+
+/// Whether the table holds for a project pinned to this compiler version.
+pub fn official_known(toolchain: str) -> bool {
+    for v in OFFICIAL_TOOLCHAINS.split(" ") { if v == toolchain { return true } }
+    false
 }
 
 /// What an official package needs, or nothing when the name is not on the list.

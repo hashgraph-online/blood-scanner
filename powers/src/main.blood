@@ -1,0 +1,187 @@
+/// Asks the compiler what it would grant each official package, without adding any of them.
+namespace official_powers
+
+const TREE: str = "https://api.github.com/repos/anomalyco/blood/git/trees"
+const FILES: str = "https://raw.githubusercontent.com/anomalyco/blood"
+const TIME_LIMIT_NS: u64 = 60000000000
+
+pub struct Trouble { pub message: str }
+
+/// The list at a key, or an empty one.
+priv fn list_at(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if (try v.get(key)) is .Ok(std.json.Value.List { items }) {
+        for i in 0..items.len() { out.push(items[i].clone()) }
+    }
+    out
+}
+
+/// The package names in the file list of a Blood release: `pkg/ui/doc/package.blood` is `ui.doc`.
+pub fn package_names(listing: str) -> Vec<str> fails { Trouble } {
+    let tree = try { std.json.Value.parse(listing)? } catch { _ => fail Trouble { message: "the file list is not JSON" } }
+    let whole = try { tree.get("truncated")?.as_bool() ?? true } catch { _ => true }
+    if whole { fail Trouble { message: "the file list is not complete" } }
+    let files = list_at(tree, "tree")
+    if files.is_empty() { fail Trouble { message: "the file list has no files" } }
+    let out: Vec<str> = []
+    for f in files {
+        let path = try { f.get("path")?.as_str() ?? "" } catch { _ => "" }
+        if !path.starts_with("pkg/") || !path.ends_with("/package.blood") { continue }
+        let name: str = path["pkg/".len()..path.len() - "/package.blood".len()].clone().replace("/", ".")
+        // The compiler keeps the folder's own name for itself.
+        out.push(if name == "core" { "blood_core" } else { name.clone() })
+    }
+    out.sort()
+    out
+}
+
+/// The name a package manifest gives, or "".
+pub fn name_in(manifest: str) -> str {
+    for line in std.text.lines(manifest) {
+        let l = line.trim()
+        if !l.starts_with("name: \"") { continue }
+        let rest: str = l["name: \"".len()..].clone()
+        let end = try { rest.find("\"")? } catch { _ => return "" }
+        return rest[..end].clone()
+    }
+    ""
+}
+
+/// The `name|powers|native` line for a package, or nothing when it cannot be added to a project.
+pub fn power_line(name: str, answer: str) -> Option<str> fails { Trouble } {
+    let v = try { std.json.Value.parse(answer)? } catch { _ => fail Trouble { message: "`blood pkg add $name` did not answer in JSON" } }
+    if try { v.get("ok")?.as_bool() ?? false } catch { _ => false } { return .Some("$name||") }
+    let code = try { v.get("code")?.as_str() ?? "" } catch { _ => "" }
+    let why = try { v.get("error")?.as_str() ?? "" } catch { _ => "" }
+    if code != "authority_required" {
+        if why.contains("not found in workspace.blood") { return .None }
+        fail Trouble { message: "`blood pkg add $name` failed: $why" }
+    }
+    let needs = list_at(v, "required")
+    if needs.is_empty() { fail Trouble { message: "`blood pkg add $name` did not say what it needs" } }
+    for n in needs {
+        if !(try { n.get("direct")?.as_bool() ?? false } catch { _ => false }) { continue }
+        let caps: Vec<str> = []
+        for c in list_at(n, "caps") { caps.push(c.as_str() ?? "") }
+        let ffi = try { n.get("allow_ffi")?.as_bool() ?? false } catch { _ => false }
+        let callbacks = !list_at(n, "allow_callbacks").is_empty()
+        return .Some("$name|${std.text.join(caps, ",")}|${if ffi || callbacks { "native" } else { "" }}")
+    }
+    .Some("$name||")
+}
+
+/// The compiler versions a new table holds for. The older ones stay unless a package now needs
+/// something else, or is gone.
+priv fn versions_for(before: str, version: str, old: [str], rows: [str]) -> str {
+    for o in old {
+        let same = false
+        for r in rows { if r == o { same = true } }
+        if !same { return version.clone() }
+    }
+    for v in before.split(" ") { if v == version { return before.clone() } }
+    "$before $version"
+}
+
+/// Puts a new table in the text of `src/official.blood`.
+pub fn with_table(text: str, version: str, rows: [str]) -> str fails { Trouble } {
+    let head = "pub const OFFICIAL_TOOLCHAINS: str = \""
+    let before = ""
+    let old: Vec<str> = []
+    let inside = false
+    for line in std.text.lines(text) {
+        if line.starts_with(head) && line.ends_with("\"") { before = line[head.len()..line.len() - 1].clone() }
+        if line == "\"" { inside = false }
+        if inside { old.push(line.clone()) }
+        if line.starts_with("const OFFICIAL_PACKAGES: str = r\"") { inside = true }
+    }
+    let versions = versions_for(before, version, old, rows)
+    let out: Vec<str> = []
+    inside = false
+    let found: u64 = 0
+    for line in std.text.lines(text) {
+        if inside {
+            if line != "\"" { continue }
+            inside = false
+        }
+        if line.starts_with(head) {
+            out.push("$head$versions\"")
+            found += 1
+            continue
+        }
+        out.push(line.clone())
+        if line.starts_with("const OFFICIAL_PACKAGES: str = r\"") {
+            for r in rows { out.push(r.clone()) }
+            inside = true
+            found += 1
+        }
+    }
+    if inside || found != 2 { fail Trouble { message: "src/official.blood does not hold the table where it was expected" } }
+    "${std.text.join(out, "\n")}\n"
+}
+
+priv fn answer_of(program: str, args: [str], folder: str) -> str needs { std.sys.Process } fails { Trouble } {
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.cwd = folder.clone()
+    cmd.timeout_ns = TIME_LIMIT_NS
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => fail Trouble { message: "cannot start `$program`" } }
+    if out.timed_out { fail Trouble { message: "`$program` took too long" } }
+    out.stdout
+}
+
+priv fn download(address: str) -> str needs { std.sys.Process } fails { Trouble } {
+    answer_of("curl", ["--proto", "=https", "-fsSL", "--retry", "3", address.clone()], "/")?
+}
+
+priv fn ask_compiler(name: str, folder: str) -> Option<str> needs { std.sys.Process } fails { Trouble } {
+    power_line(name, answer_of("blood", ["pkg", "add", name.clone(), "--dry-run", "--json"], folder)?)?
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    try { std.sys.Fs.read_text(path)? } catch { _ => fail Trouble { message: "cannot read $path. Run this from the root of the repository" } }
+}
+
+priv fn measure(folder: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    let version = ""
+    for line in std.text.lines(read("workspace.blood")?) {
+        let l = line.trim()
+        if l.starts_with("toolchain: \"") && l.ends_with("\"") { version = l["toolchain: \"".len()..l.len() - 1].clone() }
+    }
+    if version.is_empty() { fail Trouble { message: "workspace.blood does not name a Blood version" } }
+    let listing = download("$TREE/v$version?recursive=1")?
+    std.sys.write_text("$folder/package.blood", "/// Empty.\nPackage {\n    name: \"empty\"\n    version: \"0.1.0\"\n    toolchain: \"$version\"\n}\n")?
+    let rows: Vec<str> = []
+    for name in package_names(listing)? {
+        if ask_compiler(name, folder)? is .Some(row) {
+            rows.push(row)
+            continue
+        }
+        // A few packages are named differently from their folder.
+        let manifest = download("$FILES/v$version/pkg/${name.replace(".", "/")}/package.blood")?
+        if ask_compiler(name_in(manifest), folder)? is .Some(row) { rows.push(row) }
+    }
+    if rows.len() < 50 { fail Trouble { message: "only ${rows.len()} packages were found" } }
+    std.sys.write_text("src/official.blood", with_table(read("src/official.blood")?, version, rows)?)?
+    "Blood $version: ${rows.len()} official packages\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: official-powers <empty folder>")
+        return 2
+    }
+    try {
+        std.sys.Stdio.write_out(measure(args[0])?)?
+        0
+    } catch {
+        Trouble { message } => {
+            std.sys.Stdio.eprintln("official-powers: $message")
+            1
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("official-powers: cannot read or write a file")
+            1
+        },
+    }
+}

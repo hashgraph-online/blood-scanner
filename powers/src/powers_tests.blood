@@ -1,0 +1,45 @@
+namespace official_powers
+
+test "package names come from the folders of a release" {
+    let one = "{\"truncated\": false, \"tree\": [{\"path\": \"pkg/ui/doc/package.blood\"}, {\"path\": \"pkg/core/package.blood\"}, {\"path\": \"pkg/ui/src/a.blood\"}, {\"path\": \"cmd/x/package.blood\"}]}"
+    assert package_names(one)? == ["blood_core", "ui.doc"]
+    // Half a list would drop packages from the table without a word.
+    assert (try package_names(one.replace("false", "true"))) is .Err(_)
+    assert (try package_names("{\"truncated\": false, \"tree\": []}")) is .Err(_)
+}
+
+test "only what the package itself needs is written down" {
+    let head = "{\"ok\": false, \"code\": \"authority_required\", \"required\": [{\"name\": \"tls\", \"direct\": false, \"caps\": [\"Fs\"], \"allow_ffi\": true}"
+    assert power_line("abi", "{\"ok\": true}")? == Option.Some("abi||")
+    assert power_line("http", "$head]}")? == Option.Some("http||")
+    assert power_line("http", "$head, {\"direct\": true, \"caps\": [\"Clock\", \"Net\"], \"allow_ffi\": false}]}")? == Option.Some("http|Clock,Net|")
+    assert power_line("http", "$head, {\"direct\": true, \"caps\": [], \"allow_ffi\": false, \"allow_callbacks\": [\"cb\"]}]}")? == Option.Some("http||native")
+}
+
+test "an answer that is not understood stops the table from being written" {
+    assert power_line("x", "{\"ok\": false, \"code\": \"error\", \"error\": \"official package 'x' not found in workspace.blood of fetched repository\"}")? is .None
+    for answer in ["", "{\"ok\": false, \"code\": \"error\", \"error\": \"no network\"}", "{\"ok\": false, \"code\": \"authority_required\"}"] {
+        assert (try power_line("x", answer)) is .Err(_)
+    }
+}
+
+test "the table is replaced and everything around it stays" {
+    let text = "/// Top.\npub const OFFICIAL_TOOLCHAINS: str = \"0.0.1\"\nconst OFFICIAL_PACKAGES: str = r\"\nold||\n\"\n\npub fn end() {}\n"
+    assert with_table(text, "0.0.2", ["a||", "b|Fs|"])? == "/// Top.\npub const OFFICIAL_TOOLCHAINS: str = \"0.0.2\"\nconst OFFICIAL_PACKAGES: str = r\"\na||\nb|Fs|\n\"\n\npub fn end() {}\n"
+    assert (try with_table("pub fn end() {}\n", "0.0.2", ["a||"])) is .Err(_)
+}
+
+test "an older compiler stays while its packages need the same" {
+    let text = "pub const OFFICIAL_TOOLCHAINS: str = \"0.0.1\"\nconst OFFICIAL_PACKAGES: str = r\"\na||\n\"\n"
+    let more = with_table(text, "0.0.2", ["a||", "b|Fs|"])?
+    assert more.contains("= \"0.0.1 0.0.2\"\n")
+    // Measuring once more adds nothing.
+    assert with_table(more, "0.0.2", ["a||", "b|Fs|"])? == more
+    assert with_table(more, "0.0.3", ["a|Net|", "b|Fs|"])?.contains("= \"0.0.3\"\n")
+    assert with_table(more, "0.0.3", ["a||"])?.contains("= \"0.0.3\"\n")
+}
+
+test "a package can be named differently from its folder" {
+    assert name_in("/// Checks.\nPackage {\n    name: \"bsqlite.acid\",\n    version: \"0.1.0\"\n}\n") == "bsqlite.acid"
+    assert name_in("Package { }") == ""
+}

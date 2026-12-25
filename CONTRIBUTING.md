@@ -23,6 +23,12 @@ blood build blood_scanner_online.main --release -o ./blood-scanner-online
 ./blood-scanner scan .
 ```
 
+## New Blood versions
+
+[`update-blood.yml`](.github/workflows/update-blood.yml) looks once a day for the Blood version that [Awesome Blood](https://github.com/hashgraph-online/awesome-blood) uses. When it is newer, the job opens a pull request that moves this repository to it. The `powers` package asks the new compiler what each official package needs and writes the answers to `src/official.blood`; do not edit that table by hand.
+
+Before you merge, read the release's changes and see whether a scan rule should follow them. Users get the new table with the next scanner release.
+
 ## Rules of the road
 
 - All implementation is Blood (`*.blood`) — no new shell/python tooling in this repo.

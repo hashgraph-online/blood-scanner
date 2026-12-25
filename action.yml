@@ -11,15 +11,16 @@ inputs:
     required: false
     default: "."
   min_score:
-    description: Lowest score that passes (0-100)
+    description: Lowest score that passes (0-100). Empty means no limit
     required: false
-    default: "80"
+    default: ""
   fail_on_severity:
     description: >-
       Fail if any finding meets or exceeds this severity
-      (critical, high, medium, low, info, none)
+      (critical, high, medium, low, info, none). Without this, min_score,
+      strict or a profile, the step reports and does not fail
     required: false
-    default: "high"
+    default: ""
   strict:
     description: Fail when any finding is present (true/false)
     required: false
@@ -33,7 +34,17 @@ inputs:
       Rules that must pass (default, public-registry, strict-security,
       first-party)
     required: false
-    default: "default"
+    default: ""
+  config:
+    description: TOML file with your usual limits. Inputs you set here win over it
+    required: false
+    default: ""
+  compare_with_base:
+    description: >-
+      On a pull request, list the powers and native code that are new since the
+      base commit (true/false). Reads that commit from GitHub
+    required: false
+    default: "false"
   baseline:
     description: TOML file of accepted findings. They stop failing the step but still count in the score
     required: false
@@ -74,6 +85,15 @@ outputs:
   gate:
     description: clear, review, blocked or unknown
     value: ${{ steps.scan.outputs.gate }}
+  findings:
+    description: Number of findings, or empty when the scan could not run
+    value: ${{ steps.scan.outputs.findings }}
+  highest_severity:
+    description: critical, high, medium, low, info or none
+    value: ${{ steps.scan.outputs.highest_severity }}
+  report_path:
+    description: The file named by the output input, or empty
+    value: ${{ steps.scan.outputs.report_path }}
   result:
     description: >-
       passed, failed, partial when part of the project was not checked, or
@@ -98,6 +118,22 @@ runs:
         chmod +x "$RUNNER_TEMP/blood-scanner"
         echo "commit=$(jq -er .commit "$RELEASE")" >> "$GITHUB_OUTPUT"
 
+    # Only read, never run. A folder that the base commit does not have is left out.
+    - name: Get the base commit
+      id: base
+      if: inputs.compare_with_base == 'true' && startsWith(github.event_name, 'pull_request')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BASE: ${{ github.event.pull_request.base.sha }}
+        PLUGIN_DIR: ${{ inputs.plugin_dir }}
+      run: |
+        set -euo pipefail
+        there=$(mktemp -d "$RUNNER_TEMP/blood-base.XXXXXX")
+        printf 'Authorization: Bearer %s' "$GH_TOKEN" | curl --proto '=https' -fsSL --retry 3 -H @- -o "$there.tar.gz" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$BASE"
+        tar -xzf "$there.tar.gz" -C "$there" --strip-components 1
+        if [ -d "$there/$PLUGIN_DIR" ]; then echo "folder=$there/$PLUGIN_DIR" >> "$GITHUB_OUTPUT"; else echo "The base commit does not have this folder."; fi
+
     - name: Scan project
       id: scan
       shell: bash
@@ -109,6 +145,8 @@ runs:
         INPUT_STRICT: ${{ inputs.strict }}
         INPUT_PROFILE: ${{ inputs.profile }}
         INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_DIFF_BASE: ${{ steps.base.outputs.folder }}
         INPUT_OUTPUT: ${{ inputs.output }}
         INPUT_WRITE_STEP_SUMMARY: ${{ inputs.write_step_summary }}
         INPUT_UPLOAD_SARIF: ${{ inputs.upload_sarif }}

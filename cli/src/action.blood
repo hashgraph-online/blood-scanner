@@ -47,60 +47,111 @@ priv fn is_commit(text: str) -> bool {
     true
 }
 
-priv fn action_request() -> ScanRequest needs { std.sys.Env } fails { CliError } {
+/// What the step was asked to do. Without any limit it only reports.
+priv struct Wanted {
+    scan: ScanRequest,
+    reports_only: bool,
+}
+
+/// A named input wins over the configuration file, and the file over the defaults.
+priv fn action_request() -> Wanted needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let target = some_input("PLUGIN_DIR") ?? "."
+    let usual = find_config(target, some_input("CONFIG"), false)?
     let min = input("MIN_SCORE")
-    let min_score = if min.is_empty() { 0 } else {
+    let min_score = if min.is_empty() { usual.limits.min_score ?? 0 } else {
         try { min.parse_u64()? } catch { _ => fail CliError { message: "input min_score must be a number from 0 to 100" } }
     }
-    let name = some_input("PROFILE") ?? "default"
+    let name = some_input("PROFILE") ?? usual.limits.profile ?? "default"
     let .Some(profile) = blood_scanner.Profile.parse(name) else {
         fail CliError { message: "input profile must be default, public-registry, strict-security or first-party" }
     }
     let reports: Vec<str> = []
     if switch_input("UPLOAD_SARIF")? { reports.push("sarif=${input("SARIF_FILE")}") }
+    let output = some_input("OUTPUT")
+    if (output ?? "").contains("\n") || (output ?? "").contains("\r") { fail CliError { message: "input output must be one path" } }
     let at = std.sys.Env.var("ACTION_COMMIT") ?? ""
-    ScanRequest {
-        target: some_input("PLUGIN_DIR") ?? ".",
-        format: some_input("FORMAT") ?? "text",
-        output: some_input("OUTPUT"),
-        reports,
-        min_score,
-        fail_on_severity: some_input("FAIL_ON_SEVERITY") ?? "none",
-        strict: switch_input("STRICT")?,
-        baseline: some_input("BASELINE"),
-        options: blood_scanner.ScanOptions { profile, tool_commit: if is_commit(at) { at } else { "" } },
+    let fail_on_severity = some_input("FAIL_ON_SEVERITY") ?? usual.limits.fail_on_severity ?? "none"
+    let strict = switch_input("STRICT")? || (usual.limits.strict ?? false)
+    let baseline = some_input("BASELINE")
+    Wanted {
+        reports_only: min_score == 0 && fail_on_severity == "none" && !strict && name == "default",
+        scan: ScanRequest {
+            target,
+            format: some_input("FORMAT") ?? "text",
+            output,
+            reports,
+            min_score,
+            fail_on_severity,
+            strict,
+            baseline: if baseline is .Some(_) { baseline } else { usual.limits.baseline },
+            diff_base: some_input("DIFF_BASE"),
+            options: blood_scanner.ScanOptions { profile, tool_commit: if is_commit(at) { at } else { "" }, config: usual.origin },
+        },
     }
 }
 
-priv fn scan_for_action() -> Scanned needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { CliError } {
-    let done = scan_once(action_request()?)?
+const REPORT_ONLY_NOTE: str = "This step only reports, so it does not fail. Set `min_score` or `fail_on_severity` to make it fail below a limit.\n"
+
+/// Fills the report's own part of the outputs, the same words the report uses.
+priv fn result_lines(r: blood_scanner.Report, report_path: str) -> str {
+    let d = r.decision
+    let score = match d.score { .Some(n) => "$n", .None => "" }
+    let worst: Option<blood_scanner.Severity> = .None
+    for f in r.findings {
+        if worst is .Some(w) { if f.severity.rank() <= w.rank() { continue } }
+        worst = .Some(f.severity)
+    }
+    let highest = match worst { .Some(w) => w.label(), .None => "none" }
+    "score=$score\ngrade=${d.grade ?? ""}\ngate=${d.gate.label()}\nfindings=${r.findings.len()}\nhighest_severity=$highest\nreport_path=$report_path\n"
+}
+
+const NO_LINES: str = "score=\ngrade=\ngate=\nfindings=\nhighest_severity=\nreport_path=\n"
+
+priv struct Finished {
+    done: Scanned,
+    lines: str,
+    reports_only: bool,
+}
+
+priv fn scan_for_action() -> Finished needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let wanted = action_request()?
+    let lines_path = wanted.scan.output ?? ""
+    let reports_only = wanted.reports_only
+    let done = scan_once(wanted.scan)?
     if switch_input("WRITE_STEP_SUMMARY")? {
         if std.sys.Env.var("GITHUB_STEP_SUMMARY") is .Some(path) {
             let text = done.report.markdown()
             if text.len() > SUMMARY_LIMIT { text = "The report is too long for this page. Set the output input to keep it as a file.\n" }
+            if reports_only { text.push("\n$REPORT_ONLY_NOTE") }
             append(path, text)?
         }
     }
-    done
+    let lines = result_lines(done.report, lines_path)
+    Finished { done, lines, reports_only }
 }
 
-/// A scan that could not run has no score, grade or gate. Its result is "error", never a zero.
+/// Runs the step and gives its exit code. A scan that could not run has no score, grade or gate:
+/// its result is "error", never a zero, and it always fails the step. Without a limit every other
+/// result passes, and `result` still says what the scan concluded.
 pub fn run_action() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let code = SCANNER_ERROR
-    let lines = ""
+    let lines = NO_LINES
+    let passes = false
     try {
-        let done = scan_for_action()?
-        code = done.code
-        let d = done.report.decision
-        let score = match d.score { .Some(n) => "$n", .None => "" }
-        lines = "score=$score\ngrade=${d.grade ?? ""}\ngate=${d.gate.label()}\n"
+        let finished = scan_for_action()?
+        code = finished.done.code
+        lines = finished.lines
+        passes = finished.reports_only
     } catch {
         CliError { message, code: why } => {
             std.sys.Stdio.eprintln("blood-scanner: $message")
             code = why
-            lines = "score=\ngrade=\ngate=\n"
         },
     }
     if std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) { append(path, "${lines}result=${result_word(code)}\n")? }
+    if passes && code != PASSED {
+        std.sys.Stdio.eprintln("::warning::The scan result is \"${result_word(code)}\". This step only reports, so it does not fail.")
+        return PASSED
+    }
     code
 }

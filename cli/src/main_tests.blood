@@ -1,7 +1,7 @@
 /// Flags, exit codes and files written by the command.
 namespace blood_scanner_cli
 
-const GOOD: str = "/// Demo.\nPackage {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.22\"\n    src: \"src\"\n}\n"
+const GOOD: str = "/// Demo.\nPackage {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.23\"\n    src: \"src\"\n}\n"
 
 /// A project folder with nothing to report.
 fn project() needs { std.sys.Fs } fails { std.sys.IoError } {

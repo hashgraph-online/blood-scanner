@@ -2,7 +2,7 @@
 /// Reads files under one folder. Never builds, runs or downloads the project it scans.
 Package {
     name: "blood_scanner"
-    version: "0.3.0"
+    version: "0.4.0"
     src: "src"
     // Files are the only system service it has. With the network or programs added, the command does not compile.
     caps: [.Fs]

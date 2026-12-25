@@ -107,6 +107,47 @@ priv fn result_lines(r: blood_scanner.Report, report_path: str) -> str {
 
 const NO_LINES: str = "score=\ngrade=\ngate=\nfindings=\nhighest_severity=\nreport_path=\n"
 
+const SUBMIT_PAGE: str = "https://github.com/hashgraph-online/awesome-blood/blob/main/CONTRIBUTING.md"
+
+/// `owner/name` with only the letters GitHub allows, so it is safe inside a link.
+priv fn is_repository(text: str) -> bool {
+    let slashes: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '/' { slashes += 1; continue }
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_' || b == '.') { return false }
+    }
+    slashes == 1 && !text.starts_with("/") && !text.ends_with("/")
+}
+
+/// One line with the project's page on hol.org and how to get one. Nothing is asked over the
+/// network: the address leads to the page of a listed repository, and to the catalog for any other.
+/// Only for repositories GitHub says are public.
+priv fn listing_line() -> str needs { std.sys.Env } fails { CliError } {
+    if !switch_input("LISTING_LINK")? || (std.sys.Env.var("REPOSITORY_PRIVATE") ?? "") != "false" { return "" }
+    let repository = std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
+    if (std.sys.Env.var("GITHUB_SERVER_URL") ?? "") != "https://github.com" || !is_repository(repository) { return "" }
+    let page = "https://hol.org/registry/blood-lang/repository/$repository?utm_source=hol_marketplace&utm_medium=blood_github_action&utm_campaign=blood&utm_content=$repository&utm_term=awesome_blood"
+    "\nProjects in Awesome Blood have [a page on HOL]($page) with their nightly scan. Not in the list yet? [Add this project]($SUBMIT_PAGE), it is free.\n"
+}
+
+/// Marks the comment this step keeps up to date. One for each scanned folder.
+pub fn comment_marker(target: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(target)
+    "<!-- blood-scan ${blood_scanner.hex_of(h.finish())[0..12]} -->"
+}
+
+/// The pull request comment. The step in `action.yml` sends it; this program cannot.
+priv fn comment(r: blood_scanner.Report, target: str) -> str needs { std.sys.Env } {
+    let out = "${comment_marker(target)}\n${r.short_markdown()}"
+    let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
+    let repository = std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
+    let server = std.sys.Env.var("GITHUB_SERVER_URL") ?? ""
+    if !run.is_empty() && server.starts_with("https://") && is_repository(repository) { out.push("\n[Full report]($server/$repository/actions/runs/$run)\n") }
+    out
+}
+
 priv struct Finished {
     done: Scanned,
     lines: str,
@@ -117,15 +158,18 @@ priv fn scan_for_action() -> Finished needs { std.sys.Fs, std.sys.Env, std.sys.S
     let wanted = action_request()?
     let lines_path = wanted.scan.output ?? ""
     let reports_only = wanted.reports_only
+    let target = wanted.scan.target.clone()
     let done = scan_once(wanted.scan)?
     if switch_input("WRITE_STEP_SUMMARY")? {
         if std.sys.Env.var("GITHUB_STEP_SUMMARY") is .Some(path) {
             let text = done.report.markdown()
             if text.len() > SUMMARY_LIMIT { text = "The report is too long for this page. Set the output input to keep it as a file.\n" }
             if reports_only { text.push("\n$REPORT_ONLY_NOTE") }
+            text.push(listing_line()?)
             append(path, text)?
         }
     }
+    if some_input("COMMENT_FILE") is .Some(path) { write_file(path, comment(done.report, target))? }
     let lines = result_lines(done.report, lines_path)
     Finished { done, lines, reports_only }
 }

@@ -123,6 +123,11 @@ test "an entry lands in its section in order" {
         let refused = try { let _ = entry_from(std.text.replace(RESOURCE, "\"kit\"", "\"$bad\""))?; false } catch { Trouble { .. } => true }
         assert refused
     }
+    assert entry_from(std.text.replace(RESOURCE, "package", "cli-tool"))?.section == "Command-Line Tools"
+    for kind in ["library", "other", ""] {
+        let said = try { let _ = entry_from(std.text.replace(RESOURCE, "package", kind))?; "" } catch { Trouble { message, .. } => message }
+        assert said.starts_with("`kind`")
+    }
 }
 
 /// Fails the test's expectation when any program starts.

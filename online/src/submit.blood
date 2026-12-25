@@ -13,9 +13,10 @@ pub struct Entry {
     pub line: str,
 }
 
-/// The list's section for each `kind` a manifest can have.
-priv fn section_for(kind: str) -> str {
+/// The list's section for each `kind` a manifest can have. The list has no section for `other`.
+priv fn section_for(kind: str) -> str fails { Trouble } {
     match kind {
+        "cli-tool" => "Command-Line Tools",
         "documentation" => "Documentation",
         "toolchain" => "Compiler & Toolchain",
         "package" => "Standard Library & Packages",
@@ -24,7 +25,7 @@ priv fn section_for(kind: str) -> str {
         "benchmark" => "Benchmarks & Verification",
         "community" => "Community",
         "media" => "Articles & Media",
-        _ => "Command-Line Tools",
+        _ => fail Trouble { message: "`kind` in blood-resource.json decides the section. Use package, cli-tool, toolchain, editor, example, documentation, benchmark, community or media" },
     }
 }
 
@@ -44,7 +45,7 @@ pub fn entry_from(manifest: str) -> Entry fails { Trouble } {
         fail Trouble { message: "`url` in blood-resource.json must be a plain https address" }
     }
     let end = if summary.ends_with(".") { "" } else { "." }
-    Entry { section: section_for(text_at(v, "kind")), line: "- [$name]($url) - $summary$end", name, url }
+    Entry { section: section_for(text_at(v, "kind"))?, line: "- [$name]($url) - $summary$end", name, url }
 }
 
 priv fn entry_name(line: str) -> str {

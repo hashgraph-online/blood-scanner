@@ -16,7 +16,7 @@ fn action_code() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.C
     try { run_action()? } catch { CliError { code, .. } => code }
 }
 
-const NO_RESULT: str = "score=\ngrade=\ngate=\nresult=error\n"
+const NO_RESULT: str = "score=\ngrade=\ngate=\nfindings=\nhighest_severity=\nreport_path=\nresult=error\n"
 
 test "one scan fills the outputs, the summary and the file" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
@@ -27,7 +27,7 @@ test "one scan fills the outputs, the summary and the file" {
         assert action_code() == PASSED
         let out = std.sys.Fs.read_text("/out/output")?
         assert out.starts_with("earlier=1\nscore=")
-        assert out.contains("\ngate=clear\nresult=passed\n")
+        assert out.contains("\ngate=clear\nfindings=") && out.ends_with("\nreport_path=\nresult=passed\n")
         assert std.sys.Fs.read_text("/out/summary")?.contains("90")
         assert std.sys.Fs.read_text("/out/scan.sarif")?.contains("2.1.0")
     }
@@ -72,5 +72,85 @@ test "text in an action input is only ever text" {
             assert !std.sys.Fs.exists("/out/ran")?
             assert std.sys.Fs.read_text("/out/output")? == NO_RESULT
         }
+    }
+}
+
+fn no_limits() needs { std.sys.Env.TestControl } {
+    inputs()
+    std.sys.Env.Test.set("INPUT_MIN_SCORE", "")
+    std.sys.Env.Test.set("INPUT_FAIL_ON_SEVERITY", "")
+}
+
+test "without a limit a high finding is reported and the action passes" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        leak()?
+        std.sys.Fs.make_dir_all("/out")?
+        no_limits()
+        assert action_code() == PASSED
+        let out = std.sys.Fs.read_text("/out/output")?
+        assert out.contains("\nhighest_severity=high\n") && out.contains("\ngate=review\n") && out.ends_with("result=passed\n")
+        assert std.sys.Fs.read_text("/out/summary")?.contains("This step only reports")
+        for (name, value) in [("INPUT_MIN_SCORE", "80"), ("INPUT_FAIL_ON_SEVERITY", "high"), ("INPUT_STRICT", "true"), ("INPUT_PROFILE", "public-registry")] {
+            no_limits()
+            for clear in ["INPUT_STRICT", "INPUT_PROFILE"] { std.sys.Env.Test.set(clear, "") }
+            std.sys.Env.Test.set(name, value)
+            assert action_code() == POLICY_FAILED
+        }
+    }
+}
+
+test "without a limit a partial scan is named in the result and the action passes" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/work/demo")?
+        std.sys.Fs.make_dir_all("/out")?
+        no_limits()
+        assert action_code() == PASSED
+        assert std.sys.Fs.read_text("/out/output")?.ends_with("result=partial\n")
+        std.sys.Env.Test.set("INPUT_MIN_SCORE", "1")
+        assert action_code() == PARTIAL_SCAN
+    }
+}
+
+test "without a limit a scan that cannot run still fails the action" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        std.sys.Fs.make_dir_all("/out")?
+        no_limits()
+        std.sys.Env.Test.set("INPUT_PLUGIN_DIR", "/work/none")
+        assert action_code() == BAD_USAGE
+        assert std.sys.Fs.read_text("/out/output")? == NO_RESULT
+    }
+}
+
+test "the action takes its limits from a named file and an input wins over it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        std.sys.Fs.make_dir_all("/out")?
+        std.sys.write_text("/work/limits.toml", "[scanner]\nmin_score = 99\n")?
+        no_limits()
+        std.sys.Env.Test.set("INPUT_CONFIG", "/work/limits.toml")
+        assert action_code() == POLICY_FAILED
+        std.sys.Env.Test.set("INPUT_MIN_SCORE", "10")
+        assert action_code() == PASSED
+        std.sys.Env.Test.set("INPUT_CONFIG", "/work/missing.toml")
+        assert action_code() == BAD_USAGE
+    }
+}
+
+test "the action names the report file and lists powers that are new since the base" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        std.sys.Fs.make_dir_all("/out")?
+        no_limits()
+        std.sys.Env.Test.set("INPUT_OUTPUT", "/out/report.txt")
+        std.sys.Env.Test.set("INPUT_DIFF_BASE", "/work/demo")
+        assert action_code() == PASSED
+        assert std.sys.Fs.read_text("/out/output")?.contains("\nreport_path=/out/report.txt\n")
+        assert std.sys.Fs.read_text("/out/report.txt")?.contains("No new powers since the base version.")
+        std.sys.write_text("/out/output", "")?
+        std.sys.Env.Test.set("INPUT_OUTPUT", "/out/a\nscore=100")
+        assert action_code() == BAD_USAGE
+        assert std.sys.Fs.read_text("/out/output")? == NO_RESULT
     }
 }

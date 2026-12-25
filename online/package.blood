@@ -2,7 +2,7 @@
 /// scan command can be built without the power to start programs or reach a network.
 Package {
     name: "blood_scanner_online"
-    version: "0.4.0"
+    version: "0.5.0"
     src: "src"
     caps: [.Fs, .Env, .Stdio, .Process]
     entry: "blood_scanner_online.main"

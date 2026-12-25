@@ -167,3 +167,34 @@ pub fn Report.markdown(r: Report) -> str {
     out.push("\n$TOOL_NAME $TOOL_VERSION, rules $RULESET_VERSION. A static check of the files, not a security audit.\n")
     out
 }
+
+/// Findings and new powers shown in the short report.
+const SHORT_LIST: u64 = 5
+
+/// A few lines for a pull request comment: the result, new powers, and the worst findings.
+pub fn Report.short_markdown(r: Report) -> str {
+    let d = r.decision
+    let count = r.findings.len()
+    let out = "**Blood scan: ${d.headline()}** · Gate: ${gate_words(d.gate)} · ${if count == 1 { "1 finding" } else { "$count findings" }}\n"
+    if !r.complete { out.push("\nPart of the project was not checked.\n") }
+    if r.changes is .Some(c) {
+        out.push("\n${c.summary()}\n")
+        if !c.added.is_empty() { out.push("\n") }
+        for i in 0..std.num.min(c.added.len(), SHORT_LIST) { out.push("- ${md_text(c.added[i].sentence())}\n") }
+        if c.added.len() > SHORT_LIST { out.push("- ${c.added.len() - SHORT_LIST} more\n") }
+        if !c.complete { out.push("\n$PARTIAL_DIFF\n") }
+    }
+    if count == 0 { return out }
+    out.push("\n| Severity | Rule | Place | What |\n| --- | --- | --- | --- |\n")
+    let shown: u64 = 0
+    for level in [Severity.Critical, Severity.High, Severity.Medium, Severity.Low, Severity.Info] {
+        for f in r.findings {
+            if shown == SHORT_LIST { break }
+            if f.severity != level { continue }
+            shown += 1
+            out.push("| ${f.severity.label()} | ${md_text(f.rule_id)} | ${md_text(f.place())} | ${md_text(f.message)} |\n")
+        }
+    }
+    if count > shown { out.push("\n${count - shown} more in the full report.\n") }
+    out
+}

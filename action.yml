@@ -59,6 +59,19 @@ inputs:
     description: Append a markdown trust report to the step summary
     required: false
     default: "true"
+  pr_comment:
+    description: >-
+      Keep one comment with a short result on the pull request (true/false).
+      The job needs pull-requests write permission. Pull requests from forks
+      get no comment
+    required: false
+    default: "false"
+  listing_link:
+    description: >-
+      In the job summary of a public repository, link to the project's page on
+      hol.org and to how to get one. Makes no network request
+    required: false
+    default: "true"
   upload_sarif:
     description: Upload a SARIF report to GitHub code scanning
     required: false
@@ -151,8 +164,32 @@ runs:
         INPUT_WRITE_STEP_SUMMARY: ${{ inputs.write_step_summary }}
         INPUT_UPLOAD_SARIF: ${{ inputs.upload_sarif }}
         INPUT_SARIF_FILE: ${{ inputs.sarif_file }}
+        INPUT_COMMENT_FILE: ${{ inputs.pr_comment == 'true' && format('{0}/blood-scan-comment.md', runner.temp) || '' }}
+        INPUT_LISTING_LINK: ${{ inputs.listing_link }}
+        REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
         ACTION_COMMIT: ${{ steps.scanner.outputs.commit }}
       run: '"$RUNNER_TEMP/blood-scanner" action'
+
+    # The token of a pull request from a fork can only read, so there is nothing to try there.
+    - name: Comment on the pull request
+      if: always() && inputs.pr_comment == 'true' && steps.scan.outputs.gate != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        file="$RUNNER_TEMP/blood-scan-comment.md"
+        api() { printf 'Authorization: Bearer %s' "$GH_TOKEN" | curl --proto '=https' -fsS --retry 3 -H @- -H 'Accept: application/vnd.github+json' "$@"; }
+        issues="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues"; id=""; page=1; got=100
+        while [ -z "$id" ] && [ "$got" -eq 100 ]; do
+          api -o "$RUNNER_TEMP/comments.json" "$issues/$NUMBER/comments?per_page=100&page=$page" || { got=0; break; }
+          id=$(jq -r --arg m "$(head -n 1 "$file")" '[.[] | select(.user.type == "Bot" and (.body | startswith($m)))][0].id // empty' "$RUNNER_TEMP/comments.json")
+          got=$(jq length "$RUNNER_TEMP/comments.json"); page=$((page + 1))
+        done
+        if [ -n "$id" ]; then to=(-X PATCH "$issues/comments/$id"); else to=("$issues/$NUMBER/comments"); fi
+        jq -Rs '{body: .}' "$file" > "$file.json"
+        api -o /dev/null --data-binary "@$file.json" "${to[@]}" || echo "::warning::The comment was not saved. pr_comment needs the job permission pull-requests: write"
 
     - name: Upload SARIF to code scanning
       if: always() && steps.scan.outputs.gate != '' && inputs.upload_sarif == 'true'

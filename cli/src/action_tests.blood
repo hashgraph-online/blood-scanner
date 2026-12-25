@@ -154,3 +154,49 @@ test "the action names the report file and lists powers that are new since the b
         assert std.sys.Fs.read_text("/out/output")? == NO_RESULT
     }
 }
+
+test "the summary of a public repository links to its page and nothing else does" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        std.sys.Fs.make_dir_all("/out")?
+        let link = "https://hol.org/registry/blood-lang/repository/someone/some.thing?"
+        for (name, value, shown) in [
+            ("GITHUB_REPOSITORY", "someone/some.thing", true),
+            ("REPOSITORY_PRIVATE", "true", false),
+            ("REPOSITORY_PRIVATE", "", false),
+            ("GITHUB_SERVER_URL", "https://git.example.com", false),
+            ("GITHUB_REPOSITORY", "someone/x)](https://example.com", false),
+            ("INPUT_LISTING_LINK", "false", false),
+        ] {
+            inputs()
+            std.sys.write_text("/out/summary", "")?
+            std.sys.Env.Test.set("INPUT_LISTING_LINK", "true")
+            std.sys.Env.Test.set("REPOSITORY_PRIVATE", "false")
+            std.sys.Env.Test.set("GITHUB_SERVER_URL", "https://github.com")
+            std.sys.Env.Test.set("GITHUB_REPOSITORY", "someone/some.thing")
+            std.sys.Env.Test.set(name, value)
+            assert action_code() == PASSED
+            assert std.sys.Fs.read_text("/out/summary")?.contains(link) == shown
+            assert std.sys.Fs.read_text("/out/summary")?.contains("hol.org") == shown
+        }
+    }
+}
+
+test "the pull request comment is short, marked by folder and links to the run" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        project()?
+        leak()?
+        std.sys.Fs.make_dir_all("/out")?
+        no_limits()
+        std.sys.Env.Test.set("INPUT_COMMENT_FILE", "/out/comment.md")
+        std.sys.Env.Test.set("GITHUB_SERVER_URL", "https://github.com")
+        std.sys.Env.Test.set("GITHUB_REPOSITORY", "someone/thing")
+        std.sys.Env.Test.set("GITHUB_RUN_ID", "42")
+        assert action_code() == PASSED
+        let text = std.sys.Fs.read_text("/out/comment.md")?
+        assert text.starts_with("${comment_marker("/work/demo")}\n**Blood scan: ")
+        assert text.contains("| high | ") && text.contains("https://github.com/someone/thing/actions/runs/42")
+        assert comment_marker("/work/demo") != comment_marker("/work/other")
+        assert !text.contains(planted())
+    }
+}

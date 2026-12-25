@@ -127,7 +127,7 @@ test "dependencies, lock file and native grants" {
     let floating = "${head}Dep { name: \"a\", source: .Git { url: \"https://github.com/a/a.git\" } }, Dep { name: \"b\", source: .Git { url: \"https://github.com/a/b.git\", branch: \"main\" }, allow_ffi: true }]\n}\n"
     let r = scan([("package.blood", floating)])?
     assert hits(r, "DEP_UNPINNED", .High) == 1 && hits(r, "DEP_BRANCH_PIN", .Medium) == 1
-    assert hits(r, "FFI_DEP", .High) == 1 && hits(r, "LOCKFILE_MISSING", .Medium) == 1
+    assert hits(r, "FFI_DEP", .Medium) == 1 && hits(r, "LOCKFILE_MISSING", .Medium) == 1
     let pinned = "${head}Dep { name: \"a\", source: .Git { url: \"https://github.com/a/a.git\", tag: \"v1\" } }]\n}\n"
     let good = scan([("package.blood", pinned), ("package.lock", "Lock { deps: [LockedDep { name: \"a\", url: \"https://github.com/a/a.git\", ref: \"refs/tags/v1\", commit: \"$SHA\", hash: \"blake3:${std.text.repeat("0", 64)}\" }] }\n")])?
     assert outcome(good, "DEP_UNPINNED") == "passed" && outcome(good, "LOCKFILE_MISSING") == "passed" && outcome(good, "FFI_DEP") == "passed"
@@ -220,4 +220,44 @@ test "fingerprints survive moved lines and never repeat" {
     let two = scan([("src/u.blood", "namespace demo\n\n\npub fn f() { std.Unsafe.x() }\npub fn g() { std.Unsafe.y() }\n")])?
     assert one.findings.len() == 2 && one.findings[0].fingerprint != one.findings[1].fingerprint
     for i in 0..2 { assert one.findings[i].fingerprint == two.findings[i].fingerprint && one.findings[i].line + 2 == two.findings[i].line }
+}
+
+const FFI_MANIFEST: str = "/// Demo.\nPackage {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.22\"\n    src: \"src\"\n    ffi: Ffi { symbols: [\"getpid\"] }\n}\n"
+
+test "native code is labelled and does not need a review by itself" {
+    let r = scan([("package.blood", FFI_MANIFEST.clone())])?
+    assert hits(r, "FFI_SELF", .Medium) == 1 && r.decision.gate == Gate.Clear
+    assert (r.decision.score ?? 0) > HIGH_CAP
+    for out in [r.json(), r.text(), r.markdown()] { assert out.contains("Uses native code") }
+
+    // A native function counts as native code, and unsafe code still needs a review.
+    let function = scan([("src/n.blood", "namespace demo\n@ffi(\"getpid\") fn getpid() -> i32\n")])?
+    assert hits(function, "FFI_SELF", .Medium) == 1 && outcome(function, "UNSAFE_CODE") == "passed"
+    assert function.decision.gate == Gate.Clear
+    let without_manifest = scan([("package.blood", "Nothing\n"), ("src/n.blood", "namespace demo\n@ffi(\"getpid\") fn getpid() -> i32\n")])?
+    assert outcome(without_manifest, "FFI_SELF") == "failed"
+    let both = scan([("package.blood", FFI_MANIFEST.clone()), ("src/n.blood", "namespace demo\npub fn f() { std.Unsafe.x() }\n")])?
+    assert both.decision.gate == Gate.Review && both.decision.score == Option.Some(HIGH_CAP)
+}
+
+test "native code next to a compiled file needs a review" {
+    let snap = demo([("package.blood", FFI_MANIFEST.clone())])
+    snap.binaries.push(BinaryFile { path: "lib/libx.so", format: "a Linux program or library", by_content: true })
+    let r = scan_snapshot(move snap, ScanOptions {})?
+    assert r.decision.gate == Gate.Review && r.decision.score == Option.Some(HIGH_CAP)
+    let alone = demo([])
+    alone.binaries.push(BinaryFile { path: "lib/libx.so", format: "a Linux program or library", by_content: true })
+    assert scan_snapshot(move alone, ScanOptions {})?.decision.gate == Gate.Clear
+}
+
+test "new native code needs a review and leaves the score alone" {
+    let before = scan([])?
+    let after = scan([("package.blood", FFI_MANIFEST.clone())])?
+    let score = after.decision.score
+    let same = scan([("package.blood", FFI_MANIFEST.clone())])?
+    same.compare(after)
+    assert same.decision.gate == Gate.Clear
+    after.compare(before)
+    assert after.decision.gate == Gate.Review && after.decision.score == score
+    assert after.text().contains("Native code is new since the version this was compared with.")
 }

@@ -3,6 +3,11 @@ namespace blood_scanner
 
 /// Runs one table over a layer of every Blood file.
 priv fn check_code(p: Project, patterns: [Pattern], rule_id: str, clean: str, mut out: Ledger) {
+    find_code(p, patterns, rule_id, mut out)
+    out.settle(rule_id, clean)
+}
+
+priv fn find_code(p: Project, patterns: [Pattern], rule_id: str, mut out: Ledger) {
     for i in 0..p.sources.len() {
         let s = p.sources[i]
         for h in match_all(patterns, s.layers.code) {
@@ -13,7 +18,6 @@ priv fn check_code(p: Project, patterns: [Pattern], rule_id: str, clean: str, mu
             out.find(rule_id, s.path, s.lines.line(at), h.id, "Uses ${h.what}.", p.test_reason(i, at))
         }
     }
-    out.settle(rule_id, clean)
 }
 
 /// Secret formats that belong to one service. Being in a test does not make one harmless.
@@ -353,9 +357,11 @@ priv fn check_provenance(snap: Snapshot, p: Project, mut out: Ledger) {
     out.settle("BLOOD_STORE_NOT_IGNORED", "`.blood` is ignored.")
 }
 
-priv fn check_ffi(p: Project, mut out: Ledger) {
+priv fn check_ffi(p: Project, patterns: [Pattern], mut out: Ledger) {
+    let before = out.findings.len()
+    find_code(p, patterns, "FFI_SELF", mut out)
     if p.manifests.is_empty() {
-        out.skip("FFI_SELF", "No package manifest that could be read.")
+        if out.findings.len() == before { out.skip("FFI_SELF", "No package manifest that could be read.") } else { out.settle("FFI_SELF", "") }
         out.skip("FFI_DEP", "No package manifest that could be read.")
         return
     }
@@ -380,7 +386,7 @@ priv fn check_ffi(p: Project, mut out: Ledger) {
             if g.allow_ffi { out.find("FFI_DEP", p.workspace_file, g.line, std.text.join(g.via, ">"), "A grant allows native calls through `${clean_path(std.text.join(g.via, " > "))}`.", "") }
         }
     }
-    out.settle("FFI_SELF", "No `ffi` block.")
+    out.settle("FFI_SELF", "No `ffi` block and no native functions.")
     if deps == 0 { out.skip("FFI_DEP", "No dependencies.") } else { out.settle("FFI_DEP", "No dependency is granted native calls.") }
 }
 
@@ -480,14 +486,14 @@ pub fn run_checks(mut snap: Snapshot, first: FirstParty) -> Ledger fails { ScanF
         check_code(p, pats.process, "PROCESS_EXEC", "Starts no other programs.", mut out)
         check_blobs(snap, p, pats.blobs, mut out)
         check_crypto(p, pats.crypto, mut out)
-        check_code(p, pats.unsafe_code, "UNSAFE_CODE", "No unsafe or native code.", mut out)
+        check_code(p, pats.unsafe_code, "UNSAFE_CODE", "No unsafe code.", mut out)
         check_code(p, pats.libc, "LIBC_BYPASS", "No direct operating system calls.", mut out)
         check_code(p, pats.debug, "DBG_LEFTOVER", "No `dbg()` calls.", mut out)
     }
     check_manifests(snap, p, first, mut out)
     check_resource(snap, mut out)?
     check_provenance(snap, p, mut out)
-    check_ffi(p, mut out)
+    check_ffi(p, pats.native_code, mut out)
     check_powers(p, pats.powers, mut out)
     check_binaries(snap, mut out)
     check_locks(snap, p, mut out)

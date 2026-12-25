@@ -440,9 +440,9 @@ pub fn list_native(snap: Snapshot, mut out: Ledger) {
     }
     for f in out.findings {
         let kind = match f.rule_id {
-            "UNSAFE_CODE" => if f.key == "ffi-attr" { "native-function" } else { "unsafe" },
+            "UNSAFE_CODE" => "unsafe",
             "LIBC_BYPASS" => "operating-system-call",
-            "FFI_SELF" => "native-library",
+            "FFI_SELF" => if f.key == "ffi-attr" { "native-function" } else { "native-library" },
             "FFI_DEP" => "native-dependency",
             "NATIVE_BINARY_COMMITTED" => "native-binary",
             _ => continue,
@@ -547,6 +547,14 @@ priv fn danger(c: PowerChange) -> str {
 
 pub fn compare_powers(now: Inventory, before: Inventory, base_tree: str, complete: bool) -> PowerDiff {
     PowerDiff { base_tree: base_tree.clone(), complete, added: gained(now, before), removed: gained(before, now) }
+}
+
+/// A native part users did not have before. Parts only tests use do not count.
+pub fn PowerDiff.new_native(d: PowerDiff) -> bool {
+    for c in d.added {
+        if c.native && c.kind != "test dependency" { return true }
+    }
+    false
 }
 
 /// "Net (use the network), native code"

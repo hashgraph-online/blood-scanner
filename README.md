@@ -65,7 +65,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: hashgraph-online/blood-scanner@1c2cf49e93c022f24d4ab134340bd31c2b298a0f # action-v0.4.0
+      - uses: hashgraph-online/blood-scanner@01551dca6b35649790b5544194e9210d0255bb13 # action-v0.5.0
         with:
           plugin_dir: .
           min_score: 0
@@ -182,7 +182,7 @@ If a check is wrong about your code, [report the wrong finding](https://github.c
 ### Add it to a Blood project
 
 ```sh
-blood pkg add github:hashgraph-online/blood-scanner@v0.4.0 --name blood_scanner --caps Fs
+blood pkg add github:hashgraph-online/blood-scanner@v0.5.0 --name blood_scanner --caps Fs
 ```
 
 `--caps Fs` lets the library read files, which is all it asks for. See [Use it as a library](#use-it-as-a-library).
@@ -192,7 +192,7 @@ blood pkg add github:hashgraph-online/blood-scanner@v0.4.0 --name blood_scanner 
 Files for Linux (x86-64 and arm64) and macOS (arm64) are on the [releases page](https://github.com/hashgraph-online/blood-scanner/releases). This gets the one for macOS and checks that this repository's release workflow built it:
 
 ```sh
-gh release download v0.4.0 --repo hashgraph-online/blood-scanner --pattern blood-scanner-macos-arm64
+gh release download v0.5.0 --repo hashgraph-online/blood-scanner --pattern blood-scanner-macos-arm64
 gh attestation verify blood-scanner-macos-arm64 --repo hashgraph-online/blood-scanner
 install -m 755 blood-scanner-macos-arm64 ./blood-scanner
 ```
@@ -202,7 +202,7 @@ install -m 755 blood-scanner-macos-arm64 ./blood-scanner
 The scanner is built and tested with one exact Blood version: `0.0.23`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.23), then:
 
 ```sh
-git clone --branch v0.4.0 https://github.com/hashgraph-online/blood-scanner
+git clone --branch v0.5.0 https://github.com/hashgraph-online/blood-scanner
 cd blood-scanner
 blood pkg fetch
 blood build blood_scanner_cli.main --release -o ./blood-scanner

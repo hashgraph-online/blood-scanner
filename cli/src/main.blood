@@ -54,9 +54,6 @@ pub enum ScannerCmd {
         /// Commit of the scanner itself, to record in the report
         @cli.Command(long: "tool-commit", default: "", value_name: "SHA")
         tool_commit: str,
-        /// Report format version: v2, or v1 until the next minor release
-        @cli.Command(long: "schema", default: "v2", value_name: "VERSION")
-        schema: str,
     },
     /// Check the manifest and lock file against the Blood rules, without a score
     Verify {
@@ -308,30 +305,20 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
             .Action => run_action()?,
             .Verify { target, online } => run_verify(target, online)?,
             .Lint { target, list_rules, explain, fix, format } => run_lint(LintRequest { target, list_rules, explain, fix, format })?,
-            .Scan { target, format, output, report, min_score, fail_on_severity, strict, baseline, profile, diff_base, repository, commit, package_path, tool_commit, schema, config, trust_project_config } => {
-                if schema == "v1" {
-                    if !report.is_empty() || profile is .Some(_) || config is .Some(_) || trust_project_config || !repository.is_empty() || !commit.is_empty() || !package_path.is_empty() || !tool_commit.is_empty() || diff_base is .Some(_) {
-                        fail CliError { message: "--schema v1 does not support --report, --profile, --repository, --commit, --package-path, --tool-commit, --config, --trust-project-config or --diff-base" }
-                    }
-                    std.sys.Stdio.eprintln("--schema v1 is deprecated and goes away in the next minor release")
-                    run_v1(target, format, output, min_score ?? 0, fail_on_severity ?? "none", strict, baseline)?
-                } else if schema != "v2" {
-                    fail CliError { message: "invalid --schema \"$schema\" (expected v2 or v1)" }
-                } else {
-                    let usual = find_config(target, config, trust_project_config)?
-                    let name = profile ?? usual.limits.profile ?? "default"
-                    let .Some(chosen) = blood_scanner.Profile.parse(name) else {
-                        fail CliError { message: "invalid --profile \"$name\" (expected default, public-registry, strict-security or first-party)" }
-                    }
-                    run_scan(ScanRequest {
-                        target, format, output, reports: report, diff_base,
-                        min_score: min_score ?? usual.limits.min_score ?? 0,
-                        fail_on_severity: fail_on_severity ?? usual.limits.fail_on_severity ?? "none",
-                        strict: strict || (usual.limits.strict ?? false),
-                        baseline: if baseline is .Some(_) { baseline } else { usual.limits.baseline },
-                        options: blood_scanner.ScanOptions { profile: chosen, repository, commit, package_path, tool_commit, config: usual.origin },
-                    })?
+            .Scan { target, format, output, report, min_score, fail_on_severity, strict, baseline, profile, diff_base, repository, commit, package_path, tool_commit, config, trust_project_config } => {
+                let usual = find_config(target, config, trust_project_config)?
+                let name = profile ?? usual.limits.profile ?? "default"
+                let .Some(chosen) = blood_scanner.Profile.parse(name) else {
+                    fail CliError { message: "invalid --profile \"$name\" (expected default, public-registry, strict-security or first-party)" }
                 }
+                run_scan(ScanRequest {
+                    target, format, output, reports: report, diff_base,
+                    min_score: min_score ?? usual.limits.min_score ?? 0,
+                    fail_on_severity: fail_on_severity ?? usual.limits.fail_on_severity ?? "none",
+                    strict: strict || (usual.limits.strict ?? false),
+                    baseline: if baseline is .Some(_) { baseline } else { usual.limits.baseline },
+                    options: blood_scanner.ScanOptions { profile: chosen, repository, commit, package_path, tool_commit, config: usual.origin },
+                })?
             },
         }
     } catch {

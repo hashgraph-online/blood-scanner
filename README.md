@@ -12,7 +12,7 @@
   <a href="https://github.com/hashgraph-online/blood-scanner/releases"><img src="https://img.shields.io/github/v/release/hashgraph-online/blood-scanner?filter=v*&label=Release&color=dc1f3a" alt="Latest release"></a>
   <a href="https://github.com/marketplace/actions/hol-blood-scanner"><img src="https://img.shields.io/badge/GitHub_Marketplace-HOL_Blood_Scanner-dc1f3a?logo=github" alt="HOL Blood Scanner on GitHub Marketplace"></a>
   <a href="https://github.com/hashgraph-online/blood-scanner/actions/workflows/ci.yml"><img src="https://github.com/hashgraph-online/blood-scanner/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
-  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.22"><img src="https://img.shields.io/badge/Blood-0.0.22-dc1f3a" alt="Blood 0.0.22"></a>
+  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.23"><img src="https://img.shields.io/badge/Blood-0.0.23-dc1f3a" alt="Blood 0.0.23"></a>
   <a href="https://hol.org/blood-lang"><img src="https://img.shields.io/badge/Browse-Registry-green" alt="Browse the HOL Blood registry"></a>
   <a href="https://github.com/hashgraph-online/blood-scanner/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0"></a>
 </p>
@@ -172,7 +172,7 @@ install -m 755 blood-scanner-macos-arm64 ./blood-scanner
 
 ### Build it yourself
 
-The scanner is built and tested with one exact Blood version: `0.0.22`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.22), then:
+The scanner is built and tested with one exact Blood version: `0.0.23`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.23), then:
 
 ```sh
 git clone --branch v0.3.0 https://github.com/hashgraph-online/blood-scanner

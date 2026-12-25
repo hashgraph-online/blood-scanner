@@ -5,4 +5,4 @@ runs:
   using: composite
   steps:
     - name: Install Blood
-      uses: hashgraph-online/awesome-blood/.github/actions/setup-blood@b666ba8922bd60d458d94d125edadd3918f48ea3 # Blood 0.0.22
+      uses: hashgraph-online/awesome-blood/.github/actions/setup-blood@e07bb74df371b9aeaaadc5c68f4b5733f863cb2c # Blood 0.0.23

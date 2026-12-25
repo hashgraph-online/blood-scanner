@@ -1,7 +1,7 @@
 /// Whole scans of small in-memory projects.
 namespace blood_scanner
 
-const CLEAN_MANIFEST: str = "/// Demo.\nPackage {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.22\"\n    src: \"src\"\n}\n"
+const CLEAN_MANIFEST: str = "/// Demo.\nPackage {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.23\"\n    src: \"src\"\n}\n"
 
 /// A project with nothing to report, plus `extra`. A later file replaces an earlier one.
 fn demo(extra: Vec<(str, str)>) -> Snapshot {
@@ -123,7 +123,7 @@ test "encoded text, environment files, conflicts and dbg" {
 }
 
 test "dependencies, lock file and native grants" {
-    let head = "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.22\"\n    deps: ["
+    let head = "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.23\"\n    deps: ["
     let floating = "${head}Dep { name: \"a\", source: .Git { url: \"https://github.com/a/a.git\" } }, Dep { name: \"b\", source: .Git { url: \"https://github.com/a/b.git\", branch: \"main\" }, allow_ffi: true }]\n}\n"
     let r = scan([("package.blood", floating)])?
     assert hits(r, "DEP_UNPINNED", .High) == 1 && hits(r, "DEP_BRANCH_PIN", .Medium) == 1
@@ -222,7 +222,7 @@ test "fingerprints survive moved lines and never repeat" {
     for i in 0..2 { assert one.findings[i].fingerprint == two.findings[i].fingerprint && one.findings[i].line + 2 == two.findings[i].line }
 }
 
-const FFI_MANIFEST: str = "/// Demo.\nPackage {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.22\"\n    src: \"src\"\n    ffi: Ffi { symbols: [\"getpid\"] }\n}\n"
+const FFI_MANIFEST: str = "/// Demo.\nPackage {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.23\"\n    src: \"src\"\n    ffi: Ffi { symbols: [\"getpid\"] }\n}\n"
 
 test "native code is labelled and does not need a review by itself" {
     let r = scan([("package.blood", FFI_MANIFEST.clone())])?

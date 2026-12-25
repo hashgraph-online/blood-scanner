@@ -28,11 +28,11 @@ fn lock_says(entries: str) -> str fails { ScanFault } {
 }
 
 test "a lock file that agrees" {
-    assert lock_says("${thing("deps: [\"deep\"]")}${regex_entry("refs/tags/v0.0.22")}${locked("deep", "https://github.com/x/deep.git", "refs/tags/v2", "")}")? == ""
+    assert lock_says("${thing("deps: [\"deep\"]")}${regex_entry("refs/tags/v0.0.23")}${locked("deep", "https://github.com/x/deep.git", "refs/tags/v2", "")}")? == ""
 }
 
 test "missing, extra, edited and mismatched entries each show" {
-    let regex = regex_entry("refs/tags/v0.0.22")
+    let regex = regex_entry("refs/tags/v0.0.23")
     assert lock_says(regex)? == "0 `thing` is in `package.blood` and not in the lock file."
     assert lock_says("${thing("")}$regex${locked("ghost", "https://github.com/x/g.git", "refs/tags/v2", "")}")? == "19 `ghost` is in the lock file and nothing depends on it."
     let other = locked("thing", "https://github.com/evil/thing.git", "refs/tags/v1.0.0", "")
@@ -40,7 +40,7 @@ test "missing, extra, edited and mismatched entries each show" {
     let moved = locked("thing", "https://github.com/example/thing.git", "refs/tags/v1.0.1", "")
     assert lock_says("$moved$regex")? == "3 `thing` is locked to another tag."
     assert lock_says("${thing("path: \"sub\"")}$regex")? == "3 `thing` comes from another folder in the lock file."
-    assert lock_says("${thing("")}${regex_entry("refs/tags/v0.0.21")}")? == "11 `regex` is locked for another compiler version than the pinned 0.0.22."
+    assert lock_says("${thing("")}${regex_entry("refs/tags/v0.0.21")}")? == "11 `regex` is locked for another compiler version than the pinned 0.0.23."
     // Repositories in Git's newer object format have 64-character commits.
     assert lock_says("${std.text.replace(thing(""), SHA, "$SHA${SHA[..24]}")}$regex")? == ""
     assert lock_says("${std.text.replace(thing(""), SHA, "0d07ddcf")}$regex")? == "3 `thing` is locked without a full commit."
@@ -60,7 +60,7 @@ test "a commit in the manifest binds the lock file" {
 
 test "a lock file covers workspace members and nothing else" {
     let r = look([
-        ("workspace.blood", "Workspace { members: [\"cli\"], toolchain: \"0.0.22\" }\n"),
+        ("workspace.blood", "Workspace { members: [\"cli\"], toolchain: \"0.0.23\" }\n"),
         ("cli/package.blood", "Package { name: \"cli\", deps: [Dep { name: \"thing\", $GIT }] }\n"),
         ("sample/package.blood", "Package { name: \"sample\", deps: [Dep { name: \"other\", $GIT }] }\n"),
         ("package.lock", "Lock { deps: [\n${thing("")}] }\n"),

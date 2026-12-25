@@ -4,7 +4,7 @@ namespace blood_scanner
 
 /// The compiler versions `OFFICIAL_PACKAGES` holds for, oldest first. It was measured with the last.
 /// An older one stays while every package it had still needs the same.
-pub const OFFICIAL_TOOLCHAINS: str = "0.0.22"
+pub const OFFICIAL_TOOLCHAINS: str = "0.0.22 0.0.23"
 
 /// `name|powers|native`, one package per line.
 const OFFICIAL_PACKAGES: str = r"
@@ -40,6 +40,7 @@ gpu||
 grammar||native
 graph||
 grpc|Clock,Fs,Net,Process,Random,Scheduler|
+html||
 http|Clock,Fs,Net,Process,Random,Scheduler|
 http.h3|Clock,Fs,Net,Process,Random,Scheduler|
 http.tls|Clock,Fs,Net,Process,Random,Scheduler|
@@ -58,6 +59,8 @@ lz4||
 materials||
 math||
 math.tex||
+mcp||
+mcp.stdio|Stdio|
 md||
 merkle||
 mermaid||

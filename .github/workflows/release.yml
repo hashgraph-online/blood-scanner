@@ -11,7 +11,7 @@ name: release
 on:
   push:
     branches: [main]
-    paths: [package.blood]
+    paths: [package.blood, .github/workflows/release.yml]
   # Builds and attests every file without publishing anything.
   workflow_dispatch:
 
@@ -40,7 +40,7 @@ jobs:
         id: read
         run: |
           set -euo pipefail
-          version=$(sed -n 's/^    version: "\([^"]*\)",$/\1/p' package.blood)
+          version=$(sed -n 's/^    version: "\([^"]*\)"$/\1/p' package.blood)
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::package.blood names no plain version"; exit 1; }
           publish=false
           if [ "$GITHUB_EVENT_NAME" = push ] && [ -z "$(git ls-remote --tags origin "refs/tags/v$version")" ]; then

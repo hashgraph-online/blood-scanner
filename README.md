@@ -214,18 +214,18 @@ blood build blood_scanner_cli.main --release -o ./blood-scanner
 ./blood-scanner scan <folder>
 ```
 
-This is the scanner's result for its own code:
+This is version 0.5.0's result for its own code:
 
 ```console
 $ ./blood-scanner scan .
-Blood scan: 85/100 (B)
-Gate: Clear. Confidence: high. Checked 101 of 101 files.
+Blood scan: 95/100 (A)
+Gate: Clear. Confidence: high. Checked 94 of 95 files.
 
   Security behaviour: 44 of 51 points, weight 30
   Package conformance: 23 of 23 points, weight 20
-  Source and dependency provenance: 29 of 29 points, weight 15
+  Source and dependency provenance: 25 of 25 points, weight 15
   Authority and native boundary: 24 of 24 points, weight 15
-  Maintenance reliability: 0 of 1 points, weight 10
+  Maintenance reliability: 1 of 1 points, weight 10
   Transparency: 10 of 10 points, weight 10
 
 Powers:
@@ -236,6 +236,8 @@ Powers:
   ...
 
 Findings: 22
+  [medium] UNAUDITED_CRYPTO_USE cli/src/action.blood:136
+      Uses `std.crypto`.
   [medium] UNAUDITED_CRYPTO_USE cli/src/settings.blood:42
       Uses `std.crypto`.
   [medium] PROCESS_EXEC online/src/programs.blood:25

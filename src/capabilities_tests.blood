@@ -18,7 +18,7 @@ fn said(r: Report, rule_id: str) -> str {
 const GIT: str = "source: .Git { url: \"https://github.com/example/thing.git\", tag: \"v1.0.0\" }"
 
 fn app(deps: str, more: str) -> (str, str) {
-    ("package.blood", "Package {\n    name: \"app\"\n    toolchain: \"0.0.22\"\n    deps: [\n        $deps\n    ]\n    $more\n}\n")
+    ("package.blood", "Package {\n    name: \"app\"\n    toolchain: \"0.0.23\"\n    deps: [\n        $deps\n    ]\n    $more\n}\n")
 }
 
 test "powers come from code, not from comments, strings or tests" {
@@ -73,7 +73,7 @@ test "a power nothing uses is a finding, also behind another package" {
 }
 
 test "official packages are compared only for the compiler version the list is for" {
-    assert said(look(pinned_regex("0.0.22"))?, "DEP_OVER_GRANTED") == "package.blood:4 `regex` is given Net, which nothing in it uses."
+    assert said(look(pinned_regex("0.0.23"))?, "DEP_OVER_GRANTED") == "package.blood:4 `regex` is given Net, which nothing in it uses."
     assert outcome(look(pinned_regex("0.0.9"))?, "DEP_OVER_GRANTED") == "not-applicable"
 }
 

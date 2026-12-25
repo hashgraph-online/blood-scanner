@@ -118,6 +118,7 @@ priv fn feed(patterns: [Pattern], mut h: std.crypto.Sha256) {
 pub fn Patterns.digest(p: Patterns) -> str {
     let h = std.crypto.Sha256.new()
     h.update(ruleset_digest())
+    h.update("$VALUE_RULE\n")
     feed(p.secrets, mut h)
     feed(p.crypto, mut h)
     feed(p.libc, mut h)
@@ -150,6 +151,58 @@ pub fn match_all(patterns: [Pattern], text: str) -> Vec<PatternHit> {
         }
     }
     out
+}
+
+/// Names the test in `is_made_value`, so that changing the test changes the digest.
+priv const VALUE_RULE: str = "value|digit,3-switches,no-address|key-body-40|test-folder"
+
+priv fn letter_kind(b: u8) -> u64 {
+    if b >= 'a' && b <= 'z' { 1 } else if b >= 'A' && b <= 'Z' { 2 } else if b >= '0' && b <= '9' { 3 } else if b == '-' || b == '_' || b == '.' || b == ' ' { 0 } else { 4 }
+}
+
+/// Whether a text looks made by a machine or chosen as a password, and not like a word, a name, a number or an address.
+/// Counts how often the kind of character changes: `next-token-1` never does, a real key does all the time.
+pub fn is_made_value(value: str) -> bool {
+    let low = value.lower()
+    if value.starts_with("/") || value.starts_with("./") || low.contains("://") || low.starts_with("arn:") || low.contains(r"\u") || (low.contains("(") && low.contains(")")) { return false }
+    let kinds = [false, false, false, false, false]
+    let switches: u64 = 0
+    let last: u64 = 0
+    for i in 0..value.len() {
+        let kind = letter_kind(value.byte(i))
+        kinds[kind] = true
+        if kind != 0 && last != 0 && kind != last { switches += 1 }
+        last = kind
+    }
+    // A number written in base sixteen: a status code, or the public address of a contract.
+    if low.starts_with("0x") && value.len() <= 42 { return false }
+    kinds[3] && (kinds[1] || kinds[2]) && switches >= 3
+}
+
+/// The value in a `name = "value"` match, or the last word of any other match.
+pub fn value_of(matched: str) -> str {
+    let end = matched.len()
+    if end > 0 && (matched.byte(end - 1) == '"' || matched.byte(end - 1) == '\'') { end -= 1 }
+    let start = end
+    while start > 0 {
+        let b = matched.byte(start - 1)
+        if b == '"' || b == '\'' || b == ' ' || b == '\t' || b == '\n' { break }
+        start -= 1
+    }
+    let value: str = matched[start..end].clone()
+    value
+}
+
+/// Whether the text after a private key's first line holds a key. Code that only looks for that line does not.
+pub fn has_key_body(after: str) -> bool {
+    let run: u64 = 0
+    for i in 0..std.num.min(after.len(), 600) {
+        let b = after.byte(i)
+        let kind = letter_kind(b)
+        run = if (kind >= 1 && kind <= 3) || b == '+' || b == '/' || b == '=' { run + 1 } else { 0 }
+        if run == 40 { return true }
+    }
+    false
 }
 
 /// Whether a `name = "value"` match holds an obvious stand-in instead of a value.

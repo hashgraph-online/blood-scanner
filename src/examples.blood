@@ -137,7 +137,7 @@ pub fn rule_examples() -> Vec<RuleExample> {
             [("$$", "cc -c native/fast.c -o build/fast.o\n")]),
         example("RELEASE_HISTORY",
             [],
-            []),
+            [("CHANGELOG.md", "# Changes\n\n## 0.1.0\n\nFirst version.\n")]),
         example("README_MISSING",
             [("README.md", "")],
             [("README.md", "# Demo\n\nWhat it does, how to use it, and its limits.\n")]),

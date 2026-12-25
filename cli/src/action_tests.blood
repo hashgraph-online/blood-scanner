@@ -28,7 +28,7 @@ test "one scan fills the outputs, the summary and the file" {
         let out = std.sys.Fs.read_text("/out/output")?
         assert out.starts_with("earlier=1\nscore=")
         assert out.contains("\ngate=clear\nfindings=") && out.ends_with("\nreport_path=\nresult=passed\n")
-        assert std.sys.Fs.read_text("/out/summary")?.contains("90")
+        assert std.sys.Fs.read_text("/out/summary")?.contains("100")
         assert std.sys.Fs.read_text("/out/scan.sarif")?.contains("2.1.0")
     }
 }
@@ -127,7 +127,8 @@ test "the action takes its limits from a named file and an input wins over it" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
         project()?
         std.sys.Fs.make_dir_all("/out")?
-        std.sys.write_text("/work/limits.toml", "[scanner]\nmin_score = 99\n")?
+        std.sys.write_text("/work/demo/src/more.blood", "namespace demo\n\nfn two() { dbg(2) }\n")?
+        std.sys.write_text("/work/limits.toml", "[scanner]\nmin_score = 100\n")?
         no_limits()
         std.sys.Env.Test.set("INPUT_CONFIG", "/work/limits.toml")
         assert action_code() == POLICY_FAILED

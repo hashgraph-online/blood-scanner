@@ -158,5 +158,5 @@ test "doctor names what is wrong" {
         std.sys.write_text("/p/.blood-scanner.toml", "[scanner]\nmin = 1\n")?
         assert whats("/p").contains("unknown key `scanner.min`")
     }
-    assert version_in("blood 0.0.22 (#609f4152)") == "0.0.22" && version_in("zsh") == ""
+    assert version_in("blood 0.0.23 (#609f4152)") == "0.0.23" && version_in("zsh") == ""
 }

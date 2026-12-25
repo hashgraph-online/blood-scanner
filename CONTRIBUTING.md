@@ -29,7 +29,6 @@ blood build blood_scanner_online.main --release -o ./blood-scanner-online
 - Keep `*.exe`, `*.dll`, `.blood/` stores and other build outputs out of git (`.gitignore` covers them).
 - Only `collect.blood` reads files. Rules work on the snapshot and need no capabilities.
 - A new rule goes in `rule_table()` in `rules.blood` with a severity, a reason and a fix, plus a test that finds the problem and one that does not. Then raise `RULESET_VERSION`; a test fails until you do.
-- `src/v1/` is the old report format. It is frozen, so do not change it.
 - Tests: `*_tests.blood` next to the code; fixture secrets in tests must be obviously fake (doc-example values).
 
 ## Releasing

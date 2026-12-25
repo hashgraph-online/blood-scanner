@@ -206,7 +206,6 @@ It loses points for `std.crypto`, which it uses to fingerprint files, for the se
 | `--trust-project-config` | off | Use the `.blood-scanner.toml` of the project you scan |
 | `--repository`, `--commit`, `--package-path` | | What you scanned, recorded in the report |
 | `--tool-commit` | | Commit the scanner was built from, recorded in the report |
-| `--schema` | `v2` | `v1` writes the old report format until the next minor release |
 
 ### Profiles
 

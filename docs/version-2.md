@@ -1,6 +1,6 @@
 # What changed in version 2
 
-Version 0.2.0 replaces the report format and the score. The old report is still there with `--schema v1` and will be removed in the next minor release. It behaves exactly as before, including the old baseline file.
+Version 0.2.0 replaces the report format and the score. Versions 0.2.0 to 0.2.4 can still write the old report with `--schema v1`. Version 0.3.0 removed it, together with the `--schema` flag.
 
 ## Why scores moved
 

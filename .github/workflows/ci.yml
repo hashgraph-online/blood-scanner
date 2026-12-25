@@ -72,11 +72,6 @@ jobs:
           "$RUNNER_TEMP/blood-scanner" scan . --format json --output "$RUNNER_TEMP/b.json" > /dev/null
           test "$(jq -r .integrity.resultHash "$RUNNER_TEMP/a.json")" = "$(jq -r .integrity.resultHash "$RUNNER_TEMP/b.json")"
 
-      - name: Old report format
-        run: |
-          set -euo pipefail
-          "$RUNNER_TEMP/blood-scanner" scan . --schema v1 --format json | jq -e '.schema_version == "blood-scan-result.v1"'
-
       - name: The Action's command treats a hostile folder name as text
         env:
           INPUT_PLUGIN_DIR: '"; echo ran > "$RUNNER_TEMP/ran"; "'

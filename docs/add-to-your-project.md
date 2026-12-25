@@ -16,7 +16,7 @@ The step fails when a finding is high or critical, or when the scan could not re
 
 ## Stay current
 
-The long number after `@` pins one released scanner. Your result changes only when your code or that number changes. Take a newer number from the [Action example](../README.md#github-action) or the [tags](https://github.com/hashgraph-online/blood-scanner/tags) that start with `action-v`.
+The long number after `@` pins one released scanner. Your result changes only when your code or that number changes. Each release updates the number in the [Action example](../README.md#github-action), so copy that line to move to the newest one.
 
 ## See it on HOL
 

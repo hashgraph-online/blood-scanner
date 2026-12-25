@@ -31,3 +31,10 @@ blood build blood_scanner_online.main --release -o ./blood-scanner-online
 - A new rule goes in `rule_table()` in `rules.blood` with a severity, a reason and a fix, plus a test that finds the problem and one that does not. Then raise `RULESET_VERSION`; a test fails until you do.
 - `src/v1/` is the old report format. It is frozen, so do not change it.
 - Tests: `*_tests.blood` next to the code; fixture secrets in tests must be obviously fake (doc-example values).
+
+## Releasing
+
+1. In one pull request, raise the version in the three `package.blood` files, `src/model.blood`, `cli/src/main.blood` and `online/src/main.blood`, and write `docs/releases/vX.Y.Z.md`.
+2. Merge it. [`release.yml`](.github/workflows/release.yml) builds and publishes the files, tries the Action, makes it the latest release and pins it in the README and the workflow template.
+
+Do not change the pin in the examples or `scanner-release.json` by hand. If a job fails, fix the cause and re-run the failed jobs.

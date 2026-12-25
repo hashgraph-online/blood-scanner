@@ -1,20 +1,58 @@
 name: release
 
+# A new version in package.blood on main is released without another step:
+#
+#   v1.2.3         the scanner's files, built from the commit that raised the version
+#   action-v1.2.3  the Action, which names the digests of those files
+#
+# The Action is tried on every runner first. Only then does it become the "Latest" release,
+# which is the one the GitHub Marketplace offers, and only then do the examples pin it.
+
 on:
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    branches: [main]
+    paths: [package.blood]
   # Builds and attests every file without publishing anything.
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
+  version:
+    name: Read the version
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      publish: ${{ steps.read.outputs.publish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Look for a version without a release
+        id: read
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^    version: "\([^"]*\)",$/\1/p' package.blood)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::package.blood names no plain version"; exit 1; }
+          publish=false
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ -z "$(git ls-remote --tags origin "refs/tags/v$version")" ]; then
+            test -s "docs/releases/v$version.md" || { echo "::error::docs/releases/v$version.md is missing"; exit 1; }
+            publish=true
+          fi
+          printf 'version=%s\npublish=%s\n' "$version" "$publish" | tee -a "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.platform }}
+    needs: version
+    if: needs.version.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
     strategy:
       matrix:
         include:
@@ -50,10 +88,12 @@ jobs:
           blood build blood_scanner_online.main --release -o "$RUNNER_TEMP/files/blood-scanner-online-$PLATFORM"
           "$RUNNER_TEMP/files/blood-scanner-$PLATFORM" scan . --min-score 80 --fail-on-severity high
 
-      - name: The tag and the program name the same version
-        if: github.ref_type == 'tag'
+      - name: The package and both programs name the same version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          test "$("$RUNNER_TEMP/files/blood-scanner-$PLATFORM" --version)" = "${GITHUB_REF_NAME#v}"
+          test "$("$RUNNER_TEMP/files/blood-scanner-$PLATFORM" --version)" = "$VERSION"
+          test "$("$RUNNER_TEMP/files/blood-scanner-online-$PLATFORM" --version)" = "$VERSION"
 
       - name: Attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -68,15 +108,16 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish the release
-    if: github.ref_type == 'tag'
-    needs: build
+    name: Publish the scanner
+    needs: [version, build]
+    if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -92,8 +133,106 @@ jobs:
 
       - name: Write checksums and publish
         run: |
+          set -euo pipefail
           cd files
           sha256sum blood-scanner-* > SHA256SUMS
           cat SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
-            --notes-file "../docs/releases/$GITHUB_REF_NAME.md" blood-scanner-* SHA256SUMS
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --latest=false --title "v$VERSION" \
+            --notes-file "../docs/releases/v$VERSION.md" blood-scanner-* SHA256SUMS
+
+      # The files' digests can only be known after the build, so the Action is the commit after it.
+      - name: Tag the Action that runs these files
+        run: |
+          set -euo pipefail
+          sum() { sha256sum "files/$1" | cut -d ' ' -f 1; }
+          jq --arg v "$VERSION" --arg c "$GITHUB_SHA" --arg x "$(sum blood-scanner-linux-x86_64)" \
+            --arg a "$(sum blood-scanner-linux-arm64)" --arg m "$(sum blood-scanner-macos-arm64)" \
+            '.version = $v | .commit = $c | .files["Linux-X64"].sha256 = $x | .files["Linux-ARM64"].sha256 = $a | .files["macOS-ARM64"].sha256 = $m' \
+            scanner-release.json > "$RUNNER_TEMP/scanner-release.json"
+          tree=$(jq -n --arg base "$(git rev-parse 'HEAD^{tree}')" --rawfile text "$RUNNER_TEMP/scanner-release.json" \
+            '{base_tree: $base, tree: [{path: "scanner-release.json", mode: "100644", type: "blob", content: $text}]}' |
+            gh api "repos/$GH_REPO/git/trees" --input - --jq .sha)
+          commit=$(gh api "repos/$GH_REPO/git/commits" -f "message=feat(action): run scanner $VERSION" \
+            -f "tree=$tree" -f "parents[]=$GITHUB_SHA" --jq .sha)
+          gh api "repos/$GH_REPO/git/refs" -f "ref=refs/tags/action-v$VERSION" -f "sha=$commit" --jq .ref
+
+  try:
+    name: Try the Action on ${{ matrix.runner }}
+    needs: [version, publish]
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the tagged Action
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/action-v${{ needs.version.outputs.version }}
+          persist-credentials: false
+
+      - name: Scan this project with it
+        id: scan
+        uses: ./
+
+      - name: It ran this version and passed
+        env:
+          RESULT: ${{ steps.scan.outputs.result }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: test "$RESULT" = passed && test "$("$RUNNER_TEMP/blood-scanner" --version)" = "$VERSION"
+
+  promote:
+    name: Make the Action the latest release
+    needs: [version, try]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-tags: true
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Publish the Action
+        run: |
+          set -euo pipefail
+          pin="hashgraph-online/blood-scanner@$(git rev-parse "refs/tags/action-v$VERSION^{commit}") # action-v$VERSION"
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Scan a Blood project in a GitHub workflow. The Action downloads blood-scanner $VERSION, checks its digest, reads the source and reports what it found. It never builds or runs the code it scans.
+
+          \`\`\`yaml
+          - uses: $pin
+          \`\`\`
+
+          [What changed in blood-scanner $VERSION](https://github.com/$GH_REPO/releases/tag/v$VERSION). The [README](https://github.com/$GH_REPO#readme) covers inputs, outputs and the full workflow.
+          EOF
+          gh release create "action-v$VERSION" --verify-tag --latest --title "Blood Scanner Action v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          echo "PIN=$pin" >> "$GITHUB_ENV"
+
+      # HOL and Awesome Blood take their pin from these files.
+      - name: Pin it in the examples
+        run: |
+          set -euo pipefail
+          git show "refs/tags/action-v$VERSION:scanner-release.json" > scanner-release.json
+          sed -i -E "s|hashgraph-online/blood-scanner@[0-9a-f]{40} # action-v[0-9.]+|$PIN|" README.md docs/templates/blood-scan.yml
+          sed -i -E "s#(blood-scanner@v|release download v|--branch v)[0-9]+\.[0-9]+\.[0-9]+#\1$VERSION#" README.md
+          grep -qF "$PIN" README.md && grep -qF "$PIN" docs/templates/blood-scan.yml
+
+      - name: Commit the examples to main
+        env:
+          QUERY: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { url } } }"
+        run: |
+          set -euo pipefail
+          jq -n --arg query "$QUERY" --arg repo "$GH_REPO" --arg head "$(git rev-parse HEAD)" --arg title "docs: pin action-v$VERSION in examples" \
+            --rawfile a scanner-release.json --rawfile b README.md --rawfile c docs/templates/blood-scan.yml \
+            '{query: $query, variables: {input: {branch: {repositoryNameWithOwner: $repo, branchName: "main"}, expectedHeadOid: $head, message: {headline: $title},
+              fileChanges: {additions: [{path: "scanner-release.json", contents: ($a | @base64)}, {path: "README.md", contents: ($b | @base64)}, {path: "docs/templates/blood-scan.yml", contents: ($c | @base64)}]}}}}' |
+            gh api graphql --input - --jq .data.createCommitOnBranch.commit.url

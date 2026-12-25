@@ -2,7 +2,7 @@
 namespace blood_scanner_online
 
 @derive(cli.Command)
-@cli.Command(name: "blood-scanner-online", about: "Checks for Blood projects that ask a Git host", version: "0.2.1")
+@cli.Command(name: "blood-scanner-online", about: "Checks for Blood projects that ask a Git host", version: "0.2.3")
 pub enum OnlineCmd {
     /// Check that every tag in package.lock still leads to the locked commit
     Verify {

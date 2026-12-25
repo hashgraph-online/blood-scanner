@@ -34,4 +34,4 @@ We scanned the 116 packages in the Blood repository and six public Blood project
 1. **Report readers:** `schema_version` is now `schemaVersion`, and `score` and `grade` are under `decision`. Both can be `null`, so check `decision.gate` first.
 2. **Baseline file:** lines like `RULE:path` are no longer accepted. Write one `[[suppress]]` entry for each file, with a reason, an owner and an end date.
 3. **Exit codes:** 3 is a partial scan and 4 is a scanner error. Both used to be 0 or 2.
-4. **Action:** a limit of 90 or more now needs a perfect result. The default of 80 has not changed.
+4. **Action:** a limit of 90 or more now needs a perfect result. Since 0.3.0 the Action has no limit unless you set one.

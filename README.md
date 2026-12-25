@@ -26,6 +26,8 @@
   &nbsp;·&nbsp;
   <a href="#the-result">The result</a>
   &nbsp;·&nbsp;
+  <a href="#scanned-projects">Scanned projects</a>
+  &nbsp;·&nbsp;
   <a href="https://github.com/hashgraph-online/blood-scanner/blob/main/docs/rules.md">All rules</a>
   &nbsp;·&nbsp;
   <a href="https://github.com/hashgraph-online/blood-scanner/issues">Report an issue</a>
@@ -76,26 +78,53 @@ For the other choices, follow [Add the scan to your project](docs/add-to-your-pr
 
 The Action downloads one released scanner file, checks it against the digest in [`scanner-release.json`](scanner-release.json) at the commit you pinned, and scans once. The same pinned commit always runs the same file. It works on Linux (x86-64 and arm64) and macOS (arm64) runners, and stops if the digest is wrong or there is no file for the runner.
 
+### Reports only by default
+
+Without a limit the step reports and passes, whatever it finds. It fails when the scan cannot run, and when a limit you set is not met. `min_score`, `fail_on_severity`, `strict` and any `profile` other than `default` are limits. With a limit set, a partial scan or a `blocked` gate also fails the step.
+
+### Inputs
+
 | Input | Default | |
 | --- | --- | --- |
 | `plugin_dir` | `.` | Folder to scan |
-| `min_score` | `80` | Lowest score that passes |
-| `fail_on_severity` | `high` | Severity that fails the step |
+| `min_score` | | Fail below this score |
+| `fail_on_severity` | | Fail on a finding of this severity or higher |
 | `strict` | `false` | Fail on any finding |
-| `format`, `output` | `text` | Report in the log, and a file to write it to |
-| `profile` | `default` | Rules that must pass |
-| `baseline` | | Accepted findings |
+| `profile` | | [Rules that must pass](#profiles) |
+| `config` | | [File with your limits](#configuration-file). Inputs win over it |
+| `baseline` | | [Accepted findings](#accepting-a-finding) |
+| `compare_with_base` | `false` | On a pull request, list the powers and native code that are new since the base commit |
+| `pr_comment` | `false` | Keep one short comment with the result on the pull request. The job needs `pull-requests: write`. Pull requests from forks get no comment |
 | `write_step_summary` | `true` | Add the report to the job summary |
+| `listing_link` | `true` | In a public repository, link to the project's page on hol.org in that summary. Makes no request |
+| `format`, `output` | `text` | Report in the log, and a file to write it to |
 | `upload_sarif`, `sarif_file` | `false`, `scan.sarif` | Send findings to GitHub code scanning. The job needs `security-events: write` |
 | `report_to_hol` | `false` | Send the result to hol.org, see below |
 
-Outputs: `result`, `gate`, `score` and `grade`. `result` is `passed`, `failed`, `partial` or `error`. Score and grade are empty when a scan has none, so read `result` and `gate` first.
+### Outputs
+
+| Output | |
+| --- | --- |
+| `result` | `passed`, `failed`, `partial` or `error`. It says what the scan concluded, also when the step passes because no limit is set |
+| `gate`, `score`, `grade` | See [the result](#the-result). Score and grade are empty when a scan has none, so read `result` and `gate` first |
+| `findings`, `highest_severity` | Number of findings, and the worst severity among them |
+| `report_path` | The file named in `output` |
 
 ### Send your result to HOL
 
 Set `report_to_hol: true` and give the job `id-token: write`. After a push, the Action scans again as JSON and sends that report to hol.org: file paths, line numbers and findings, never file contents. It uses a short-lived GitHub token that names your repository and the digest of that one report, so there is no secret to store. Pull requests and private repositories are never sent, and a failed send does not fail your job.
 
 HOL shows it as "Reported by the project". It does not change HOL's own result.
+
+### Show the result in your README
+
+```markdown
+[![Blood scan](https://github.com/OWNER/REPO/actions/workflows/blood-scan.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/blood-scan.yml)
+```
+
+## Scanned projects
+
+[Browse the Blood projects on HOL](https://hol.org/blood-lang?utm_source=github&utm_medium=readme&utm_campaign=blood&utm_content=scanner_projects). Each one has a page with its latest nightly result, its findings and a badge. To add yours, [open a pull request on Awesome Blood](https://github.com/hashgraph-online/awesome-blood/blob/main/CONTRIBUTING.md). A listing is free, and so is claiming its page as the owner.
 
 ## What it checks
 

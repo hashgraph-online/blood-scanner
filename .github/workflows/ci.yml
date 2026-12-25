@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The job that follows new Blood versions asks for it, since its pull requests start nothing.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,7 +19,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Install Blood
-        uses: hashgraph-online/awesome-blood/.github/actions/setup-blood@b666ba8922bd60d458d94d125edadd3918f48ea3 # Blood 0.0.22
+        uses: ./.github/actions/setup-blood
 
       - name: Fetch locked dependencies
         run: blood pkg fetch

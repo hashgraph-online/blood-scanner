@@ -1,0 +1,9 @@
+/// Measures what the packages that come with Blood ask for, and writes it to
+/// `src/official.blood`. Run by the job that follows new Blood versions; not part of a release.
+Package {
+    name: "official_powers"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Fs, .Env, .Stdio, .Process]
+    entry: "official_powers.main"
+}

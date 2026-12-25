@@ -1,0 +1,8 @@
+name: Set up Blood
+description: Installs the one Blood version this repository is built with. The checksums are in the action it uses.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Blood
+      uses: hashgraph-online/awesome-blood/.github/actions/setup-blood@b666ba8922bd60d458d94d125edadd3918f48ea3 # Blood 0.0.22

@@ -28,6 +28,21 @@ priv fn is_exact_format(id: str) -> bool {
     }
 }
 
+/// Patterns that go by the name in front of a value, so the value itself has to look like a secret.
+priv fn is_named_value(id: str) -> bool { id.ends_with("-literal") || id == "generic-bearer" }
+
+/// Whether one of the folders above a file holds test data by its name. Only used for formats that made-up data has too.
+priv fn holds_test_data(path: str) -> bool {
+    let parts = path.split("/")
+    for i in 0..parts.len() - 1 {
+        match parts[i] {
+            "test" | "tests" | "testdata" | "fixtures" => return true,
+            _ => {},
+        }
+    }
+    false
+}
+
 priv fn check_secrets(snap: Snapshot, p: Project, patterns: [Pattern], mut out: Ledger) {
     let source_at: u64 = 0
     for i in 0..snap.files.len() {
@@ -47,9 +62,15 @@ priv fn check_secrets(snap: Snapshot, p: Project, patterns: [Pattern], mut out: 
             if seen.contains(line) { continue }
             let matched = f.text[h.lo..h.hi]
             if is_placeholder(matched) { continue }
+            if is_named_value(h.id) && !is_made_value(value_of(matched)) { continue }
+            if h.id == "private-key-block" && !has_key_body(f.text[h.hi..f.text.len()]) { continue }
             let why = ""
-            if source is .Some(s) {
-                if !is_exact_format(h.id) { why = p.test_reason(s, h.lo) }
+            if !is_exact_format(h.id) {
+                if source is .Some(s) {
+                    why = p.test_reason(s, h.lo)
+                } else if holds_test_data(f.path) {
+                    why = "In a folder for test data."
+                }
             }
             seen.push(line)
             out.find("HARDCODED_SECRET", f.path, line, h.id, "Looks like ${h.what}. The value is not shown.", why)
@@ -459,6 +480,36 @@ priv fn check_documents(snap: Snapshot, mut out: Ledger) {
     out.settle("SECURITY_MD_MISSING", "Found a security policy.")
 }
 
+/// Whether the text holds a number with a dot in it, as versions have.
+priv fn names_version(text: str) -> bool {
+    for i in 1..text.len() {
+        if text.byte(i) != '.' || i + 1 == text.len() { continue }
+        let a = text.byte(i - 1)
+        let b = text.byte(i + 1)
+        if a >= '0' && a <= '9' && b >= '0' && b <= '9' { return true }
+    }
+    false
+}
+
+/// Whether the project says what changed in at least one version: a changelog with a heading for
+/// it, or a file named after it in a folder of release notes.
+priv fn has_release_notes(snap: Snapshot) -> bool {
+    for f in snap.files {
+        let name = base_name(f.path).lower()
+        let dir = dir_name(f.path).lower()
+        let written = name.ends_with(".md") || name.ends_with(".txt") || !name.contains(".")
+        if !written || f.text.trim().is_empty() { continue }
+        if (dir == "docs/releases" || dir == "releases" || dir == "changelog" || dir == "docs/changelog") && names_version(name) { return true }
+        if !dir.is_empty() && dir != "docs" { continue }
+        let stem: str = if name.ends_with(".md") { name[..name.len() - 3].clone() } else if name.ends_with(".txt") { name[..name.len() - 4].clone() } else { name.clone() }
+        if stem != "changelog" && stem != "changes" && stem != "history" && stem != "releases" && stem != "release_notes" && stem != "release-notes" { continue }
+        for line in std.text.lines(f.text) {
+            if line.starts_with("#") && names_version(line) { return true }
+        }
+    }
+    false
+}
+
 /// Runs every check once.
 pub fn run_checks(mut snap: Snapshot, first: FirstParty) -> Ledger fails { ScanFault } {
     let out = Ledger.new()
@@ -502,10 +553,10 @@ pub fn run_checks(mut snap: Snapshot, first: FirstParty) -> Ledger fails { ScanF
     check_store(snap, mut out)
     list_native(snap, mut out)
     check_documents(snap, mut out)
-    if snap.files.is_empty() {
-        out.skip("RELEASE_HISTORY", "The project is empty.")
+    if has_release_notes(snap) {
+        out.settle("RELEASE_HISTORY", "Found release notes.")
     } else {
-        out.not_run("RELEASE_HISTORY", "A folder on disk holds no release evidence, so these points stay at zero.")
+        out.skip("RELEASE_HISTORY", "The folder holds no release notes, so this part is left out of the score.")
     }
     for s in p.sources {
         if s.layers.malformed { out.malformed += 1 }

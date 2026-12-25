@@ -34,12 +34,42 @@ test "a filler value is not a key" {
     assert found("src/a.blood", "namespace demo\nconst K: str = \"$filler\"\n")? == ""
 }
 
+/// One line of a settings file with this value under the name `token`.
+fn token_line(value: str) -> str { "{ \"token\": \"$value\" }\n" }
+
+test "a secret behind a name has to look like one" {
+    // Made by a machine, or chosen as a password.
+    for value in ["${"q7Zk3vT8"}${"sT1xW6bN"}", "${"5c8301a9"}${"e47f02bd"}", "${"Winter"}${"2031!x"}"] {
+        assert found("settings.json", token_line(value))? == "HARDCODED_SECRET"
+    }
+    // Numbers, status codes, public addresses, names, places and words.
+    let quiet: Vec<str> = ["10970348210934871", "0xc00000a6", "0x${std.text.repeat("7aB", 13)}f", "type.identifier.member", "next-token-1", "password123",
+        "arn:aws:secretsmanager:eu-1:a1b2c3d4", "https://a1.b2.c3/d4", "/run/k3y5/a1b2", r"\u001f\u007f\u00a0", "Fault.Bad4Key2(3)"]
+    for value in quiet { assert found("settings.json", token_line(value))? == "" }
+}
+
+test "a private key needs the key and not only its first line" {
+    let head = "-----BEGIN ${"PRIVATE"} KEY-----"
+    assert found("key.pem", "$head\n${std.text.repeat("Mb3x", 16)}\n")? == "HARDCODED_SECRET"
+    assert found("src/a.blood", "namespace demo\nfn f(s: str) -> bool { s.starts_with(\"$head\") }\n")? == ""
+}
+
+test "test data softens made-up formats and never a real one" {
+    let value = "${"q7Zk3vT8"}${"sT1xW6bN"}"
+    let r = scan([("pkg/a/testdata/x.json", token_line(value))])?
+    assert hits(r, "HARDCODED_SECRET", .Low) == 1
+    let key = "AKIA${std.text.repeat("Q7", 8)}"
+    assert hits(scan([("pkg/a/testdata/x.json", "$key\n")])?, "HARDCODED_SECRET", .High) == 1
+}
+
 test "powers cannot be laundered through a dependency" {
     let r = look(nested(".Net, .Fs", "fn f() { inner.f() }\n"))?
     assert said(r, "DEP_OVER_GRANTED").contains("Net")
 }
 
 test "known misses" {
+    // A password made of plain words, or with only a number at the end.
+    assert found("settings.json", "{ \"password\": \"correcthorsebattery\" }\n")? == ""
     // A key put together from two strings.
     assert found("src/a.blood", "namespace demo\nfn f() -> str { \"${"AKIA"}\" }\nconst B: str = \"${std.text.repeat("Q7", 8)}\"\n")? == ""
     // Code that a program writes and runs later is only seen as the program that starts it.

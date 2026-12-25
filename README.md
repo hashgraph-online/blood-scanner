@@ -216,7 +216,7 @@ Findings: 22
   ...
 ```
 
-It loses points for `std.crypto`, which it uses to fingerprint files, for the separate `blood-scanner-online` command, which starts `git` and `gh`, and for release history, which no scan of a folder can show.
+It loses points for `std.crypto`, which it uses to fingerprint files, and for the separate `blood-scanner-online` command, which starts `git` and `gh`.
 
 ### Flags
 
@@ -315,7 +315,7 @@ An accepted finding no longer fails your own run. It keeps its effect on the sco
 
 `score = floor(100 × sum(weight × earned / possible) / sum(weight))`
 
-Grades: A from 90, B from 80, C from 70, D from 60, F below 60. A scan of a folder has no release evidence, so the maintenance part earns nothing and 90 is the highest score today.
+Grades: A from 90, B from 80, C from 70, D from 60, F below 60. The maintenance part looks for release notes, such as a `CHANGELOG.md` with a heading for each version. Without them it is left out, so a project does not lose points for having no releases yet.
 
 **Confidence** says how much the scanner could see. The report lists everything it skipped, and why.
 

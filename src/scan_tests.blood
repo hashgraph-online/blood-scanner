@@ -38,7 +38,7 @@ fn aws() -> str { "AKIA${"QWERTYUIOPASDFGH"}" }
 test "a clean project" {
     let r = scan([])?
     assert r.findings.is_empty()
-    assert r.decision.score == Option.Some(90)
+    assert r.decision.score == Option.Some(100)
     assert r.decision.gate == Gate.Clear
 }
 
@@ -76,7 +76,7 @@ test "a test-like file name does not soften a finding" {
     assert hits(scan([("src/payload_spec.blood", unsafe_body)])?, "UNSAFE_CODE", .High) == 1
     let real = "namespace demo\ntest \"u\" { std.Unsafe.x() }\n"
     let in_test = scan([("src/u_tests.blood", real)])?
-    assert hits(in_test, "UNSAFE_CODE", .Low) == 1 && in_test.decision.score == Option.Some(90)
+    assert hits(in_test, "UNSAFE_CODE", .Low) == 1 && in_test.decision.score == Option.Some(100)
 }
 
 test "a README note does not lower a severity" {
@@ -139,6 +139,20 @@ test "missing project files" {
         assert outcome(r, id) == "failed"
     }
     assert outcome(r, "TOOLCHAIN_UNPINNED") == "not-applicable"
+}
+
+test "release notes count when a project has them and cost nothing when it has none" {
+    let none = scan([])?
+    assert outcome(none, "RELEASE_HISTORY") == "not-applicable"
+    for f in [("CHANGELOG.md", "# Changes\n\n## [0.1.0]\n\nFirst.\n"), ("docs/releases/v0.1.0.md", "First.\n"), ("CHANGES", "# 1.2\n\nMore.\n")] {
+        let r = scan([(f.0.clone(), f.1.clone())])?
+        assert outcome(r, "RELEASE_HISTORY") == "passed"
+        assert (r.decision.score ?? 0) >= (none.decision.score ?? 0)
+    }
+    // An empty file, one without a version, and the notes of a package inside the project.
+    for f in [("CHANGELOG.md", "\n"), ("CHANGELOG.md", "# Changes\n\nSoon. Needs 1.2.\n"), ("vendor/a/CHANGELOG.md", "# 1.2\n"), ("docs/releases/v0.1.0.md", " ")] {
+        assert outcome(scan([(f.0.clone(), f.1.clone())])?, "RELEASE_HISTORY") == "not-applicable"
+    }
 }
 
 test "a resource file is checked against its specification" {

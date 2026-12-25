@@ -2,7 +2,7 @@
 namespace blood_scanner
 
 /// Raised whenever a rule, its severity, its weight or its matching changes.
-pub const RULESET_VERSION: str = "2.4.0"
+pub const RULESET_VERSION: str = "2.5.0"
 
 /// The six parts of the score and their weights.
 @derive(Copy, Eq)
@@ -184,9 +184,9 @@ pub fn rule_table() -> Vec<Rule> {
             "Nobody can read a compiled file, and no Blood permission limits native code once it runs.",
             "Build it from source, or publish it as a release file with a checksum."),
 
-        rule("RELEASE_HISTORY", .Info, .Maintenance, 1, "very-high", "Release history",
-            "A folder on disk does not show how a project is maintained.",
-            "Nothing to fix. These points need release evidence, which no scan collects yet."),
+        rule("RELEASE_HISTORY", .Info, .Maintenance, 1, "very-high", "Release notes",
+            "Release notes tell people what changed between two versions.",
+            "Keep a `CHANGELOG.md` with a heading for each version, or one file per version in `docs/releases`. Without them this part is left out of the score, so nothing is lost."),
 
         rule("README_MISSING", .Low, .Transparency, 3, "very-high", "No README",
             "Users cannot see what the project does or how to use it.",

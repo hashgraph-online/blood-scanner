@@ -2,10 +2,10 @@
 
 ## Development setup
 
-Blood is still early, so the scanner is built and tested with one exact version: `0.0.22`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.22), then check that the download matches the signed release record:
+Blood is still early, so the scanner is built and tested with one exact version: `0.0.23`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.23), then check that the download matches the signed release record:
 
 ```sh
-gh release verify-asset v0.0.22 <downloaded-file> --repo anomalyco/blood
+gh release verify-asset v0.0.23 <downloaded-file> --repo anomalyco/blood
 ```
 
 ## Before opening a pull request

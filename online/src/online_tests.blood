@@ -145,6 +145,38 @@ test "submit starts no program unless asked to open a pull request" {
     }
 }
 
+/// GitHub with the list and a fork. `open` is the answer for open pull requests. A write to the
+/// fork is refused when `ready` is false.
+layer FakeGitHub(open: str, ready: bool): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let line = std.text.join(cmd.args, " ")
+        if line.contains("/commits/main") || line == "api repos/$LIST_REPO/contents/README.md?ref=$OLD" { return output(0, "{\"sha\":\"$OLD\"}") }
+        if line.contains("vnd.github.raw") { return output(0, LIST) }
+        if line.contains("/forks") { return output(0, "{\"full_name\":\"someone/awesome-blood\"}") }
+        if line.contains("state=open&head=someone:add-kit") { return output(0, open) }
+        if ready && (line.contains("repos/someone/awesome-blood/git/refs") || line.contains("-X PUT repos/someone/awesome-blood/contents/README.md")) { return output(0, "{}") }
+        if ready && line.contains("-X POST repos/$LIST_REPO/pulls") { return output(0, "{\"html_url\":\"https://example.com/new\"}") }
+        output(1, "")
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { () }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}
+
+fn request_from(open: str, ready: bool) -> str {
+    provide { FakeGitHub(open, ready) } {
+        try { open_request(entry_from(RESOURCE)?)? } catch { Trouble { message, .. } => message }
+    }
+}
+
+test "a pull request is opened once, and a fork that stays closed is named" {
+    assert request_from("[]", true) == "https://example.com/new"
+    assert request_from("[{\"html_url\":\"https://example.com/old\"}]", false) == "https://example.com/old"
+    assert request_from("[]", false).contains("refused to create the branch add-kit")
+}
+
 fn whats(target: str) -> str needs { std.sys.Fs, std.sys.Process } {
     let out = ""
     for p in diagnose(target) { out = "$out${p.what}\n" }

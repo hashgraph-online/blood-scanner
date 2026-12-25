@@ -96,8 +96,27 @@ priv fn branch_for(name: str) -> str {
     out
 }
 
+/// GitHub makes a new fork in the background, so a branch in it can be refused at first.
+const FORK_TRIES: u64 = 8
+
+priv fn create_branch(fork: str, branch: str, head: str) needs { std.sys.Process } fails { Trouble } {
+    for i in 0..FORK_TRIES {
+        if ask("gh", ["api", "-X", "POST", "repos/$fork/git/refs", "-f", "ref=refs/heads/$branch", "-f", "sha=$head"], .None)? is .Some(_) { return }
+        if i + 1 < FORK_TRIES { let _ = ask("sleep", ["4"], .None)? }
+    }
+    fail Trouble { message: "GitHub refused to create the branch $branch in $fork. If it is left from an earlier try, delete it first", code: NOT_CHECKED }
+}
+
+/// The address of the open pull request from this branch, or "".
+priv fn open_already(owner: str, branch: str) -> str needs { std.sys.Process } fails { Trouble } {
+    let found = parse_json(call(["api", "repos/$LIST_REPO/pulls?state=open&head=$owner:$branch"], "read the open pull requests")?)?
+    let std.json.Value.List { items } = found else { return "" }
+    if items.len() == 0 { "" } else { text_at(items[0], "html_url") }
+}
+
 /// Forks the list, commits the entry to a new branch there, and opens the pull request.
-priv fn open_request(e: Entry) -> str needs { std.sys.Process } fails { Trouble } {
+/// A second try finds the first one's pull request and opens no other.
+fn open_request(e: Entry) -> str needs { std.sys.Process } fails { Trouble } {
     let head = text_at(parse_json(call(["api", "repos/$LIST_REPO/commits/main"], "read the list")?)?, "sha")
     if !is_commit(head) { fail Trouble { message: "GitHub sent no commit for the list", code: NOT_CHECKED } }
     let blob = text_at(parse_json(call(["api", "repos/$LIST_REPO/contents/README.md?ref=$head"], "read the list")?)?, "sha")
@@ -110,7 +129,9 @@ priv fn open_request(e: Entry) -> str needs { std.sys.Process } fails { Trouble 
     let (owner, _) = split_repo(fork)
     let branch = branch_for(e.name)
     let title = "Add ${e.name}"
-    let _ = call(["api", "-X", "POST", "repos/$fork/git/refs", "-f", "ref=refs/heads/$branch", "-f", "sha=$head"], "create the branch $branch")?
+    let earlier = open_already(owner, branch)?
+    if !earlier.is_empty() { return earlier }
+    create_branch(fork, branch, head)?
     let _ = call(["api", "-X", "PUT", "repos/$fork/contents/README.md", "-f", "message=$title", "-f", "branch=$branch", "-f", "sha=$blob", "-f", "content=${std.enc.base64_str(std.bytes.of_str(changed), std.enc.Base64.Standard)}"], "save the entry")?
     let body = "Adds ${e.name} to ${e.section}.\n\n${e.line}"
     let made = call(["api", "-X", "POST", "repos/$LIST_REPO/pulls", "-f", "title=$title", "-f", "head=$owner:$branch", "-f", "base=main", "-f", "body=$body"], "open the pull request")?
@@ -131,6 +152,6 @@ pub fn run_submit(target: str, open_pr: bool) -> u8 needs { std.sys.Fs, std.sys.
         say("Section: ${e.section}\n\n${e.line}\n\nNothing was sent. Add this line to https://github.com/$LIST_REPO yourself, or pass --open-pr.\n")?
         return PASSED
     }
-    say("Opened ${open_request(e)?}\nThe list also asks contributors to star it: https://github.com/$LIST_REPO\n")?
+    say("Pull request: ${open_request(e)?}\nThe list also asks contributors to star it: https://github.com/$LIST_REPO\n")?
     PASSED
 }

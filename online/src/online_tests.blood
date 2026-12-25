@@ -117,6 +117,8 @@ test "an entry lands in its section in order" {
     assert std.text.replace(out, "${e.line}\n", "") == LIST
     let again = try { let _ = add_entry(out, e)?; false } catch { Trouble { message, .. } => message.contains("already has") }
     assert again
+    let linked = "$LIST\nMade with [kit](${e.url}).\n"
+    assert add_entry(linked, e)?.contains("- [kit](https://example.com/kit) - Parses kits.\n")
     for bad in ["kit](https://x.example", "k`t", "<b>"] {
         let refused = try { let _ = entry_from(std.text.replace(RESOURCE, "\"kit\"", "\"$bad\""))?; false } catch { Trouble { .. } => true }
         assert refused

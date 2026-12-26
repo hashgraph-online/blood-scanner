@@ -31,7 +31,9 @@ Before you merge, read the release's changes and see whether a scan rule should 
 
 ## New HOL Guard versions
 
-The Action checks [agent files](README.md#agent-files) with the version in `hol-guard-release.json`. To move to a newer one, download its two `hol-guard-core` files, run `gh attestation verify <file> --repo hashgraph-online/hol-guard` on each, and put the release tag, their names and their SHA-256 digests in that file. Name a prerelease as one in the README.
+The Action checks [agent files](README.md#agent-files) with the version in `hol-guard-release.json`. [`update-guard.yml`](.github/workflows/update-guard.yml) looks once a day for a newer stable release. When there is one, the job verifies its files and opens a pull request that names them, raises the scanner's version and adds release notes. Merging it releases the scanner.
+
+The job never takes a prerelease. To use one, download its two `hol-guard-core` files, run `gh attestation verify <file> --repo hashgraph-online/hol-guard` on each, and put the release tag, their names and their SHA-256 digests in that file. Say in the README that it is a prerelease.
 
 ## Rules of the road
 

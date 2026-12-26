@@ -120,7 +120,7 @@ Some projects ship files that AI agents load: skills (`SKILL.md`), plugins (`.cl
 
 When the Action finds such files, it checks them with [HOL Guard](https://github.com/hashgraph-online/hol-guard), a separate program that HOL also makes, and adds the findings to the job summary:
 
-- It downloads one published file, about 120 MB on Linux and 100 MB on macOS, and checks it against the digest in [`hol-guard-release.json`](hol-guard-release.json). The version there can be a prerelease; it is now 3.64.0a26, an alpha. A project without agent files downloads nothing more.
+- It downloads one published file, about 120 MB on Linux and 100 MB on macOS, and checks it against the digest in [`hol-guard-release.json`](hol-guard-release.json). The HOL Guard version there is 3.64.0a26, an alpha. A project without agent files downloads nothing more.
 - HOL Guard reads the project on the runner. It gets none of the job's environment variables, and sends nothing.
 - It never changes the score, the gate, the other outputs or whether the step passes. If the download or the check fails, you get a warning.
 - There is no HOL Guard file for Linux on arm64 yet. There the step says that the files were not checked.

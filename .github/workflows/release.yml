@@ -187,9 +187,12 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      pull-requests: write
     env:
+      BRANCH: automation/action-${{ needs.version.outputs.version }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      TITLE: "docs: pin action-v${{ needs.version.outputs.version }} in examples"
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - name: Checkout main
@@ -225,13 +228,30 @@ jobs:
           sed -i -E "s#(blood-scanner@v|release download v|--branch v)[0-9]+\.[0-9]+\.[0-9]+#\1$VERSION#" README.md
           grep -qF "$PIN" README.md && grep -qF "$PIN" docs/templates/blood-scan.yml
 
-      - name: Commit the examples to main
+      # A run that stopped halfway leaves its branch behind. Start it again from main.
+      - name: Commit the examples to a branch
         env:
-          QUERY: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { url } } }"
+          QUERY: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }"
         run: |
           set -euo pipefail
-          jq -n --arg query "$QUERY" --arg repo "$GH_REPO" --arg head "$(git rev-parse HEAD)" --arg title "docs: pin action-v$VERSION in examples" \
+          gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$BRANCH" 2>/dev/null || true
+          gh api "repos/$GH_REPO/git/refs" -f "ref=refs/heads/$BRANCH" -f "sha=$(git rev-parse HEAD)" --jq .ref
+          jq -n --arg query "$QUERY" --arg repo "$GH_REPO" --arg head "$(git rev-parse HEAD)" --arg branch "$BRANCH" --arg title "$TITLE" \
             --rawfile a scanner-release.json --rawfile b README.md --rawfile c docs/templates/blood-scan.yml \
-            '{query: $query, variables: {input: {branch: {repositoryNameWithOwner: $repo, branchName: "main"}, expectedHeadOid: $head, message: {headline: $title},
+            '{query: $query, variables: {input: {branch: {repositoryNameWithOwner: $repo, branchName: $branch}, expectedHeadOid: $head, message: {headline: $title},
               fileChanges: {additions: [{path: "scanner-release.json", contents: ($a | @base64)}, {path: "README.md", contents: ($b | @base64)}, {path: "docs/templates/blood-scan.yml", contents: ($c | @base64)}]}}}}' |
-            gh api graphql --input - --jq .data.createCommitOnBranch.commit.url
+            gh api graphql --input - --jq '"HEAD_SHA=" + .data.createCommitOnBranch.commit.oid' >> "$GITHUB_ENV"
+
+      # The files it changes have no owner in .github/CODEOWNERS, so it needs no approval.
+      - name: Merge them
+        env:
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          url=$(gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "Moves the examples to the newest Action release. [This run]($RUN) published it.")
+          # GitHub takes a moment to work out that a new pull request can be merged.
+          for _ in $(seq 6); do
+            sleep 10
+            if gh pr merge "$url" --squash --delete-branch --match-head-commit "$HEAD_SHA" --subject "$TITLE (#${url##*/})" --body ""; then exit 0; fi
+          done
+          exit 1

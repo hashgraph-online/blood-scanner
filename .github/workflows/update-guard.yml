@@ -42,6 +42,9 @@ jobs:
       - name: Install Blood
         uses: ./.github/actions/setup-blood
 
+      - name: Fetch locked dependencies
+        run: blood pkg fetch
+
       - name: Write the newer version
         id: newest
         env:

@@ -458,3 +458,4 @@ If linking fails on macOS with the 27.x SDK, set `SDKROOT` to an older SDK or `B
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE).
+

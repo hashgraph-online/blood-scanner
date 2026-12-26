@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The job that follows new Blood versions asks for it, since its pull requests start nothing.
+  # The jobs that follow new Blood and HOL Guard versions ask for it, since their pull requests start nothing.
   workflow_dispatch:
 
 permissions:

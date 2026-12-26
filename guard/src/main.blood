@@ -1,0 +1,192 @@
+/// Reads GitHub's answer about the latest HOL Guard release. When that is a newer stable version,
+/// writes its files and digests to `hol-guard-release.json`, raises the scanner's version and adds
+/// release notes. It downloads nothing: the job verifies the files against what is written here.
+namespace guard_pin
+
+const PIN: str = "hol-guard-release.json"
+const LINUX: str = "x86_64-unknown-linux-gnu"
+const MAC: str = "aarch64-apple-darwin"
+/// Every file that names the scanner's version, once each.
+priv fn versioned() -> Vec<str> { ["package.blood", "blood-resource.json", "src/model.blood", "cli/package.blood", "cli/src/main.blood", "online/package.blood", "online/src/main.blood"] }
+
+pub struct Trouble { pub message: str }
+
+/// One file of a HOL Guard release.
+pub struct Asset { pub name: str, pub sha256: str, pub size: u64 }
+
+/// A stable release with both files the Action uses.
+pub struct Release { pub version: str, pub linux: Asset, pub mac: Asset }
+
+/// `3.64.0`, `v3.64.0` or `alpha/v3.64.0a26` as numbers. A stable version comes after its alphas.
+pub fn order_of(tag: str) -> Vec<u64> fails { Trouble } {
+    let wrong = "\"$tag\" is not a version this program knows"
+    let whole: str = if tag.starts_with("alpha/") { tag["alpha/".len()..].clone() } else { tag.clone() }
+    if whole.starts_with("v") { whole = whole["v".len()..].clone() }
+    let halves = whole.split("a")
+    if halves.len() > 2 { fail Trouble { message: wrong } }
+    let out: Vec<u64> = []
+    for part in halves[0].split(".") { out.push(try { part.parse_u64()? } catch { _ => fail Trouble { message: wrong } }) }
+    if out.len() != 3 { fail Trouble { message: wrong } }
+    out.push(if halves.len() == 1 { std.u64.MAX } else { try { halves[1].parse_u64()? } catch { _ => fail Trouble { message: wrong } } })
+    out
+}
+
+pub fn is_newer(tag: str, than: str) -> bool fails { Trouble } {
+    let a = order_of(tag)?
+    let b = order_of(than)?
+    for i in 0..a.len() { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> str { try { v.get(key)?.as_str() ?? "" } catch { _ => "" } }
+
+priv fn asset_in(release: std.json.Value, name: str) -> Option<Asset> fails { Trouble } {
+    let list = try { release.get("assets")? } catch { _ => fail Trouble { message: "the release has no list of files" } }
+    let std.json.Value.List { items } = list else { fail Trouble { message: "the release has no list of files" } }
+    for i in 0..items.len() {
+        if text_at(items[i], "name") != name || text_at(items[i], "state") != "uploaded" { continue }
+        let digest = text_at(items[i], "digest")
+        let sha256: str = if digest.starts_with("sha256:") { digest["sha256:".len()..].clone() } else { "" }
+        let hex = sha256.len() == 64
+        for c in sha256.chars() { if !"0123456789abcdef".contains(std.text.from_utf8_lossy([c.to_u8()])) { hex = false } }
+        if !hex { fail Trouble { message: "$name has no SHA-256 digest" } }
+        return .Some(Asset { name: name.clone(), sha256, size: try { items[i].get("size")?.as_u64() ?? 0 } catch { _ => 0 } })
+    }
+    .None
+}
+
+/// The release in GitHub's answer when it is stable, newer than `pinned` and has both files.
+/// The files are added some time after the release, so a missing one is not a fault.
+pub fn newer_release(answer: str, pinned: str) -> Option<Release> fails { Trouble } {
+    let r = try { std.json.Value.parse(answer)? } catch { _ => fail Trouble { message: "the answer about the release is not JSON" } }
+    let early = try { r.get("prerelease")?.as_bool() ?? true } catch { _ => true }
+    let tag = text_at(r, "tag_name")
+    if early || !tag.starts_with("v") || tag.contains("a") { return .None }
+    if !is_newer(tag, pinned)? { return .None }
+    // Written from the numbers, so nothing else in the tag reaches a file.
+    let n = order_of(tag)?
+    let version = "${n[0]}.${n[1]}.${n[2]}"
+    if tag != "v$version" { fail Trouble { message: "the release has a tag this program does not know" } }
+    let Option.Some(linux) = asset_in(r, "hol-guard-core-$version-$LINUX")? else { return .None }
+    let Option.Some(mac) = asset_in(r, "hol-guard-core-$version-$MAC")? else { return .None }
+    .Some(Release { version, linux, mac })
+}
+
+/// Puts `new` between two phrases that are in the text once.
+pub fn between(text: str, before: str, after: str, new: str) -> str fails { Trouble } {
+    let parts = text.split(before)
+    if parts.len() != 2 { fail Trouble { message: "\"$before\" is not in the text once" } }
+    let end = try { parts[1].find(after)? } catch { _ => fail Trouble { message: "\"$after\" does not follow \"$before\"" } }
+    "${parts[0]}$before$new${parts[1][end..]}"
+}
+
+priv fn pin_row(platform: str, a: Asset) -> str { "    \"$platform\": {\n      \"name\": \"${a.name}\",\n      \"sha256\": \"${a.sha256}\"\n    }" }
+
+pub fn pin_text(r: Release) -> str {
+    "{\n  \"tag\": \"v${r.version}\",\n  \"files\": {\n${pin_row("Linux-X64", r.linux)},\n${pin_row("macOS-ARM64", r.mac)}\n  }\n}\n"
+}
+
+/// `about 120 MB`, rounded up to ten.
+priv fn megabytes(size: u64) -> str { "${(size + 9999999) / 10000000 * 10} MB" }
+
+pub fn readme_text(text: str, r: Release) -> str fails { Trouble } {
+    let sized = between(text, "It downloads one published file, about ", ", and checks it", "${megabytes(r.linux.size)} on Linux and ${megabytes(r.mac.size)} on macOS")?
+    between(sized, "The HOL Guard version there is ", ". A project without", r.version)?
+}
+
+/// The scanner's next version: the last number goes up by one.
+pub fn next_version(version: str) -> str fails { Trouble } {
+    let n = order_of(version)?
+    if version != "${n[0]}.${n[1]}.${n[2]}" { fail Trouble { message: "\"$version\" is not a plain version" } }
+    "${n[0]}.${n[1]}.${n[2] + 1}"
+}
+
+pub fn notes_text(guard: str, before: str, version: str) -> str {
+    std.text.join([
+        "The Action checks agent files with HOL Guard $guard instead of $before.",
+        "",
+        "## What changed",
+        "",
+        "- **HOL Guard $guard.** The Action downloads this version, verifies its digest and runs it when a project has agent files. [What changed in it](https://github.com/hashgraph-online/hol-guard/releases/tag/v$guard).",
+        "",
+        "The check does not change the score, the gate or whether the step passes. Set `agent_check: off` to leave it out.",
+        "",
+        "## Add it to a project",
+        "",
+        "```sh",
+        "blood pkg add github:hashgraph-online/blood-scanner@v$version --name blood_scanner --caps Fs",
+        "```",
+        "",
+        "`Fs` lets the library read files. It asks for nothing else.",
+        "",
+        "## Or download the command",
+        "",
+        "Files are built by GitHub Actions from this tag for Linux on x86-64 and arm64 and macOS on arm64. The Linux files need glibc 2.34 or newer, which Ubuntu 22.04 and Debian 12 have. `SHA256SUMS` lists their checksums. To check who built a file:",
+        "",
+        "```sh",
+        "gh attestation verify blood-scanner-linux-x86_64 --repo hashgraph-online/blood-scanner",
+        "```",
+        "",
+        "A clear result means these checks found nothing. It is not a security audit.",
+        "",
+    ], "\n")
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    try { std.sys.Fs.read_text(path)? } catch { _ => fail Trouble { message: "cannot read $path. Run this from the root of the repository" } }
+}
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    try { std.sys.write_text(path, text)? } catch { _ => fail Trouble { message: "cannot write $path" } }
+}
+
+/// Writes the newer version to the repository and returns it, or "" when there is none.
+pub fn update(answer: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let pin = try { std.json.Value.parse(read(PIN)?)? } catch {
+        Trouble { message } => fail Trouble { message },
+        _ => fail Trouble { message: "$PIN is not JSON" },
+    }
+    let pinned = text_at(pin, "tag")
+    let Option.Some(r) = newer_release(answer, pinned)? else { return "" }
+    let before: str = pinned[(try { pinned.find("v")? + 1 } catch { _ => 0 })..].clone()
+    let readme = readme_text(read("README.md")?, r)?
+    let manifest = read("package.blood")?
+    let head = "    version: \""
+    let old = ""
+    for line in std.text.lines(manifest) { if line.starts_with(head) && line.ends_with("\"") { old = line[head.len()..line.len() - 1].clone() } }
+    let version = next_version(old)?
+    // Everything is worked out before the first file is written.
+    let paths = versioned()
+    let changed: Vec<str> = []
+    for path in paths {
+        let text = read(path)?
+        if text.split("\"$old\"").len() != 2 { fail Trouble { message: "$path does not name version $old once" } }
+        changed.push(text.replace("\"$old\"", "\"$version\""))
+    }
+    for i in 0..paths.len() { write(paths[i], changed[i])? }
+    write(PIN, pin_text(r))?
+    write("README.md", readme)?
+    write("docs/releases/v$version.md", notes_text(r.version, before, version))?
+    r.version.clone()
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: guard-pin <GitHub's answer about the latest release, as a file>")
+        return 2
+    }
+    try {
+        std.sys.Stdio.write_out("${update(read(args[0])?)?}\n")?
+        0
+    } catch {
+        Trouble { message } => {
+            std.sys.Stdio.eprintln("guard-pin: $message")
+            1
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("guard-pin: cannot write the answer")
+            1
+        },
+    }
+}

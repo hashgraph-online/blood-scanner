@@ -1,0 +1,9 @@
+/// Moves the Action to a newer HOL Guard version. Run by the job that follows its stable
+/// releases; not part of a release.
+Package {
+    name: "guard_pin"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Fs, .Env, .Stdio]
+    entry: "guard_pin.main"
+}

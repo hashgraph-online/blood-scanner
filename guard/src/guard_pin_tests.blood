@@ -1,0 +1,67 @@
+namespace guard_pin
+
+const DIGEST: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+fn asset(version: str, platform: str, size: u64) -> str { "{\"name\": \"hol-guard-core-$version-$platform\", \"state\": \"uploaded\", \"digest\": \"sha256:$DIGEST\", \"size\": $size}" }
+
+fn answer(tag: str, prerelease: bool) -> str {
+    let version: str = tag["v".len()..].clone()
+    "{\"tag_name\": \"$tag\", \"prerelease\": $prerelease, \"assets\": [${asset(version, LINUX, 117490856)}, ${asset(version, MAC, 79087008)}]}"
+}
+
+test "a stable version comes after its alphas and before the next ones" {
+    assert is_newer("v3.64.0", "alpha/v3.64.0a26")? && is_newer("v3.64.1", "v3.64.0")? && is_newer("v3.100.0", "v3.64.0")?
+    assert !is_newer("v3.63.0", "alpha/v3.64.0a26")? && !is_newer("v3.64.0", "v3.64.0")? && !is_newer("v3.64.0", "alpha/v3.65.0a1")?
+    for tag in ["", "v3.64", "v3.64.x", "v3.64.0a", "extension-artifacts-1"] { assert (try is_newer(tag, "v3.64.0")) is .Err(_) }
+}
+
+test "only a stable, newer release with both files is taken" {
+    let pinned = "alpha/v3.64.0a26"
+    let Option.Some(r) = newer_release(answer("v3.64.0", false), pinned)? else { assert false; return }
+    assert r.version == "3.64.0" && r.mac.sha256 == DIGEST && r.linux.name == "hol-guard-core-3.64.0-$LINUX"
+    assert newer_release(answer("v3.64.0", true), pinned)? is .None
+    assert newer_release(answer("v3.65.0a1", false), pinned)? is .None
+    assert newer_release(answer("v3.63.0", false), pinned)? is .None
+    assert newer_release(answer("v3.64.0", false).replace(MAC, "other"), pinned)? is .None
+    assert newer_release(answer("v3.64.0", false).replace("uploaded", "starter"), pinned)? is .None
+}
+
+test "an answer that is not understood stops the change" {
+    let good = answer("v3.64.0", false)
+    for text in ["", "{\"tag_name\": \"v3.64.0\", \"prerelease\": false}", good.replace("sha256:", "md5:"), good.replace("sha256:0", "sha256:\\\""), good.replace("v3.64.0", "v3.064.0")] {
+        assert (try newer_release(text, "v3.63.0")) is .Err(_)
+    }
+}
+
+test "this repository moves to a newer version" {
+    let paths: Vec<str> = [PIN, "README.md"]
+    for path in versioned() { paths.push(path.clone()) }
+    let texts: Vec<str> = []
+    provide { std.sys.Host } { for path in paths { texts.push(std.sys.Fs.read_text(path)?) } }
+    provide { std.sys.MemFs } {
+        for folder in ["src", "cli/src", "online/src", "docs/releases"] { std.sys.Fs.make_dir_all(folder)? }
+        for i in 0..paths.len() { std.sys.write_text(paths[i], texts[i])? }
+        assert update(answer("v3.0.0", false))? == ""
+        assert std.sys.Fs.read_text("README.md")? == texts[1]
+        assert update(answer("v999.0.0", false))? == "999.0.0"
+        assert !std.sys.Fs.read_text("package.blood")?.contains(texts[2])
+        assert std.sys.Fs.list("docs/releases")?.len() == 1
+        assert std.sys.Fs.read_text(PIN)?.contains("\"tag\": \"v999.0.0\"")
+        assert std.sys.Fs.read_text("README.md")?.contains("about 120 MB on Linux and 80 MB on macOS, and checks it")
+        assert std.sys.Fs.read_text("README.md")?.contains("The HOL Guard version there is 999.0.0. A project")
+        // The same answer again changes nothing.
+        assert update(answer("v999.0.0", false))? == ""
+    }
+}
+
+test "the README names the version the Action uses" {
+    provide { std.sys.Host } {
+        let tag = std.json.Value.parse(std.sys.Fs.read_text(PIN)?)?.get("tag")?.as_str() ?? ""
+        assert std.sys.Fs.read_text("README.md")?.contains("The HOL Guard version there is ${tag[tag.find("v")? + 1..]}")
+    }
+}
+
+test "the scanner's version goes up by one" {
+    assert next_version("0.6.1")? == "0.6.2" && next_version("1.2.9")? == "1.2.10"
+    for version in ["", "0.6", "0.6.1a1", "v0.6.1"] { assert (try next_version(version)) is .Err(_) }
+}

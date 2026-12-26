@@ -16,7 +16,7 @@ fn action_code() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.C
     try { run_action()? } catch { CliError { code, .. } => code }
 }
 
-const NO_RESULT: str = "score=\ngrade=\ngate=\nfindings=\nhighest_severity=\nreport_path=\nresult=error\n"
+const NO_RESULT: str = "score=\ngrade=\ngate=\nfindings=\nhighest_severity=\nagent_files=\nreport_path=\nresult=error\n"
 
 test "one scan fills the outputs, the summary and the file" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed } {

@@ -29,6 +29,10 @@ blood build blood_scanner_online.main --release -o ./blood-scanner-online
 
 Before you merge, read the release's changes and see whether a scan rule should follow them. Users get the new table with the next scanner release.
 
+## New HOL Guard versions
+
+The Action checks [agent files](README.md#agent-files) with the version in `hol-guard-release.json`. To move to a newer one, download its two `hol-guard-core` files, run `gh attestation verify <file> --repo hashgraph-online/hol-guard` on each, and put their names and SHA-256 digests in that file.
+
 ## Rules of the road
 
 - All implementation is Blood (`*.blood`) — no new shell/python tooling in this repo.

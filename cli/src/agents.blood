@@ -1,0 +1,132 @@
+/// Files an AI agent loads, such as skills and tool servers. This program names them and does not
+/// judge them. HOL Guard, a separate HOL program, can scan them. Nothing here changes a score.
+namespace blood_scanner_cli
+
+/// At most this many files or commands are printed.
+const AGENT_LINES: u64 = 8
+
+/// At most this many findings of HOL Guard are printed, so a job summary stays small.
+const GUARD_ROWS: u64 = 50
+
+pub struct AgentFile {
+    pub kind: str,
+    pub path: str,
+}
+
+priv fn agent_kind(path: str) -> Option<str> {
+    let name = blood_scanner.base_name(path)
+    if name == "SKILL.md" { return .Some("skill") }
+    if name == ".mcp.json" || name == "mcp.json" { return .Some("tool server settings") }
+    for plugin in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"] {
+        if path == plugin || path.ends_with("/$plugin") { return .Some("plugin") }
+    }
+    .None
+}
+
+pub fn agent_files(files: [blood_scanner.ProjectFile]) -> Vec<AgentFile> {
+    let out: Vec<AgentFile> = []
+    for file in files {
+        if agent_kind(file.path) is .Some(kind) { out.push(AgentFile { kind, path: file.path.clone() }) }
+    }
+    out
+}
+
+/// A folder is put in a command only when no shell could read it as anything but a name.
+priv fn plain_folder(folder: str) -> bool {
+    if folder.is_empty() || folder.starts_with("-") { return false }
+    for i in 0..folder.len() {
+        let b = folder.byte(i)
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if !(letter || b == '.' || b == '_' || b == '-' || b == '/') { return false }
+    }
+    true
+}
+
+/// `hol-guard scan` on a whole project can miss a skill, so each skill folder is named too.
+priv fn agent_commands(found: [AgentFile]) -> Vec<str> {
+    let out: Vec<str> = ["pipx install hol-guard", "hol-guard scan ."]
+    for file in found {
+        if file.kind != "skill" || out.len() >= AGENT_LINES { continue }
+        let folder = blood_scanner.dir_name(file.path)
+        if plain_folder(folder) { out.push("hol-guard scan $folder") }
+    }
+    out
+}
+
+/// The section for the text report, or for Markdown. Empty when there is nothing to name.
+pub fn agent_section(found: [AgentFile], markdown: bool) -> str {
+    if found.is_empty() { return "" }
+    let out = if markdown { "\n### Agent files\n\n" } else { "\nAgent files\n" }
+    out.push("This project has files that AI agents load. Blood Scanner does not check them for agent risks, and they do not change the score.\n")
+    if markdown { out.push("\n") }
+    let shown: u64 = 0
+    for file in found {
+        if shown >= AGENT_LINES { break }
+        let path = blood_scanner.clean_path(file.path)
+        if markdown { out.push("- ${file.kind}: ${blood_scanner.md_text(path)}\n") } else { out.push("  ${file.kind}: $path\n") }
+        shown += 1
+    }
+    if found.len() > shown { out.push(if markdown { "- and ${found.len() - shown} more\n" } else { "  and ${found.len() - shown} more\n" }) }
+    out.push(if markdown { "\n" } else { "" })
+    out.push("HOL Guard, made by HOL, can scan skills, plugins and tool server settings on your computer. From the project folder:\n")
+    if markdown { out.push("\n```sh\n") }
+    for line in agent_commands(found) { out.push(if markdown { "$line\n" } else { "  $line\n" }) }
+    if markdown { out.push("```\n") }
+    out
+}
+
+priv fn word_at(item: std.json.Value, key: str) -> str {
+    if item.get_view(key) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+/// One table row for a Guard finding, or nothing when it is below medium.
+priv fn guard_row(item: std.json.Value) -> Option<str> {
+    let severity = word_at(item, "severity")
+    if severity != "critical" && severity != "high" && severity != "medium" { return .None }
+    let line: u64 = if item.get_view("lineNumber") is .Some(v) { v.as_u64() ?? 0 } else { 0 }
+    let file = blood_scanner.md_text(word_at(item, "filePath"))
+    let place = if line == 0 { file } else { "$file line $line" }
+    .Some("| $severity | ${blood_scanner.md_text(word_at(item, "title"))} | $place |\n")
+}
+
+/// The job summary section for saved `scan --format json` results of HOL Guard.
+/// Unreadable results fail here, so they can never look like a clean check.
+pub fn guard_section(results: [str]) -> str fails { CliError } {
+    let rows: Vec<str> = []
+    let lower: u64 = 0
+    for text in results {
+        let doc = try { std.json.Value.parse(text)? } catch { _ => fail CliError { message: "the HOL Guard result is not JSON", code: SCANNER_ERROR } }
+        let .Some(list) = doc.get_view("findings") else { fail CliError { message: "the HOL Guard result has no findings list", code: SCANNER_ERROR } }
+        if !list.is_array() { fail CliError { message: "the HOL Guard result has no findings list", code: SCANNER_ERROR } }
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(item) {
+                if guard_row(item) is .Some(row) {
+                    if !rows.contains(row) { rows.push(row) }
+                } else { lower += 1 }
+            }
+        }
+    }
+    let out = "\n### HOL Guard check of agent files\n\n"
+    if rows.is_empty() { out.push("No finding of medium severity or above. This does not prove the files are safe.\n") } else {
+        out.push("| Severity | Finding | File |\n| --- | --- | --- |\n")
+        for i in 0..rows.len() {
+            if i >= GUARD_ROWS { break }
+            out.push(rows[i])
+        }
+        if rows.len() > GUARD_ROWS { out.push("\nAnd ${rows.len() - GUARD_ROWS} more.\n") }
+    }
+    if lower > 0 { out.push("\nLower findings, such as missing documents, are left out.\n") }
+    out.push("\nHOL Guard is a separate program made by HOL. It ran on this machine, sent nothing, and does not change the score or the result of this step.\n")
+    out
+}
+
+pub fn run_agent_report(files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let texts: Vec<str> = []
+    for path in files {
+        texts.push(try { std.sys.Fs.read_text(path)? } catch { _ => fail CliError { message: "cannot read \"$path\"", code: SCANNER_ERROR } })
+    }
+    if texts.is_empty() { fail CliError { message: "agent-report needs --result FILE" } }
+    let body = guard_section(texts)?
+    try { std.sys.Stdio.write_out(body)? } catch { _ => fail CliError { message: "cannot write the report to stdout", code: SCANNER_ERROR } }
+    PASSED
+}

@@ -66,6 +66,12 @@ pub enum ScannerCmd {
     },
     /// Run as the GitHub Action, with the inputs in environment variables
     Action,
+    /// Turn saved HOL Guard results into a job summary section
+    AgentReport {
+        /// A result of its scan command, as JSON; can be given more than once
+        @cli.Command(long: "result", value_name: "FILE")
+        result: Vec<str>,
+    },
     /// List findings one per line, explain rules, or make safe fixes
     Lint {
         /// Directory to check
@@ -169,6 +175,7 @@ pub fn run_scan(q: ScanRequest) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
 pub struct Scanned {
     pub code: u8,
     pub report: blood_scanner.Report,
+    pub agent: Vec<AgentFile> = [],
 }
 
 /// Scans once, writes every report asked for, and gives back the result with its exit code.
@@ -214,6 +221,7 @@ pub fn scan_once(q: ScanRequest) -> Scanned needs { std.sys.Fs, std.sys.Stdio, s
         if snap.enclosing is .Some(e) { core = e.is_toolchain }
         if !core { fail CliError { message: "--profile first-party only fits a package inside the Blood compiler's own workspace" } }
     }
+    let agent = agent_files(snap.files)
     let r = try { blood_scanner.scan_snapshot(move snap, options)? } catch {
         blood_scanner.ScanFault { why } => fail CliError { message: "scanner error: $why", code: SCANNER_ERROR },
     }
@@ -238,6 +246,7 @@ pub fn scan_once(q: ScanRequest) -> Scanned needs { std.sys.Fs, std.sys.Stdio, s
     }
 
     let body = render(r, q.format)
+    if q.format == "text" || q.format == "markdown" { body.push(agent_section(agent, q.format == "markdown")) }
     try {
         std.sys.Stdio.write_out(body)?
         if !body.ends_with("\n") { std.sys.Stdio.write_out("\n")? }
@@ -247,7 +256,7 @@ pub fn scan_once(q: ScanRequest) -> Scanned needs { std.sys.Fs, std.sys.Stdio, s
     if q.output is .Some(path) { write_file(path, body)? }
     for (name, path) in extra { write_file(path, render(r, name))? }
     let code = judge(r, q, threshold)
-    Scanned { code, report: r }
+    Scanned { code, report: r, agent }
 }
 
 /// Turns a report into an exit code. Accepted findings are left out here and only here.
@@ -303,6 +312,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     try {
         match cmd {
             .Action => run_action()?,
+            .AgentReport { result } => run_agent_report(result)?,
             .Verify { target, online } => run_verify(target, online)?,
             .Lint { target, list_rules, explain, fix, format } => run_lint(LintRequest { target, list_rules, explain, fix, format })?,
             .Scan { target, format, output, report, min_score, fail_on_severity, strict, baseline, profile, diff_base, repository, commit, package_path, tool_commit, config, trust_project_config } => {

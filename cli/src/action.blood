@@ -93,7 +93,7 @@ priv fn action_request() -> Wanted needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
 const REPORT_ONLY_NOTE: str = "This step only reports, so it does not fail. Set `min_score` or `fail_on_severity` to make it fail below a limit.\n"
 
 /// Fills the report's own part of the outputs, the same words the report uses.
-priv fn result_lines(r: blood_scanner.Report, report_path: str) -> str {
+priv fn result_lines(r: blood_scanner.Report, agent_files: u64, report_path: str) -> str {
     let d = r.decision
     let score = match d.score { .Some(n) => "$n", .None => "" }
     let worst: Option<blood_scanner.Severity> = .None
@@ -102,10 +102,10 @@ priv fn result_lines(r: blood_scanner.Report, report_path: str) -> str {
         worst = .Some(f.severity)
     }
     let highest = match worst { .Some(w) => w.label(), .None => "none" }
-    "score=$score\ngrade=${d.grade ?? ""}\ngate=${d.gate.label()}\nfindings=${r.findings.len()}\nhighest_severity=$highest\nreport_path=$report_path\n"
+    "score=$score\ngrade=${d.grade ?? ""}\ngate=${d.gate.label()}\nfindings=${r.findings.len()}\nhighest_severity=$highest\nagent_files=$agent_files\nreport_path=$report_path\n"
 }
 
-const NO_LINES: str = "score=\ngrade=\ngate=\nfindings=\nhighest_severity=\nreport_path=\n"
+const NO_LINES: str = "score=\ngrade=\ngate=\nfindings=\nhighest_severity=\nagent_files=\nreport_path=\n"
 
 const SUBMIT_PAGE: str = "https://github.com/hashgraph-online/awesome-blood/blob/main/CONTRIBUTING.md"
 
@@ -156,6 +156,8 @@ priv struct Finished {
 
 priv fn scan_for_action() -> Finished needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let wanted = action_request()?
+    let agent_check = input("AGENT_CHECK")
+    if !(agent_check.is_empty() || agent_check == "auto" || agent_check == "off") { fail CliError { message: "input agent_check must be auto or off" } }
     let lines_path = wanted.scan.output ?? ""
     let reports_only = wanted.reports_only
     let target = wanted.scan.target.clone()
@@ -165,12 +167,13 @@ priv fn scan_for_action() -> Finished needs { std.sys.Fs, std.sys.Env, std.sys.S
             let text = done.report.markdown()
             if text.len() > SUMMARY_LIMIT { text = "The report is too long for this page. Set the output input to keep it as a file.\n" }
             if reports_only { text.push("\n$REPORT_ONLY_NOTE") }
+            text.push(agent_section(done.agent, true))
             text.push(listing_line()?)
             append(path, text)?
         }
     }
     if some_input("COMMENT_FILE") is .Some(path) { write_file(path, comment(done.report, target))? }
-    let lines = result_lines(done.report, lines_path)
+    let lines = result_lines(done.report, done.agent.len(), lines_path)
     Finished { done, lines, reports_only }
 }
 

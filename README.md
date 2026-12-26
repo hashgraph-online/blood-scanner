@@ -35,7 +35,7 @@
 
 It finds committed secrets, dependencies that can change, native code, risky workflows, missing tests and more in projects written in [Blood](https://github.com/anomalyco/blood), and gives a gate, a score out of 100 and every finding. The scanner is written in Blood too.
 
-It only reads files. It never builds or runs the project it checks, never downloads anything, and writes nothing into the project's folder unless you ask for `lint --fix`.
+The scanner only reads files. It never builds or runs the project it checks, never downloads anything, and writes nothing into the project's folder unless you ask for `lint --fix`.
 
 [HOL's Blood registry](https://hol.org/blood-lang) shows its results on each project's trust page, and [Awesome Blood](https://github.com/hashgraph-online/awesome-blood) runs it on every submission.
 
@@ -76,7 +76,7 @@ It fails on a high or critical finding. Raise `min_score` once you know your pro
 
 For the other choices, follow [Add the scan to your project](docs/add-to-your-project.md).
 
-The Action downloads one released scanner file, checks it against the digest in [`scanner-release.json`](scanner-release.json) at the commit you pinned, and scans once. The same pinned commit always runs the same file. It works on Linux (x86-64 and arm64) and macOS (arm64) runners, and stops if the digest is wrong or there is no file for the runner.
+The Action downloads one released scanner file, checks it against the digest in [`scanner-release.json`](scanner-release.json) at the commit you pinned, and scans once. The same pinned commit always runs the same file. It works on Linux (x86-64 and arm64) and macOS (arm64) runners, and stops if the digest is wrong or there is no file for the runner. If your project has [agent files](#agent-files), it also downloads HOL Guard.
 
 ### Reports only by default
 
@@ -97,6 +97,7 @@ Without a limit the step reports and passes, whatever it finds. It fails when th
 | `pr_comment` | `false` | Keep one short comment with the result on the pull request. The job needs `pull-requests: write`. Pull requests from forks get no comment |
 | `write_step_summary` | `true` | Add the report to the job summary |
 | `listing_link` | `true` | In a public repository, link to the project's page on hol.org in that summary. Makes no request |
+| `agent_check` | `auto` | `auto` or `off`. Check [agent files](#agent-files) with HOL Guard |
 | `format`, `output` | `text` | Report in the log, and a file to write it to |
 | `upload_sarif`, `sarif_file` | `false`, `scan.sarif` | Send findings to GitHub code scanning. The job needs `security-events: write` |
 | `report_to_hol` | `false` | Send the result to hol.org, see below |
@@ -109,8 +110,24 @@ Without a limit the step reports and passes, whatever it finds. It fails when th
 | `result` | `passed`, `failed`, `partial` or `error`. It says what the scan concluded, also when the step passes because no limit is set |
 | `gate`, `score`, `grade` | See [the result](#the-result). Score and grade are empty when a scan has none, so read `result` and `gate` first |
 | `findings`, `highest_severity` | Number of findings, and the worst severity among them |
+| `agent_files` | Number of [agent files](#agent-files) found |
 | `report_path` | The file named in `output` |
 | `submit_url` | The pull request that `submit` opened, or the one already open |
+
+### Agent files
+
+Some projects ship files that AI agents load: skills (`SKILL.md`), plugins (`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`) and tool server settings (`.mcp.json`, `mcp.json`). Blood Scanner lists them in the text and Markdown reports. It does not judge them, and they do not change the score.
+
+When the Action finds such files, it checks them with [HOL Guard](https://github.com/hashgraph-online/hol-guard), a separate program that HOL also makes, and adds the findings to the job summary:
+
+- It downloads one released file, about 100 MB on Linux and 80 MB on macOS, and checks it against the digest in [`hol-guard-release.json`](hol-guard-release.json). A project without agent files downloads nothing more.
+- HOL Guard reads the project on the runner. It gets none of the job's environment variables, and sends nothing.
+- It never changes the score, the gate, the other outputs or whether the step passes. If the download or the check fails, you get a warning.
+- There is no HOL Guard file for Linux on arm64 yet. There the step says that the files were not checked.
+
+It does not cover `AGENTS.md` or hooks, and a check without findings does not prove the files are safe. Set `agent_check: off` to leave it out.
+
+On your own computer, the scanner downloads and starts nothing. Its report names the commands to run HOL Guard yourself.
 
 ### Send your result to HOL
 

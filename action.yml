@@ -72,6 +72,14 @@ inputs:
       hol.org and to how to get one. Makes no network request
     required: false
     default: "true"
+  agent_check:
+    description: >-
+      auto or off. When the project has agent skills, plugins or tool server
+      settings, auto downloads HOL Guard, another HOL program, and adds what it
+      finds in them to the job summary. It never changes the score or the
+      result of the step, and sends nothing
+    required: false
+    default: "auto"
   upload_sarif:
     description: Upload a SARIF report to GitHub code scanning
     required: false
@@ -117,6 +125,9 @@ outputs:
   highest_severity:
     description: critical, high, medium, low, info or none
     value: ${{ steps.scan.outputs.highest_severity }}
+  agent_files:
+    description: Number of agent skills, plugins and tool server settings, or empty when the scan could not run
+    value: ${{ steps.scan.outputs.agent_files }}
   report_path:
     description: The file named by the output input, or empty
     value: ${{ steps.scan.outputs.report_path }}
@@ -182,6 +193,7 @@ runs:
         INPUT_SARIF_FILE: ${{ inputs.sarif_file }}
         INPUT_COMMENT_FILE: ${{ inputs.pr_comment == 'true' && format('{0}/blood-scan-comment.md', runner.temp) || '' }}
         INPUT_LISTING_LINK: ${{ inputs.listing_link }}
+        INPUT_AGENT_CHECK: ${{ inputs.agent_check }}
         REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
         ACTION_COMMIT: ${{ steps.scanner.outputs.commit }}
       run: '"$RUNNER_TEMP/blood-scanner" action'
@@ -206,6 +218,48 @@ runs:
         if [ -n "$id" ]; then to=(-X PATCH "$issues/comments/$id"); else to=("$issues/$NUMBER/comments"); fi
         jq -Rs '{body: .}' "$file" > "$file.json"
         api -o /dev/null --data-binary "@$file.json" "${to[@]}" || echo "::warning::The comment was not saved. pr_comment needs the job permission pull-requests: write"
+
+    # Only when the scan found agent files. These two steps report and never fail the job.
+    - name: Get HOL Guard for the agent files
+      id: guard
+      if: "!cancelled() && inputs.agent_check == 'auto' && steps.scan.outputs.agent_files > 0"
+      continue-on-error: true
+      shell: bash
+      env:
+        GUARD: ${{ github.action_path }}/hol-guard-release.json
+        PLATFORM: ${{ runner.os }}-${{ runner.arch }}
+      run: |
+        trap 'echo "::warning::HOL Guard could not be downloaded and verified, so the agent files were not checked"; exit 0' ERR
+        file=$(jq -r --arg p "$PLATFORM" '.files[$p].name // empty' "$GUARD")
+        [ -n "$file" ] || { echo "::notice::HOL Guard has no file for $PLATFORM, so the agent files were not checked"; exit 0; }
+        url="https://github.com/hashgraph-online/hol-guard/releases/download/v$(jq -er .version "$GUARD")/$file"
+        curl --proto '=https' -fsSL --retry 2 --max-time 180 -o "$RUNNER_TEMP/hol-guard-core" "$url"
+        echo "$(jq -er --arg p "$PLATFORM" '.files[$p].sha256' "$GUARD")  $RUNNER_TEMP/hol-guard-core" | shasum -a 256 -c -
+        chmod +x "$RUNNER_TEMP/hol-guard-core"
+        echo "ready=true" >> "$GITHUB_OUTPUT"
+
+    # Without the job's environment, and with settings from outside the project, so the project
+    # cannot switch a check off. One pass can miss skills next to a plugin, so there are two.
+    - name: Check the agent files with HOL Guard
+      id: agent
+      if: "!cancelled() && steps.guard.outputs.ready == 'true'"
+      continue-on-error: true
+      shell: bash
+      env:
+        PLUGIN_DIR: ${{ inputs.plugin_dir }}
+        SUMMARY: ${{ inputs.write_step_summary }}
+      run: |
+        trap 'echo "::warning::HOL Guard did not finish, so the agent files were not checked"; exit 0' ERR
+        folder=$(cd -- "$PLUGIN_DIR" && pwd)
+        there=$(mktemp -d "$RUNNER_TEMP/hol-guard.XXXXXX")
+        printf '[scanner]\nprofile = "default"\n' > "$there/settings.toml"
+        ulimit -t 300
+        for kind in auto skill; do
+          env -i HOME="$there" PATH=/usr/bin:/bin "$RUNNER_TEMP/hol-guard-core" scan "$folder" --ecosystem "$kind" --config "$there/settings.toml" --format json > "$there/$kind.json"
+        done
+        "$RUNNER_TEMP/blood-scanner" agent-report --result "$there/auto.json" --result "$there/skill.json" > "$RUNNER_TEMP/hol-guard.md"
+        cat "$RUNNER_TEMP/hol-guard.md"
+        [ "$SUMMARY" != true ] || cat "$RUNNER_TEMP/hol-guard.md" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Upload SARIF to code scanning
       if: always() && steps.scan.outputs.gate != '' && inputs.upload_sarif == 'true'

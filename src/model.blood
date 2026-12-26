@@ -2,7 +2,7 @@
 namespace blood_scanner
 
 pub const TOOL_NAME: str = "blood-scanner"
-pub const TOOL_VERSION: str = "0.6.0"
+pub const TOOL_VERSION: str = "0.6.1"
 
 @derive(std.Eq, std.Ord, Copy)
 pub enum Severity {

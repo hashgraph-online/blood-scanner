@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/hashgraph-online/awesome-blood/main/schema/blood-resource-v1.0.0.schema.json",
   "specVersion": "1.0.0",
   "name": "blood-scanner",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "kind": "cli-tool",
   "summary": "Static security scanner and trust-scoring CLI for Blood projects, written in Blood itself.",
   "url": "https://github.com/hashgraph-online/blood-scanner",

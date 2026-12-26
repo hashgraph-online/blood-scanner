@@ -1,0 +1,32 @@
+/// Agent files are named, never judged, and their names stay text.
+namespace blood_scanner_cli
+
+fn at(paths: [str]) -> Vec<AgentFile> {
+    let files = [blood_scanner.ProjectFile { path: p.clone(), text: "" } for p in paths]
+    agent_files(files)
+}
+
+test "agent files are named and odd folder names stay out of commands" {
+    let found = at(["main.blood", "AGENTS.md", "skills/a;b/SKILL.md", "skills/good/SKILL.md", "sub/.mcp.json", ".claude-plugin/plugin.json", "plugin.json"])
+    assert found.len() == 4
+    let text = agent_section(found, false)
+    assert text.contains("hol-guard scan skills/good") && !text.contains("hol-guard scan skills/a")
+    assert text.contains("skill: skills/a;b/SKILL.md")
+    assert agent_section(at(["main.blood", "AGENTS.md"]), true).is_empty()
+}
+
+test "a result of HOL Guard becomes a table without its lower findings" {
+    let one = "{\"findings\":[{\"severity\":\"high\",\"title\":\"Risky | text\",\"filePath\":\"skills/a/SKILL.md\",\"lineNumber\":5},{\"severity\":\"low\",\"title\":\"No licence\",\"filePath\":\"LICENSE\",\"lineNumber\":null}]}"
+    let body = guard_section([one.clone(), one.clone()])?
+    assert body.contains("| high | Risky \\| text | skills/a/SKILL.md line 5 |\n")
+    assert !body.contains("No licence") && body.contains("Lower findings")
+    assert body == guard_section([one.clone()])?
+    assert guard_section(["{\"findings\":[]}"])?.contains("does not prove")
+}
+
+test "a result that cannot be read is an error, not a clean check" {
+    for text in ["", "{", "{}", "[]", "{\"findings\":3}"] {
+        let failed = try { guard_section([text.clone()])?; false } catch { _ => true }
+        assert failed
+    }
+}

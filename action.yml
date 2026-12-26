@@ -232,7 +232,7 @@ runs:
         trap 'echo "::warning::HOL Guard could not be downloaded and verified, so the agent files were not checked"; exit 0' ERR
         file=$(jq -r --arg p "$PLATFORM" '.files[$p].name // empty' "$GUARD")
         [ -n "$file" ] || { echo "::notice::HOL Guard has no file for $PLATFORM, so the agent files were not checked"; exit 0; }
-        url="https://github.com/hashgraph-online/hol-guard/releases/download/v$(jq -er .version "$GUARD")/$file"
+        url="https://github.com/hashgraph-online/hol-guard/releases/download/$(jq -er .tag "$GUARD")/$file"
         curl --proto '=https' -fsSL --retry 2 --max-time 180 -o "$RUNNER_TEMP/hol-guard-core" "$url"
         echo "$(jq -er --arg p "$PLATFORM" '.files[$p].sha256' "$GUARD")  $RUNNER_TEMP/hol-guard-core" | shasum -a 256 -c -
         chmod +x "$RUNNER_TEMP/hol-guard-core"

@@ -1,13 +1,13 @@
 {
-  "version": "3.63.0",
+  "tag": "alpha/v3.64.0a26",
   "files": {
     "Linux-X64": {
-      "name": "hol-guard-core-3.63.0-x86_64-unknown-linux-gnu",
-      "sha256": "625567b72683cef6fe473c77ec3c4987752ec3514a9676a111beae34a343dd79"
+      "name": "hol-guard-core-3.64.0a26-x86_64-unknown-linux-gnu",
+      "sha256": "d1996cd745e6853c61c6d9b76834dbd5e8042a3b016f780760d986a1e5ea12ce"
     },
     "macOS-ARM64": {
-      "name": "hol-guard-core-3.63.0-aarch64-apple-darwin",
-      "sha256": "8e5fe9cfd8761bb63cc03087868baf96bfc38c1bf71bc74e2235f62d2ae752bb"
+      "name": "hol-guard-core-3.64.0a26-aarch64-apple-darwin",
+      "sha256": "b03dd55ee4bfe032e5a5a68dfc39bdbff9ff3504da57dc3faebb619d82ceacc3"
     }
   }
 }

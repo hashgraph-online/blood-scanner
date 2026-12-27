@@ -25,7 +25,7 @@ blood build blood_scanner_online.main --release -o ./blood-scanner-online
 
 ## New Blood versions
 
-[`update-blood.yml`](.github/workflows/update-blood.yml) looks once a day for the Blood version that [Awesome Blood](https://github.com/hashgraph-online/awesome-blood) uses. When it is newer, the job opens a pull request that moves this repository to it. The `powers` package asks the new compiler what each official package needs and writes the answers to `src/official.blood`; do not edit that table by hand.
+[`update-blood.yml`](.github/workflows/update-blood.yml) looks once a day for a newer Blood release. When there is one, the job checks its files against the signed release record and opens a pull request that moves this repository to it. The `powers` package asks the new compiler what each official package needs and writes the answers to `src/official.blood`; do not edit that table by hand.
 
 Before you merge, read the release's changes and see whether a scan rule should follow them. Users get the new table with the next scanner release.
 
@@ -45,7 +45,7 @@ The job never takes a prerelease. To use one, download its two `hol-guard-core` 
 
 ## Releasing
 
-1. In one pull request, raise the version in the three `package.blood` files, `src/model.blood`, `cli/src/main.blood` and `online/src/main.blood`, and write `docs/releases/vX.Y.Z.md`.
+1. In one pull request, raise the version in `package.blood`, `blood-resource.json`, `src/model.blood`, and the `package.blood` and `src/main.blood` files of `cli/`, `online/` and `list/`. Write `docs/releases/vX.Y.Z.md`.
 2. Merge it. [`release.yml`](.github/workflows/release.yml) builds and publishes the files, tries the Action, makes it the latest release and pins it in the README and the workflow template.
 
 Do not change the pin in the examples or `scanner-release.json` by hand. If a job fails, fix the cause and re-run the failed jobs.

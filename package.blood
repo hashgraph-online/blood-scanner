@@ -2,14 +2,13 @@
 /// Reads files under one folder. Never builds, runs or downloads the project it scans.
 Package {
     name: "blood_scanner"
-    version: "0.6.1"
+    version: "0.7.0"
     src: "src"
     // Files are the only system service it has. With the network or programs added, the command does not compile.
     caps: [.Fs]
     deps: [
         Dep { name: "regex", source: .Blood },
         Dep { name: "toml", source: .Blood },
-        Dep { name: "yaml", source: .Blood },
-        Dep { name: "blood_resource", source: .Git { url: "https://github.com/hashgraph-online/awesome-blood.git", tag: "blood_resource-v1.2.0", path: "pkg/blood_resource" } }
+        Dep { name: "yaml", source: .Blood }
     ]
 }

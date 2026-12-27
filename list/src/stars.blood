@@ -1,0 +1,154 @@
+/// `stars check`: sets the "Repository Star Requirement" status on open pull requests. A pull
+/// request passes when its author stars this repository and the scanner's, or when an app
+/// opened it.
+namespace blood_scanner_list
+
+/// The branch rules require this exact name.
+const STAR_CONTEXT: str = "Repository Star Requirement"
+const MAX_STAR_PAGES: u64 = 100
+const SCANNER_REPOSITORY: str = "hashgraph-online/blood-scanner"
+/// Enough for the 500 newest stars of a person. Every open pull request is asked about several
+/// times an hour, and the workflow token has an hourly limit.
+const MAX_SCANNER_STAR_PAGES: u64 = 5
+
+/// Everyone who stars the repository, in lower case.
+priv fn stargazers(repository: str) -> Set<str> needs { std.sys.Process, std.sys.Env } fails { NoAnswer } {
+    let out: Set<str> = Set.new()
+    for item in github_list("/repos/$repository/stargazers", MAX_STAR_PAGES)? {
+        let user = value_at(item, "user")
+        let login = (if user is .Object { .. } { text_at(user, "login") } else { text_at(item, "login") }) ?? ""
+        if is_login(login) { out.insert(std.text.lower(login)) }
+    }
+    out
+}
+
+/// Looks for the repository in the public list of what one person stars, newest first, and
+/// stops at the first match or after `max_pages`. An empty list gives no answer: GitHub shows
+/// the same for a person without stars and for one whose profile is private.
+priv fn person_stars(repository: str, login: str, max_pages: u64) -> Option<bool> needs { std.sys.Process, std.sys.Env } fails { NoAnswer } {
+    if login.contains("[") { return .Some(false) }
+    for page in 1..max_pages + 1 {
+        let answer = github_get("/users/$login/starred?sort=created&direction=desc&per_page=$PAGE_SIZE&page=$page")?
+        let .Some(items) = items_of(answer) else { fail NoAnswer { why: "GitHub returned something other than a list of stars" } }
+        if page == 1 && items.is_empty() { return .None }
+        for item in items {
+            if std.text.lower(text_at(item, "full_name") ?? "") == std.text.lower(repository) { return .Some(true) }
+        }
+        if items.len() < PAGE_SIZE { return .Some(false) }
+    }
+    .Some(false)
+}
+
+/// One repository that authors star, and what is already known about it in this run.
+struct StarredRepository {
+    name: str,
+    max_pages: u64,
+    listed: Option<Set<str>>,
+    list_failed: bool,
+    known: Map<str, Option<bool>>,
+}
+
+priv fn starred_repository(name: str, max_pages: u64) -> StarredRepository {
+    StarredRepository { name: name.clone(), max_pages, listed: .None, list_failed: false, known: Map.new() }
+}
+
+/// The list of stargazers is read once, and only when a person opened a pull request. A token
+/// that may not read it falls back to the public list of each author.
+priv fn has_star(mut wanted: StarredRepository, author: str) -> Option<bool> needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { NoAnswer } {
+    let login = std.text.lower(author)
+    if wanted.listed is .None && !wanted.list_failed {
+        try {
+            let found = stargazers(wanted.name)?
+            say("Loaded ${found.len()} visible stargazer entries of ${wanted.name}")
+            wanted.listed = .Some(found)
+        } catch {
+            NoAnswer { why } => {
+                say("Stargazer list of ${wanted.name} unavailable; trying the public list of each author: $why")
+                wanted.list_failed = true
+            },
+        }
+    }
+    if wanted.listed is .Some(all) { return .Some(all.contains(login)) }
+    if (try wanted.known.get(login)) is .Ok(seen) { return seen }
+    let starred = person_stars(wanted.name, author, wanted.max_pages)?
+    wanted.known.insert(login, starred)
+    starred
+}
+
+priv fn publish_star(repository: str, pull: PullRequest, missing: Vec<str>, hidden: Vec<str>, run_url: str, dry_run: bool) needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { NoAnswer, Unread } {
+    let (state, why) = if pull.is_automation() { ("success", "Automation account exempt from repository star requirement") }
+        else if missing.is_empty() && hidden.is_empty() { ("success", "Pull request author stars both repositories") }
+        else if missing.is_empty() { ("success", "Star on ${std.text.join(hidden, " and ")} not checked: the author's list of stars is private") }
+        else { ("failure", "No star from the author found on ${std.text.join(missing, " and ")}") }
+    let line = "$STAR_CONTEXT for PR #${pull.number}: $state"
+    if status_now(repository, pull.head_sha, STAR_CONTEXT)? is .Some((now, said)) && now == state && said == why {
+        say("Unchanged $line")
+        return
+    }
+    if dry_run {
+        say("Dry run: would publish $line")
+        return
+    }
+    if !may_write(dry_run) { fail Unread { why: "use --dry-run locally or start the workflow to publish" } }
+    if !is_current(repository, pull.number, pull.head_sha)? { return }
+    set_status(repository, pull.head_sha, STAR_CONTEXT, state, why, run_url)?
+    say("Published $line")
+}
+
+pub fn stars_check(words: [str]) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env } fails { Usage, Unread } {
+    let options = Options.parse(words, ["--repository", "--pr-number", "--author", "--run-url"], ["--dry-run"])?
+    if !options.operands.is_empty() { fail Usage { why: "stars check takes no plain arguments" } }
+    let only = number_option(options)?
+    let author = std.text.lower(options.value("--author") ?? "")
+    if !author.is_empty() && !is_login(author) { fail Usage { why: "--author must be a valid GitHub login" } }
+    let repository = repository_option(options)?
+    let run_url = options.value("--run-url") ?? env_text("STAR_GATE_RUN_URL")
+    let dry_run = options.has("--dry-run")
+    if github_token().is_empty() { fail Unread { why: "GITHUB_TOKEN or GH_TOKEN is required" } }
+    if !is_run_url(run_url) { fail Unread { why: "--run-url or STAR_GATE_RUN_URL must be a github.com workflow-run URL" } }
+
+    let pulls: Vec<PullRequest> = []
+    for p in try { open_pulls(repository, only)? } catch { NoAnswer { why } => fail Unread { why: "could not resolve pull requests: $why" } } {
+        if author.is_empty() || std.text.lower(p.author) == author { pulls.push(p.clone()) }
+    }
+    if pulls.is_empty() {
+        say("No matching open pull requests found.")
+        return 0
+    }
+
+    // The scanner checks every project here, so its repository is asked for as well.
+    let wanted: Vec<StarredRepository> = [
+        starred_repository(repository, MAX_STAR_PAGES),
+        starred_repository(SCANNER_REPOSITORY, MAX_SCANNER_STAR_PAGES),
+    ]
+    let failures: u64 = 0
+    for p in pulls {
+        try {
+            let missing: Vec<str> = []
+            let hidden: Vec<str> = []
+            if !p.is_automation() {
+                let stars_one = false
+                for i in 0..wanted.len() {
+                    match has_star(mut wanted[i], p.author)? {
+                        .Some(true) => { stars_one = true },
+                        .Some(false) => { missing.push(wanted[i].name.clone()) },
+                        .None => { hidden.push(wanted[i].name.clone()) },
+                    }
+                }
+                // An empty list from someone who stars one of the two can only be a private one.
+                if !stars_one {
+                    for name in hidden { missing.push(name.clone()) }
+                    hidden = []
+                }
+            }
+            publish_star(repository, p, missing, hidden, run_url, dry_run)?
+        } catch {
+            NoAnswer { why } | Unread { why } => {
+                failures += 1
+                say_error("ERROR: could not update PR #${p.number}: $why")
+            },
+        }
+    }
+    if failures > 0 { fail Unread { why: "repository star gate failed for $failures pull request(s)" } }
+    0
+}

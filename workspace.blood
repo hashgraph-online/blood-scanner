@@ -1,5 +1,5 @@
 /// The scanner library the scan command built on it, and the commands that go online.
 Workspace {
-    members: [".", "cli", "online", "example", "powers", "guard"]
+    members: [".", "cli", "online", "list", "repo_rules", "example", "powers", "guard"]
     toolchain: "0.0.23"
 }

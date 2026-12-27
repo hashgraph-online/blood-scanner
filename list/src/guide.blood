@@ -1,0 +1,132 @@
+/// `guides send`: answers the optional guide checkbox of the pull request template. The person
+/// who ticks it gets one comment that explains how to write a HOL Guard profile for the project.
+/// Pull request text is only ever read as data.
+namespace blood_scanner_list
+
+/// The template carries this behind the checkbox, so a person may reword the visible text.
+pub const GUIDE_REQUEST: str = "<!-- guard-extension-guide:v1 -->"
+pub const GUIDE_MARKER: str = "<!-- guard-extension-guide-reply:v1 -->"
+const GUARD_DOCS: str = "https://github.com/hashgraph-online/hol-guard/blob/main/docs/guard"
+const GUARD_EXAMPLES: str = "https://github.com/hashgraph-online/hol-guard/tree/main/contributions/mcp-servers"
+const MAX_OTHER_PROJECTS: u64 = 5
+const MAX_SLUG: u64 = 60
+
+/// True when the guide checkbox is ticked.
+pub fn guide_requested(body: str) -> bool {
+    for line in body.split("\n") {
+        let row = line.trim()
+        if !row.contains(GUIDE_REQUEST) { continue }
+        for bullet in ["- ", "* ", "+ "] {
+            if row.starts_with("$bullet[x]") || row.starts_with("$bullet[X]") { return true }
+        }
+    }
+    false
+}
+
+/// A name for the profile, made from the repository name.
+pub fn profile_slug(repo: str) -> str {
+    let low = std.text.lower(repo)
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        if std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'z') { continue }
+        if i > from { parts.push(low[from..i].clone()) }
+        from = i + 1
+    }
+    if low.len() > from { parts.push(low[from..].clone()) }
+    let name = std.text.join(parts, "-")
+    let short = if name.len() > MAX_SLUG { name[..MAX_SLUG].clone() } else { name }
+    let clean = if short.ends_with("-") { short[..short.len() - 1].clone() } else { short }
+    if clean.is_empty() { "your-tool" } else { clean }
+}
+
+priv fn builder_command(from: str, options: Vec<str>, owner: str, repo: str) -> str {
+    let slug = profile_slug(repo)
+    let out = "```bash\nhol-guard extensions generate --from $from \\\n"
+    for o in options { out.push("  $o \\\n") }
+    out.push("  --slug $slug \\\n")
+    out.push("  --publisher ${std.text.lower(owner)} \\\n")
+    out.push("  --homepage https://github.com/$owner/$repo \\\n")
+    out.push("  --output $slug-kit\n")
+    out.push("hol-guard extensions validate $slug-kit\n```\n\n")
+    out
+}
+
+priv fn folded_part(title: str, text: str) -> str { "<details>\n<summary><strong>$title</strong></summary>\n\n$text</details>\n\n" }
+
+/// The words of the comment, with commands filled in for the first project of the pull request.
+pub fn guide_body(author: str, targets: Vec<Target>) -> str {
+    let owner = if targets.is_empty() { "YOUR_ORG" } else { targets[0].owner.clone() }
+    let repo = if targets.is_empty() { "YOUR_REPO" } else { targets[0].repo.clone() }
+    let subject = if targets.is_empty() { "your project" } else { "[$owner/$repo](https://github.com/$owner/$repo)" }
+    let out = "$GUIDE_MARKER\n## Your HOL Guard contribution guide\n\n"
+    out.push("@$author, here is the guide you asked for, for $subject. It covers an optional HOL Guard profile, which can ask a user for approval before an AI agent runs a consequential command or tool from your project.\n\n")
+    let others: Vec<str> = []
+    for i in 1..targets.len() { if others.len() < MAX_OTHER_PROJECTS { others.push("`${targets[i].owner}/${targets[i].repo}`") } }
+    if !others.is_empty() { out.push("The commands use the first project. Repeat them with the matching names for ${std.text.join(others, ", ")}.\n\n") }
+    out.push("A profile applies only to a command-line tool or an MCP server. If your project is a library, an editor plugin or a guide, there is nothing to contribute and you can ignore this comment.\n\n")
+    out.push("### 1. Install the builder\n\n```bash\npipx install hol-guard\n```\n\n")
+    out.push("It works offline from a file you export. It never runs your tool or uploads the file.\n\n")
+    out.push("### 2. Generate a kit\n\nPick the section that matches your project.\n\n")
+    let cli = "Save your command list as `cli-surface.json`, with one entry per command:\n\n```json\n{\"schemaVersion\": \"guard.cli-surface.v1\", \"commands\": [{\"path\": [\"items\", \"list\"]}]}\n```\n\nReplace `YOUR_COMMAND` with the program name people type.\n\n"
+    cli.push(builder_command("cli", ["--input cli-surface.json", "--executable YOUR_COMMAND"], owner, repo))
+    out.push(folded_part("Command-line tool", cli))
+    let mcp = "Save your server's complete `tools/list` result as `mcp-tools.json`. Replace `YOUR_PACKAGE` with the published package name, and `npx` if your server uses another launcher.\n\n"
+    mcp.push(builder_command("mcp", ["--input mcp-tools.json", "--launcher npx", "--package YOUR_PACKAGE"], owner, repo))
+    out.push(folded_part("MCP server installed from a package", mcp))
+    out.push(folded_part("Hosted MCP server", "The builder does not generate these. Write `contributions/mcp-servers/mcp.${profile_slug(repo)}.json` by hand with `\"kind\": \"remote-http\"` and your address under `launch`. List each tool as `inherit`, `review` or `block`. The [MCP contribution guide]($GUARD_DOCS/mcp-server-contributions.md) describes every field, and the [existing profiles]($GUARD_EXAMPLES) include hosted servers to copy from.\n\n"))
+    out.push("### 3. Review it and open your pull request\n\n")
+    out.push("Check each command or tool against what your code does, then open a pull request in [hashgraph-online/hol-guard](https://github.com/hashgraph-online/hol-guard). The [command-line guide]($GUARD_DOCS/extensions/contributing.md) and the [MCP guide]($GUARD_DOCS/mcp-server-contributions.md) list the files to include and the checks to run. The [Extension Builder reference]($GUARD_DOCS/extension-builder/README.md) covers every option.\n\n")
+    out.push("This is optional and does not affect the review of your listing or its scan result. Contributed profiles stay off until a user enables them. HOL Guard is a HOL product with a free plan.\n")
+    out
+}
+
+/// True when a guide may be sent: ticked, and the pull request is open or was merged.
+pub fn wants_guide(pull: std.json.Value) -> bool {
+    if text_at(pull, "state") == Option.Some("closed") && text_at(pull, "merged_at") is .None { return false }
+    guide_requested(text_at(pull, "body") ?? "")
+}
+
+priv fn send_one(repository: str, pull: std.json.Value, dry_run: bool) needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { NoAnswer } {
+    let number = number_at(pull, "number") ?? 0
+    if number == 0 { fail NoAnswer { why: "pull request payload has an invalid number" } }
+    if !wants_guide(pull) { return }
+    let author = text_at(value_at(pull, "user"), "login") ?? ""
+    if !is_login(author) { fail NoAnswer { why: "pull request #$number has an invalid author login" } }
+    if our_comment(repository, number, GUIDE_MARKER)? is .Some(_) {
+        say("Skipped PR #$number: it already has the guide")
+        return
+    }
+    put_comment(repository, number, GUIDE_MARKER, "guide", guide_body(author, added_targets(readme_patch(repository, number)?)), false, dry_run)?
+}
+
+/// The pull requests to look at: the one asked for, or every open one. The text is read again
+/// from GitHub, because the event that started the workflow can be older than a later edit.
+priv fn guide_pulls(repository: str, only: Option<u64>) -> Vec<std.json.Value> needs { std.sys.Process, std.sys.Env } fails { NoAnswer } {
+    if only is .Some(number) { return [github_get("/repos/$repository/pulls/$number")?] }
+    github_list("/repos/$repository/pulls?state=open", 50)?
+}
+
+pub fn guides_send(words: [str]) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env } fails { Usage, Unread } {
+    let options = Options.parse(words, ["--repository", "--pr-number"], ["--dry-run"])?
+    if !options.operands.is_empty() { fail Usage { why: "guides send takes no plain arguments" } }
+    let repository = repository_option(options)?
+    let only = number_option(options)?
+    let dry_run = options.has("--dry-run")
+    if github_token().is_empty() { fail Unread { why: "GITHUB_TOKEN is required" } }
+    if !may_write(dry_run) { fail Unread { why: "use --dry-run locally; publication is limited to GitHub Actions" } }
+    let pulls = try { guide_pulls(repository, only)? } catch { NoAnswer { why } => fail Unread { why } }
+    let failures: u64 = 0
+    for pull in pulls {
+        try { send_one(repository, pull, dry_run)? } catch {
+            NoAnswer { why } => {
+                failures += 1
+                say_error("ERROR: no guide for PR #${number_at(pull, "number") ?? 0}: $why")
+            },
+        }
+    }
+    if failures > 0 { fail Unread { why: "the guide failed for $failures pull request(s)" } }
+    say("Looked at ${pulls.len()} pull request(s).")
+    0
+}

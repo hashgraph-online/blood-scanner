@@ -1,8 +1,62 @@
 name: Set up Blood
-description: Installs the one Blood version this repository is built with. The checksums are in the action it uses.
+description: >-
+  Installs one exact Blood toolchain. The archive must match a checksum committed here and
+  be listed in GitHub's signed record of that Blood release. Nothing else is downloaded.
+
+inputs:
+  token:
+    description: Read-only token used to look up the signed release record.
+    default: ${{ github.token }}
 
 runs:
   using: composite
   steps:
-    - name: Install Blood
-      uses: hashgraph-online/awesome-blood/.github/actions/setup-blood@e07bb74df371b9aeaaadc5c68f4b5733f863cb2c # Blood 0.0.23
+    - name: Install Blood 0.0.23
+      shell: bash
+      env:
+        BLOOD_VERSION: "0.0.23"
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64)
+            platform=linux-x86_64
+            sha256=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a ;;
+          Linux-ARM64)
+            platform=linux-arm64
+            sha256=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e ;;
+          macOS-ARM64)
+            platform=macos-arm64
+            sha256=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355 ;;
+          *)
+            echo "::error::No Blood toolchain is pinned for $RUNNER_OS-$RUNNER_ARCH"
+            exit 1 ;;
+        esac
+
+        home="$RUNNER_TEMP/blood-$BLOOD_VERSION"
+        archive="$RUNNER_TEMP/blood-$BLOOD_VERSION-$platform.tar.gz"
+        curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+          --retry 3 --max-time 300 --output "$archive" \
+          "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-$platform.tar.gz"
+
+        actual="$(openssl dgst -sha256 -r "$archive" | cut -d ' ' -f 1)"
+        if [[ "$actual" != "$sha256" ]]; then
+          echo "::error::Blood $BLOOD_VERSION for $platform has checksum $actual, expected $sha256"
+          exit 1
+        fi
+        # Blood signs its releases, not its builds: this proves the file belongs to the
+        # release and was not replaced later. It says nothing about how it was built.
+        gh release verify-asset "v$BLOOD_VERSION" "$archive" --repo anomalyco/blood
+
+        mkdir -p "$home"
+        tar -xzf "$archive" -C "$home"
+        rm -f "$archive"
+        blood="$(find "$home" -maxdepth 2 -type f -name blood -perm -u+x | head -n 1)"
+        if [[ -z "$blood" ]]; then
+          echo "::error::The Blood archive holds no blood program"
+          exit 1
+        fi
+        # The exact version above is the only one this job may use.
+        echo "BLOOD_TOOLCHAIN_AUTO=0" >> "$GITHUB_ENV"
+        dirname "$blood" >> "$GITHUB_PATH"
+        "$blood" --version

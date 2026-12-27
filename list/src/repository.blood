@@ -1,0 +1,197 @@
+/// `repository check`: rules for the files of the list's own repository. Run it from the root.
+///
+/// `.github/workflow-rights.json` names every job with the rights it may ask for, so a job gets
+/// a new right only when that file changes too. `withoutToken` names the jobs that must never
+/// be handed a token, because they read other people's projects or send their reports.
+namespace blood_scanner_list
+
+const RIGHTS_FILE: str = ".github/workflow-rights.json"
+const WORKFLOWS: str = ".github/workflows/"
+const PIN_FILE: str = ".github/actions/blood-scanner/scanner-release.json"
+const TEMPLATE_FILE: str = ".github/pull_request_template.md"
+const FEED_SCHEMA_FILE: str = "schema/blood-resource-feed.schema.json"
+const MANIFEST_GUIDE: str = "docs/resource-manifest.md"
+/// The fields that a shortened example in the guide leaves out.
+const REQUIRED: str = "{\"specVersion\":\"1.1.0\",\"name\":\"Minimal Package\",\"kind\":\"package\",\"summary\":\"A concise factual description of the package.\",\"url\":\"https://github.com/example/minimal-package\","
+
+/// Every file Git tracks here, and every new one it does not ignore, as text.
+priv fn tracked() -> Vec<repo_rules.File> needs { std.sys.Fs, std.sys.Process } fails { Unread } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    let listed = try { std.sys.Process.run_status(cmd)? } catch { _ => fail Unread { why: "git did not start" } }
+    if listed.timed_out || !(listed.status is .Code { code: 0 }) { fail Unread { why: "git could not list the files here" } }
+    let out: Vec<repo_rules.File> = []
+    for path in listed.stdout.split("\0") {
+        if path.is_empty() || !(try { std.sys.Fs.exists(path)? } catch { _ => false }) { continue }
+        let bytes = try { std.sys.Fs.read(path)? } catch { _ => fail Unread { why: "$path could not be read" } }
+        out.push(repo_rules.File { path: path.clone(), text: std.text.from_utf8_lossy(bytes) })
+    }
+    out
+}
+
+/// The rights of one job as sorted `scope=level` words. A job without its own block has those of
+/// the workflow, and without either it has whatever the repository's settings give.
+pub fn job_rights(values: Vec<repo_rules.Value>, job: str) -> str {
+    for start in ["jobs/$job/permissions", "permissions"] {
+        let out: Vec<str> = []
+        let named = false
+        for v in values {
+            let at = v.at()
+            if at == start {
+                named = true
+                if v.value != "{}" { out.push(v.value.clone()) }
+            } else if at.starts_with("$start/") {
+                named = true
+                out.push("${v.key()}=${v.value}")
+            }
+        }
+        if named {
+            out.sort()
+            return std.text.join(out, " ")
+        }
+    }
+    "not limited"
+}
+
+pub fn job_names(values: Vec<repo_rules.Value>) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in values {
+        if v.path.len() > 1 && v.path[0] == "jobs" && !out.contains(v.path[1]) { out.push(v.path[1].clone()) }
+    }
+    out
+}
+
+priv fn names_token(text: str) -> bool { text.contains("github.token") || text.contains("secrets.") || text.contains("GITHUB_TOKEN") }
+
+/// Compares every job with `.github/workflow-rights.json`, given here as flat values.
+pub fn rights_faults(files: Vec<repo_rules.File>, allowed: Vec<repo_rules.Value>) -> Vec<str> {
+    let out: Vec<str> = []
+    let closed: Vec<str> = []
+    let named: Vec<str> = []
+    for v in allowed {
+        if v.path.len() != 2 { continue }
+        if v.path[0] == "withoutToken" {
+            closed.push(v.value.clone())
+            named.push(v.value.clone())
+        }
+        if v.path[0] == "rights" { named.push(v.path[1].clone()) }
+    }
+    let seen: Vec<str> = []
+    for f in files {
+        if !f.path.starts_with(WORKFLOWS) { continue }
+        let values = try { repo_rules.read_values(f.text)? } catch { _ => continue }
+        for v in values {
+            if v.key() != "uses" || v.value.starts_with("./") { continue }
+            // The commit alone does not tell a reader which version it is.
+            if !f.text.contains("${v.value} # v") { out.push("${f.path}: ${v.at()} does not say which version it is") }
+        }
+        for job in job_names(values) {
+            let id = "${f.path[WORKFLOWS.len()..]}/$job"
+            seen.push(id.clone())
+            let has = job_rights(values, job)
+            match repo_rules.value_at(allowed, "rights/$id") {
+                .Some(may) => if may != has { out.push("${f.path}: the job $job has the rights `$has`, and $RIGHTS_FILE allows `$may`") },
+                .None => out.push("${f.path}: the job $job is not in $RIGHTS_FILE"),
+            }
+            if !closed.contains(id) { continue }
+            for v in values {
+                let near = v.path[0] == "env" || v.path.len() > 1 && v.path[0] == "jobs" && v.path[1] == job
+                if near && names_token(v.value) { out.push("${f.path}: the job $job must not be handed a token, and ${v.at()} names one") }
+            }
+        }
+    }
+    for id in named { if !seen.contains(id) { out.push("$RIGHTS_FILE: there is no job $id") } }
+    out
+}
+
+/// The ```json blocks of a Markdown file.
+pub fn json_blocks(markdown: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let inside: Option<str> = .None
+    for line in markdown.split("\n") {
+        match inside {
+            .Some(so_far) => if line.starts_with("```") {
+                out.push(so_far.clone())
+                inside = .None
+            } else {
+                inside = .Some("$so_far$line\n")
+            },
+            .None => if line == "```json" { inside = .Some("") },
+        }
+    }
+    out
+}
+
+/// What is wrong with the manifests a guide shows. Some blocks show only the fields under
+/// discussion, so those get the rest.
+pub fn example_faults(path: str, markdown: str) -> Vec<str> fails { blood_scanner.resource.SchemaRefused } {
+    let specs = blood_scanner.resource.Specs.load()?
+    let out: Vec<str> = []
+    let blocks = json_blocks(markdown)
+    if blocks.is_empty() { out.push("$path: shows no manifest") }
+    for i in 0..blocks.len() {
+        let block = std.text.trim(blocks[i]).clone()
+        let whole = if block.contains("\"specVersion\"") || !block.starts_with("{") { block } else { "$REQUIRED${block[1..]}" }
+        match try blood_scanner.resource.read_document(std.bytes.of_str(whole)) {
+            .Ok(document) => for issue in specs.check(document) { out.push("$path: example ${i + 1}: $issue") },
+            .Err(e) => out.push("$path: example ${i + 1}: ${e.why}"),
+        }
+    }
+    out
+}
+
+/// The published feed schema and the entry rules must name the same limits.
+pub fn feed_faults(schema: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = try { std.json.Value.parse(schema)? } catch { _ => return ["$FEED_SCHEMA_FILE: is not valid JSON"] }
+    for key in ["properties", "resources", "items", "properties"] { at = value_at(at, key) }
+    for rule in [
+        ("description", "maxLength", blood_scanner.resource.MAX_SUMMARY_CHARS),
+        ("description", "minLength", blood_scanner.resource.MIN_SUMMARY_CHARS),
+        ("name", "maxLength", blood_scanner.resource.MAX_NAME_CHARS),
+    ] {
+        let (field, limit, wanted) = rule
+        let has = "${value_at(value_at(at, field), limit)}"
+        if has != "$wanted" { out.push("$FEED_SCHEMA_FILE: $limit of $field is $has, and the list allows $wanted") }
+    }
+    out
+}
+
+/// The workflow that projects can copy must be exact and name the pinned scanner.
+pub fn copied_workflow_faults(body: str, pin: str) -> Vec<str> {
+    if checked_workflow(body) != body { return ["$WORKFLOW_FILE: does not name one exact scanner"] }
+    let version = try { text_at(std.json.Value.parse(pin)?, "version") ?? "" } catch { _ => "" }
+    if version.is_empty() || !body.contains(" # action-v$version\n") { return ["$WORKFLOW_FILE: does not name the version in $PIN_FILE"] }
+    []
+}
+
+pub fn template_faults(text: str) -> Vec<str> {
+    if !text.contains("- [ ] Send me the optional HOL Guard contribution guide. $GUIDE_REQUEST") { return ["$TEMPLATE_FILE: does not offer the guide with an unticked box"] }
+    if guide_requested(text) { return ["$TEMPLATE_FILE: the guide must start unticked"] }
+    []
+}
+
+pub fn repository_check(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Usage, Unread, blood_scanner.resource.SchemaRefused } {
+    if !words.is_empty() { fail Usage { why: "repository check takes no options" } }
+    let files = tracked()?
+    let faults = repo_rules.check(files)
+    let allowed = try { repo_rules.read_values(read_file(RIGHTS_FILE)?)? } catch {
+        Unread { why } => fail Unread { why },
+        repo_rules.Refused { why } => fail Unread { why: "$RIGHTS_FILE cannot be read: $why" },
+    }
+    for f in rights_faults(files, allowed) { faults.push(f.clone()) }
+    for pair in [("schema/blood-resource-v1.0.0.schema.json", blood_scanner.resource.SCHEMA_V1_0), ("schema/blood-resource-v1.1.0.schema.json", blood_scanner.resource.SCHEMA_V1_1)] {
+        if read_file(pair.0)? != pair.1 { faults.push("${pair.0}: differs from the schema this program checks manifests with") }
+    }
+    for f in feed_faults(read_file(FEED_SCHEMA_FILE)?) { faults.push(f.clone()) }
+    for f in example_faults(MANIFEST_GUIDE, read_file(MANIFEST_GUIDE)?)? { faults.push(f.clone()) }
+    for f in copied_workflow_faults(read_file(WORKFLOW_FILE)?, read_file(PIN_FILE)?) { faults.push(f.clone()) }
+    for f in template_faults(read_file(TEMPLATE_FILE)?) { faults.push(f.clone()) }
+    if faults.is_empty() {
+        say("OK: ${files.len()} files follow the rules")
+        return 0
+    }
+    for f in faults { say_error("- $f") }
+    say_error("ERROR: ${faults.len()} problem(s) in this repository")
+    1
+}

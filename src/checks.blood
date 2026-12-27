@@ -279,14 +279,14 @@ priv fn check_resource(snap: Snapshot, mut out: Ledger) fails { ScanFault } {
         out.skip("RESOURCE_INVALID", "No `blood-resource.json`.")
         return
     }
-    let specs = try { blood_resource.Specs.load()? } catch {
+    let specs = try { blood_scanner.resource.Specs.load()? } catch {
         _ => fail ScanFault { why: "the built-in resource specification does not load" },
     }
     try {
-        let doc = blood_resource.read_document(f.text)?
+        let doc = blood_scanner.resource.read_document(f.text)?
         for problem in specs.check(doc) { out.find("RESOURCE_INVALID", f.path, 0, problem, clean_path(problem), "") }
     } catch {
-        blood_resource.Unreadable { why } => out.find("RESOURCE_INVALID", f.path, 0, "unreadable", clean_path(why), ""),
+        blood_scanner.resource.Unreadable { why } => out.find("RESOURCE_INVALID", f.path, 0, "unreadable", clean_path(why), ""),
     }
     out.settle("RESOURCE_INVALID", "The file follows the specification.")
 }

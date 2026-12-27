@@ -1,0 +1,87 @@
+/// Tests for the guide checkbox. The stand-in GitHub refuses every call that is not listed here.
+namespace blood_scanner_list
+
+const TICKED: str = "Text\\r\\n- [x] Send me the guide. $GUIDE_REQUEST\\r\\n"
+
+fn guide_pull(number: u64, state: str, merged: str, body: str) -> str {
+    "{\"number\":$number,\"state\":\"$state\",\"merged_at\":$merged,\"body\":\"$body\",\"user\":{\"login\":\"Person\",\"type\":\"User\"}}"
+}
+
+/// `how` names what is unusual about this GitHub.
+layer FakeRequests(how: str): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let bad = std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "gh: Not Found (HTTP 404)" }
+        if cmd.program != "gh" || cmd.args.len() < 4 { return bad }
+        let path = cmd.args[3].clone()
+        let body = if cmd.args[2] == "POST" {
+            if path != "/repos/owner/list/issues/7/comments" { return bad }
+            "{}"
+        } else if path.starts_with("/repos/owner/list/pulls?state=open") {
+            "[${guide_pull(8, "open", "null", "- [ ] Send me the guide. $GUIDE_REQUEST")},${guide_pull(7, "open", "null", TICKED)}]"
+        } else if path == "/repos/owner/list/pulls/7" {
+            if has(how, "closed") { guide_pull(7, "closed", "null", TICKED) } else { guide_pull(7, "closed", "\"2026-12-24T19:20:00Z\"", TICKED) }
+        } else if path.starts_with("/repos/owner/list/pulls/7/files") {
+            "[{\"filename\":\"README.md\",\"patch\":\"@@ -1 +1,2 @@\\n+- [Alpha](https://github.com/Example/Alpha) - A tool.\"}]"
+        } else if path.starts_with("/repos/owner/list/issues/7/comments") {
+            if has(how, "sent") { "[{\"id\":5,\"user\":{\"login\":\"github-actions[bot]\"},\"body\":\"$GUIDE_MARKER\"}]" }
+            else if has(how, "planted") { "[{\"id\":4,\"user\":{\"login\":\"Person\"},\"body\":\"$GUIDE_MARKER\"}]" }
+            else { "[]" }
+        } else { return bad }
+        std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: body, stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { () }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}
+
+/// The exit code and everything `guides send` printed.
+fn answered(how: str, words: [str]) -> (u8, str) {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Env.Test, FakeRequests(how.clone()) } {
+        std.sys.Env.Test.set("GITHUB_TOKEN", SECRET)
+        std.sys.Env.Test.set("GITHUB_ACTIONS", if has(how, "local") { "" } else { "true" })
+        std.sys.Env.Test.set("GITHUB_REPOSITORY", "owner/list")
+        let given: Vec<str> = ["guides", "send"]
+        for w in words { given.push(w.clone()) }
+        let code = answer(given)
+        (code, printed())
+    }
+}
+
+test "a ticked box gets one guide" {
+    let (code, said) = answered("", ["--pr-number", "7"])
+    assert code == 0 && said.contains("Created guide comment for PR #7")
+    let (again, quiet) = answered("sent", ["--pr-number", "7"])
+    assert again == 0 && quiet.contains("already has the guide") && !quiet.contains("Created")
+    assert answered("planted", ["--pr-number", "7"]).1.contains("Created guide comment")
+    let (_c, closed) = answered("closed", ["--pr-number", "7"])
+    assert !closed.contains("Created")
+}
+
+test "a sweep answers only the ticked boxes" {
+    let (code, said) = answered("", [])
+    assert code == 0 && said.contains("Created guide comment for PR #7") && !said.contains("#8")
+}
+
+test "no guide is posted by a dry run or outside GitHub Actions" {
+    assert answered("local", ["--pr-number", "7", "--dry-run"]).1.contains("Dry run: would create the guide comment for PR #7")
+    assert answered("local", ["--pr-number", "7"]).0 == 1
+    assert answered("", ["--pr-number", "x"]).0 == 2
+}
+
+test "only a ticked box with our marker counts" {
+    assert guide_requested("- [x] Send it. $GUIDE_REQUEST") && guide_requested("  * [X] $GUIDE_REQUEST\r")
+    assert !guide_requested("- [ ] Send it. $GUIDE_REQUEST") && !guide_requested("- [x] Send it.")
+    assert !guide_requested("- [x] Something else\n- [ ] Send it. $GUIDE_REQUEST") && !guide_requested("")
+}
+
+test "the guide fills in the names of the project" {
+    let one = guide_body("Person", scan_targets(["https://github.com/Acme/My_Tool.blood"]))
+    assert one.starts_with("$GUIDE_MARKER\n") && one.contains("@Person, here is the guide you asked for")
+    assert one.contains("  --slug my-tool-blood \\\n  --publisher acme \\\n  --homepage https://github.com/Acme/My_Tool.blood \\\n  --output my-tool-blood-kit\n")
+    assert one.contains("does not affect the review of your listing") && !one.contains("Repeat them")
+    let two = guide_body("Person", scan_targets(["https://github.com/acme/one", "https://github.com/acme/two"]))
+    assert two.contains("Repeat them with the matching names for `acme/two`.")
+    assert guide_body("Person", []).contains("--slug your-repo ") && profile_slug("---") == "your-tool"
+}

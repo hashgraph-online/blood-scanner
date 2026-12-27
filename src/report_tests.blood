@@ -34,7 +34,7 @@ test "the hash covers the result, not the time" {
 
 test "reports follow the published schema" {
     provide { std.sys.Host } {
-        let schema = blood_resource.Schema.parse(std.sys.Fs.read_text("schemas/blood-scan-result.v2.schema.json")?)?
+        let schema = blood_scanner.resource.Schema.parse(std.sys.Fs.read_text("schemas/blood-scan-result.v2.schema.json")?)?
         let partial = demo([])
         partial.gap(.LargeSource, "big.blood")
         let marked = sample()?

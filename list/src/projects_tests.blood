@@ -1,0 +1,57 @@
+/// Tests for the project audit. A stand-in answers for `gh`, by the name of each repository.
+namespace blood_scanner_list
+
+const SINCE: str = "2026-01-01T00:00:00Z"
+
+fn commit_on(day: str) -> str { "{\"commit\":{\"committer\":{\"date\":\"$day\"}}}" }
+
+layer FakeProjects: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let path = cmd.args[3].clone()
+        let refused = std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "gh: Not Found (HTTP 404)" }
+        if cmd.program != "gh" || cmd.args[2] != "GET" || path.contains("/gone") || path.contains("/old/moved/") { return refused }
+        let body = if path.contains("/commits?") {
+            if !path.contains("path=LICENSE.md&per_page=2") { return refused }
+            let new = commit_on("2026-01-02T00:00:00Z")
+            let old = commit_on("2025-06-02T00:00:00Z")
+            if path.contains("/relicensed/") { "[$new,$old]" } else if path.contains("/first/") { "[$new]" } else { "[$old,$old]" }
+        } else if path.ends_with("/license") {
+            if path.contains("/odd/") { "{\"path\":\"a b&since=x\",\"license\":{\"spdx_id\":\"MIT\"}}" } else { "{\"path\":\"LICENSE.md\",\"license\":{\"spdx_id\":\"MIT\"}}" }
+        } else if path == "/repos/old/moved" { "{\"full_name\":\"new/moved\",\"archived\":false,\"license\":{\"spdx_id\":\"MIT\"}}" }
+        else {
+            let license = if path.ends_with("/bare") { "null" } else { "{\"spdx_id\":\"MIT\"}" }
+            "{\"full_name\":\"${path[7..]}\",\"archived\":${path.ends_with("/archived")},\"license\":$license}"
+        }
+        std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: body, stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { () }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}
+
+fn noted(urls: [str]) -> (u64, Vec<ProjectNote>) {
+    let entries: Vec<Entry> = []
+    for i in 0..urls.len { entries.push(Entry { section: "Official", line: i + 1, name: "Entry $i", url: urls[i].clone(), description: "x" }) }
+    provide { std.sys.Env.Test, FakeProjects } { audit_projects(entries, SINCE) }
+}
+
+test "each change to a project is reported once" {
+    let (asked, notes) = noted([
+        "https://github.com/me/fine", "https://github.com/me/fine/blob/main/README.md", "https://example.com/me/page",
+        "https://github.com/me/archived", "https://github.com/old/moved", "https://github.com/me/bare",
+        "https://github.com/me/relicensed", "https://github.com/me/odd", "https://github.com/me/first", "https://github.com/me/gone",
+    ])
+    assert asked == 8
+    let said: Vec<str> = []
+    for n in notes { said.push("${n.repository} ${n.kind}") }
+    assert std.text.join(said, ", ") == "me/archived archived, old/moved moved, me/bare no-license, me/relicensed license-changed, me/gone unread"
+    assert notes[1].detail == "now at new/moved" && notes[3].detail.contains("LICENSE.md changed this week") && notes[4].detail.contains("HTTP 404")
+}
+
+test "the project report says when there is nothing to do" {
+    assert projects_markdown(2, []).contains("No project is archived")
+    let (asked, notes) = noted(["https://github.com/me/archived"])
+    assert projects_markdown(asked, notes).contains("| Entry 0 | me/archived | archived | the owner archived it |")
+}

@@ -2,12 +2,12 @@
 /// scan command can be built without the power to start programs or reach a network.
 Package {
     name: "blood_scanner_online"
-    version: "0.6.1"
+    version: "0.7.0"
     src: "src"
     caps: [.Fs, .Env, .Stdio, .Process]
     entry: "blood_scanner_online.main"
     deps: [
         Dep { name: "blood_scanner", source: .Path { path: ".." }, caps: [.Fs] }
     ]
-    test_deps: [Dep { name: "repo_rules", source: .Git { url: "https://github.com/hashgraph-online/awesome-blood.git", tag: "repo_rules-v0.1.0", path: "pkg/repo_rules" } }]
+    test_deps: [Dep { name: "repo_rules", source: .Path { path: "../repo_rules" } }]
 }

@@ -1,0 +1,111 @@
+/// `projects audit`: asks GitHub whether each listed project is still where the list says, is
+/// still maintained, and still has the license it had. It reads only and changes no entry.
+namespace blood_scanner_list
+
+/// One day more than the time between two runs, so no change falls between them.
+const LICENSE_WINDOW_SECONDS: i64 = 8 * 24 * 3600
+
+pub struct ProjectNote {
+    /// "owner/repository", as listed.
+    pub repository: str,
+    pub name: str,
+    /// "archived", "moved", "no-license", "license-changed" or "unread".
+    pub kind: str,
+    pub detail: str,
+}
+
+/// The listed projects on GitHub, each once.
+priv fn listed_projects(entries: Vec<Entry>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let seen: Set<str> = Set.new()
+    for e in entries {
+        let .Some((owner, repo)) = github_of(e.url) else { continue }
+        let repository = "$owner/$repo"
+        let key = std.text.lower(repository)
+        if !is_repository(repository) || seen.contains(key) { continue }
+        seen.insert(key)
+        out.push((repository, e.name.clone()))
+    }
+    out
+}
+
+/// What is worth a look about one project. `since` is the start of the time a license change is reported for.
+priv fn project_notes(repository: str, name: str, since: str) -> Vec<ProjectNote> needs { std.sys.Process, std.sys.Env } fails { NoAnswer } {
+    let out: Vec<ProjectNote> = []
+    let project = github_get("/repos/$repository")?
+    let .Some(now_at) = text_at(project, "full_name") else { fail NoAnswer { why: "GitHub did not name $repository" } }
+    if !is_repository(now_at) { fail NoAnswer { why: "GitHub gave $repository a name that is not valid" } }
+    if std.text.lower(now_at) != std.text.lower(repository) {
+        out.push(ProjectNote { repository: repository.clone(), name: name.clone(), kind: "moved", detail: "now at $now_at" })
+    }
+    if value_at(project, "archived").as_bool() == Option.Some(true) {
+        out.push(ProjectNote { repository: repository.clone(), name: name.clone(), kind: "archived", detail: "the owner archived it" })
+    }
+    if value_at(project, "license") is .Null {
+        out.push(ProjectNote { repository: repository.clone(), name: name.clone(), kind: "no-license", detail: "GitHub finds no license file" })
+        return out
+    }
+    let license = github_get("/repos/$now_at/license")?
+    let spdx = plain_line(text_at(value_at(license, "license"), "spdx_id") ?? "unknown", 40)
+    let file = text_at(license, "path") ?? ""
+    // Only a plain file name goes into the next address.
+    for i in 0..file.len() {
+        let b = file.byte(i)
+        if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && b != '.' && b != '-' && b != '_' { return out }
+    }
+    if file.is_empty() { return out }
+    let .Some(commits) = items_of(github_get("/repos/$now_at/commits?path=$file&per_page=2")?) else { return out }
+    // The commit that first adds the file changes no license.
+    if commits.len() < 2 { return out }
+    let changed_at = text_at(value_at(value_at(commits[0], "commit"), "committer"), "date") ?? ""
+    if changed_at >= since {
+        out.push(ProjectNote { repository: repository.clone(), name: name.clone(), kind: "license-changed", detail: "$file changed this week; GitHub reads it as $spdx" })
+    }
+    out
+}
+
+/// Every project that needs a look. One that cannot be read is reported and stops no other.
+pub fn audit_projects(entries: Vec<Entry>, since: str) -> (u64, Vec<ProjectNote>) needs { std.sys.Process, std.sys.Env } {
+    let out: Vec<ProjectNote> = []
+    let projects = listed_projects(entries)
+    for p in projects {
+        try {
+            for n in project_notes(p.0, p.1, since)? { out.push(n.clone()) }
+        } catch {
+            NoAnswer { why } => out.push(ProjectNote { repository: p.0.clone(), name: p.1.clone(), kind: "unread", detail: plain_line(why, 200) }),
+        }
+    }
+    (projects.len(), out)
+}
+
+pub fn projects_markdown(asked: u64, notes: Vec<ProjectNote>) -> str {
+    let out = "# Listed projects\n\nProjects on GitHub: $asked\n\n"
+    if notes.is_empty() {
+        out.push("No project is archived, moved, or has a new license.\n")
+        return out
+    }
+    out.push("| Project | Repository | Found | Detail |\n| --- | --- | --- | --- |\n")
+    for n in notes { out.push("| ${std.text.replace(plain_line(n.name, 120), "|", "/")} | ${n.repository} | ${n.kind} | ${std.text.replace(n.detail, "|", "/")} |\n") }
+    out
+}
+
+pub fn projects_audit(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Usage, Unread } {
+    let options = Options.parse(words, ["--output-markdown"], [])?
+    if options.operands.len() > 1 { fail Usage { why: "projects audit takes one README" } }
+    let catalog = check_catalog(read_file(if options.operands.is_empty() { "README.md" } else { options.operands[0].clone() })?)
+    if !catalog.issues.is_empty() {
+        say_faults(catalog.issues)
+        fail Unread { why: "catalog validation failed; no project was asked for" }
+    }
+    let since = std.time.format_rfc3339(std.time.Timestamp { ns: (std.sys.Clock.wall().ns / 1_000_000_000 - LICENSE_WINDOW_SECONDS) * 1_000_000_000 })
+    let (asked, notes) = audit_projects(catalog.entries, since)
+    if options.value("--output-markdown") is .Some(path) { write_report(path, projects_markdown(asked, notes))? }
+    let unread: u64 = 0
+    for n in notes {
+        if n.kind == "unread" { unread += 1 }
+        say("${n.repository}: ${n.kind}, ${n.detail}")
+    }
+    say("Asked for $asked projects: ${notes.len() - unread} to look at, $unread unread")
+    // One unread project is a passing fault. None read means the audit did not happen.
+    if asked > 0 && unread == asked { 1 } else { 0 }
+}

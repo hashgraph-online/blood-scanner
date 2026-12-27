@@ -1,8 +1,8 @@
 name: Update Blood
 
-# Follows the Blood version that Awesome Blood builds its tools with. It opens one pull request
-# that moves every place naming the version, measures the official packages again, and says
-# there whether the scanner still builds and passes its tests. A person merges it.
+# Follows the newest Blood release. It opens one pull request that moves every place naming
+# the version, measures the official packages again, and says there whether the scanner still
+# builds and passes its tests. A person merges it.
 #
 #   try   has a read-only token; it installs the new version and runs the tests with it
 #   open  runs nothing from the new version; it opens the pull request
@@ -40,21 +40,19 @@ jobs:
           persist-credentials: false
 
       # A version that already had its pull request, open or closed, is not offered again.
-      - name: Look for a newer version
+      - name: Look for a newer release
         id: newest
         env:
           GH_TOKEN: ${{ github.token }}
-          LIST: repos/hashgraph-online/awesome-blood
         run: |
           set -euo pipefail
-          commit=$(gh api "$LIST/commits?path=$SETUP&per_page=1" --jq '.[0].sha | select(test("^[0-9a-f]{40}$"))')
-          new=$(gh api "$LIST/contents/$SETUP?ref=$commit" -H "Accept: application/vnd.github.raw" | sed -n -E 's/^ *BLOOD_VERSION: "([0-9]+[.][0-9]+[.][0-9]+)"$/\1/p')
+          new=$(gh api repos/anomalyco/blood/releases/latest --jq '.tag_name | ltrimstr("v") | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))')
           old=$(sed -n -E 's/^ *toolchain: "([0-9.]+)"$/\1/p' workspace.blood)
           echo "pinned $old, newest ${new:?}"
           if [ "$new" = "$old" ] || [ "$(printf '%s\n' "$old" "$new" | sort -V | tail -n 1)" = "$old" ]; then exit 0; fi
           seen=$(gh pr list --repo "$GITHUB_REPOSITORY" --state all --head "automation/blood-$new" --json number --jq length)
           if [ "$seen" != 0 ]; then echo "Blood $new already has a pull request"; exit 0; fi
-          printf 'OLD=%s\nCOMMIT=%s\n' "$old" "$commit" >> "$GITHUB_ENV"
+          echo "OLD=$old" >> "$GITHUB_ENV"
           echo "version=$new" >> "$GITHUB_OUTPUT"
 
       # Release notes and the accuracy report name the version they were written with. The table of
@@ -63,11 +61,24 @@ jobs:
         if: steps.newest.outputs.version != ''
         env:
           NEW: ${{ steps.newest.outputs.version }}
+        run: git grep -lF "$OLD" -- . ':!docs/releases' ':!docs/calibration.md' ':!package.lock' ':!src/official.blood' ':!.github/workflows' | xargs sed -i -E "s/(^|[^0-9.])${OLD//./[.]}\b/\1$NEW/g"
+
+      # The install step below checks each file against these and against the signed record.
+      - name: Write its checksums
+        if: steps.newest.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ steps.newest.outputs.version }}
         run: |
           set -euo pipefail
-          git grep -lF "$OLD" -- . ':!docs/releases' ':!docs/calibration.md' ':!package.lock' ':!src/official.blood' ':!.github' | xargs sed -i -E "s/(^|[^0-9.])${OLD//./[.]}\b/\1$NEW/g"
-          sed -i -E "s|(setup-blood@)[0-9a-f]{40} # Blood .*|\1$COMMIT # Blood $NEW|" "$SETUP"
-          grep -q "setup-blood@$COMMIT # Blood $NEW$" "$SETUP"
+          gh release download "v$NEW" --repo anomalyco/blood --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP"
+          gh release verify-asset "v$NEW" "$RUNNER_TEMP/SHA256SUMS.txt" --repo anomalyco/blood
+          for platform in linux-x86_64 linux-arm64 macos-arm64; do
+            sum=$(grep -E " [ *]blood-${NEW//./[.]}-$platform[.]tar[.]gz\$" "$RUNNER_TEMP/SHA256SUMS.txt" | cut -d ' ' -f 1)
+            [[ "$sum" =~ ^[0-9a-f]{64}$ ]]
+            sed -i "/platform=$platform\$/{n;s/sha256=[0-9a-f]*/sha256=$sum/}" "$SETUP"
+            grep -q "sha256=$sum " "$SETUP"
+          done
 
       - name: Install it
         if: steps.newest.outputs.version != ''

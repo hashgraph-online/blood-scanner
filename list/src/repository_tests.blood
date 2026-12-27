@@ -1,0 +1,86 @@
+namespace blood_scanner_list
+
+const SHA40: str = "0123456789abcdef0123456789abcdef01234567"
+
+test "options are read strictly" {
+    let o = Options.parse(["--out", "a", "--out=b", "x", "--quiet", "--", "--y"], ["--out"], ["--quiet"])?
+    assert o.value("--out") == .Some("b")
+    assert o.has("--quiet")
+    assert o.operands == ["x", "--y"]
+    assert (try Options.parse(["--oops"], [], [])) is .Err(_)
+    assert (try Options.parse(["--out"], ["--out"], [])) is .Err(_)
+    assert (try Options.parse(["--quiet=1"], [], ["--quiet"])) is .Err(_)
+}
+
+fn workflow(body: str) -> Vec<repo_rules.File> { [repo_rules.File { path: ".github/workflows/a.yml", text: body.clone() }] }
+
+fn rights(files: Vec<repo_rules.File>, allowed: str) -> Vec<str> fails { repo_rules.Refused } {
+    rights_faults(files, repo_rules.read_values(allowed)?)
+}
+
+const TWO_JOBS: str = "on: push\npermissions:\n  contents: read\njobs:\n  scan:\n    steps:\n      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v4.2.2\n  publish:\n    permissions:\n      statuses: write\n      contents: read\n    steps:\n      - run: gh api x\n        env:\n          GH_TOKEN: a github.token\n"
+const TWO_RIGHTS: str = "{\"rights\":{\"a.yml/scan\":\"contents=read\",\"a.yml/publish\":\"contents=read statuses=write\"},\"withoutToken\":[\"a.yml/scan\"]}"
+
+test "jobs with the rights that the file names pass" {
+    assert rights(workflow(TWO_JOBS), TWO_RIGHTS)?.is_empty()
+}
+
+test "a job with other rights, an unknown job and a missing job are all found" {
+    let more = TWO_JOBS.replace("statuses: write", "issues: write")
+    assert rights(workflow(more), TWO_RIGHTS)?.len() == 1
+    assert rights(workflow("$TWO_JOBS  extra:\n    steps: []\n"), TWO_RIGHTS)?.len() == 1
+    let gone = rights([], TWO_RIGHTS)?
+    assert gone.len() == 3 && gone[0].contains("there is no job a.yml/scan")
+    let open = TWO_JOBS.replace("permissions:\n  contents: read\n", "")
+    let found = rights(workflow(open), TWO_RIGHTS)?
+    assert found.len() == 1 && found[0].contains("not limited")
+}
+
+test "a job without a token is refused when it or the whole workflow names one" {
+    let closed = TWO_RIGHTS.replace("[\"a.yml/scan\"]", "[\"a.yml/scan\",\"a.yml/publish\"]")
+    assert rights(workflow(TWO_JOBS), closed)?.len() == 1
+    let everywhere = TWO_JOBS.replace("jobs:\n", "env:\n  T: secrets.X\njobs:\n")
+    assert rights(workflow(everywhere), TWO_RIGHTS)?.len() == 1
+}
+
+test "an action without its version is found" {
+    let bare = TWO_JOBS.replace(" # v4.2.2", "")
+    let found = rights(workflow(bare), TWO_RIGHTS)?
+    assert found.len() == 1 && found[0].contains("which version")
+}
+
+test "a planted script and a planted inline block are both found" {
+    let files = workflow(TWO_JOBS)
+    files.push(repo_rules.File { path: "scripts/again.py", text: "print(1)\n" })
+    files.push(repo_rules.File { path: ".github/workflows/again.yml", text: "on: push\njobs:\n  a:\n    steps:\n      - run: |\n          python3 - <<'EOF'\n          print(1)\n          EOF\n" })
+    assert repo_rules.check(files).len() == 2
+}
+
+test "manifests shown in a guide are checked, also when shortened" {
+    let good = "Text\n```json\n{\"license\": \"MIT\"}\n```\nmore\n"
+    assert json_blocks(good).len() == 1 && example_faults("g.md", good)?.is_empty()
+    assert !example_faults("g.md", good.replace("\"MIT\"", "7"))?.is_empty()
+    assert !example_faults("g.md", "```json\nnot json\n```\n")?.is_empty()
+    assert example_faults("g.md", "no example")?.len() == 1
+}
+
+test "the feed schema must name the limits of the entry rules" {
+    let schema = "{\"properties\":{\"resources\":{\"items\":{\"properties\":{\"name\":{\"maxLength\":${blood_scanner.resource.MAX_NAME_CHARS}},\"description\":{\"minLength\":${blood_scanner.resource.MIN_SUMMARY_CHARS},\"maxLength\":${blood_scanner.resource.MAX_SUMMARY_CHARS}}}}}}}"
+    assert feed_faults(schema).is_empty()
+    assert feed_faults(schema.replace("minLength", "least")).len() == 1
+    assert feed_faults("{}").len() == 3 && feed_faults("[").len() == 1
+}
+
+test "the workflow to copy names the pinned scanner" {
+    let body = "on:\n  push:\n    branches: [main]\njobs:\n  scan:\n    steps:\n      - uses: hashgraph-online/blood-scanner@$SHA40 # action-v1.2.3\n"
+    assert copied_workflow_faults(body, "{\"version\":\"1.2.3\"}").is_empty()
+    assert copied_workflow_faults(body, "{\"version\":\"1.2.4\"}").len() == 1
+    assert copied_workflow_faults(body, "{}").len() == 1
+    assert copied_workflow_faults(body.replace(SHA40, "main"), "{\"version\":\"1.2.3\"}").len() == 1
+}
+
+test "the template offers the guide and leaves it unticked" {
+    let line = "- [ ] Send me the optional HOL Guard contribution guide. $GUIDE_REQUEST\n"
+    assert template_faults(line).is_empty()
+    assert template_faults(line.replace("[ ]", "[x]")).len() == 1 && template_faults("").len() == 1
+}

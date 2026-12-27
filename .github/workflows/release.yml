@@ -86,14 +86,16 @@ jobs:
           mkdir "$RUNNER_TEMP/files"
           blood build blood_scanner_cli.main --release -o "$RUNNER_TEMP/files/blood-scanner-$PLATFORM"
           blood build blood_scanner_online.main --release -o "$RUNNER_TEMP/files/blood-scanner-online-$PLATFORM"
+          blood build blood_scanner_list.main --release -o "$RUNNER_TEMP/files/blood-scanner-list-$PLATFORM"
           "$RUNNER_TEMP/files/blood-scanner-$PLATFORM" scan . --min-score 80 --fail-on-severity high
 
-      - name: The package and both programs name the same version
+      - name: The package and all three programs name the same version
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           test "$("$RUNNER_TEMP/files/blood-scanner-$PLATFORM" --version)" = "$VERSION"
           test "$("$RUNNER_TEMP/files/blood-scanner-online-$PLATFORM" --version)" = "$VERSION"
+          test "$("$RUNNER_TEMP/files/blood-scanner-list-$PLATFORM" --version)" = "$VERSION"
 
       - name: Attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -147,7 +149,8 @@ jobs:
           jq --arg v "$VERSION" --arg c "$GITHUB_SHA" --rawfile sums files/SHA256SUMS \
             '($sums | split("\n") | map(select(. != "") | split("  ") | {(.[1]): .[0]}) | add) as $of | def digest: $of[.] // error("no digest for " + .);
             .version = $v | .commit = $c | .files |= map_values(. + {sha256: (.name | digest),
-              onlineSha256: (.name | sub("^blood-scanner-"; "blood-scanner-online-") | digest)})' scanner-release.json > "$RUNNER_TEMP/scanner-release.json"
+              onlineSha256: (.name | sub("^blood-scanner-"; "blood-scanner-online-") | digest),
+              listSha256: (.name | sub("^blood-scanner-"; "blood-scanner-list-") | digest)})' scanner-release.json > "$RUNNER_TEMP/scanner-release.json"
           tree=$(jq -n --arg base "$(git rev-parse 'HEAD^{tree}')" --rawfile text "$RUNNER_TEMP/scanner-release.json" \
             '{base_tree: $base, tree: [{path: "scanner-release.json", mode: "100644", type: "blob", content: $text}]}' |
             gh api "repos/$GH_REPO/git/trees" --input - --jq .sha)

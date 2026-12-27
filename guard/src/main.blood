@@ -7,7 +7,7 @@ const PIN: str = "hol-guard-release.json"
 const LINUX: str = "x86_64-unknown-linux-gnu"
 const MAC: str = "aarch64-apple-darwin"
 /// Every file that names the scanner's version, once each.
-priv fn versioned() -> Vec<str> { ["package.blood", "blood-resource.json", "src/model.blood", "cli/package.blood", "cli/src/main.blood", "online/package.blood", "online/src/main.blood"] }
+priv fn versioned() -> Vec<str> { ["package.blood", "blood-resource.json", "src/model.blood", "cli/package.blood", "cli/src/main.blood", "online/package.blood", "online/src/main.blood", "list/package.blood", "list/src/main.blood"] }
 
 pub struct Trouble { pub message: str }
 

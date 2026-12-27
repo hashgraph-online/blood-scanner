@@ -462,7 +462,7 @@ A report also has `json()`, `markdown()`, `sarif()` and `text()`. To see every p
 
 ## Development
 
-The repository holds four packages: the `blood_scanner` library at the root, which has no system service but files, the command in `cli/`, the commands that go online in `online/`, and the library example in `example/`. Neither the library nor the command asks for the network or for starting programs, and CI checks that adding either one stops the build.
+The `blood_scanner` library is at the root and has no system service but files. The command is in `cli/`, the commands that go online are in `online/`, and the library example is in `example/`. `list/` holds the commands that check and update the [Awesome Blood](https://github.com/hashgraph-online/awesome-blood) list. `repo_rules/` checks workflow files for it. Neither the library nor the command asks for the network or for starting programs, and CI checks that adding either one stops the build.
 
 ```sh
 blood pkg fetch

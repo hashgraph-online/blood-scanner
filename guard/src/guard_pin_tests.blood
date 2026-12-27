@@ -39,7 +39,7 @@ test "this repository moves to a newer version" {
     let texts: Vec<str> = []
     provide { std.sys.Host } { for path in paths { texts.push(std.sys.Fs.read_text(path)?) } }
     provide { std.sys.MemFs } {
-        for folder in ["src", "cli/src", "online/src", "docs/releases"] { std.sys.Fs.make_dir_all(folder)? }
+        for folder in ["src", "cli/src", "online/src", "list/src", "docs/releases"] { std.sys.Fs.make_dir_all(folder)? }
         for i in 0..paths.len() { std.sys.write_text(paths[i], texts[i])? }
         assert update(answer("v3.0.0", false))? == ""
         assert std.sys.Fs.read_text("README.md")? == texts[1]

@@ -1,24 +1,24 @@
 {
-  "version": "0.13.0",
-  "commit": "42d4020ea59390e42e0115dfee0c8e51e85fa33d",
+  "version": "0.14.0",
+  "commit": "edaa13271393ddcf4711c5ba1e00382408c7484d",
   "files": {
     "Linux-X64": {
       "name": "blood-scanner-linux-x86_64",
-      "sha256": "b2b37bab6074c2ae92c705b23463dc4fb5f946cf86861464302e7d05b32044f5",
-      "onlineSha256": "6d8eec9d9e524be681c7f2a49d74d7ba0380eefa8e08c6a0b79d3cd404429e13",
-      "listSha256": "10e7cec9b3cbf681d8bf84fa4fcdfde8f0717fb2a145ed70279e044c050eebd9"
+      "sha256": "1faf125ebd631bacfd54e8c908289c57242cf14604f0fabaa47ba7dfc2ad8b49",
+      "onlineSha256": "0b20abfc768913a4dcb70935b2df1fc6de42590f087453bbb920e9e0ca8ca870",
+      "listSha256": "f7611b65b2b74ed1d7dc9f4eadd743bc75d4302a5e0433d7145b2c48f0e2d2e8"
     },
     "Linux-ARM64": {
       "name": "blood-scanner-linux-arm64",
-      "sha256": "894d38e2264aa244d3a3ab621b13a233c7787854e07562a86ca8704c8f1b4514",
-      "onlineSha256": "abcfdb6a000fb383c1ad6ed4b7b202b329d601fcecdb2dfb9914dca0c2a7e684",
-      "listSha256": "97874945d119e1ff77636819db6389674bb8af77a324776b1be96b048e63e807"
+      "sha256": "38d5fc0b403480b1b0b4c418448d4cefef711f9af23c2993334990314110d9bc",
+      "onlineSha256": "d3e20104f967c5d6370c83a8b69711ce72ba1436c03c34b36f7e33cda4ffa391",
+      "listSha256": "3e498cd26462655358aa2915824cdc17dea223ff6780bad3622a944128e5c765"
     },
     "macOS-ARM64": {
       "name": "blood-scanner-macos-arm64",
-      "sha256": "8cf1b94be55881f3d1f522b2ea5dfdec0279de46315ad4e739be44eb7d724b39",
-      "onlineSha256": "481b1f1d59a1151550c943d642458ba921cb73baad7bf35d8fd639d291ae4587",
-      "listSha256": "ad0312f0b2877b5d1523d965111c0f24ca297fd114d8343dbc01167f6b6ea9dc"
+      "sha256": "f6bd585f07e63ff315b63c1d2d1e3de22c5c7819b9fc5eb904560f0b64cd5df9",
+      "onlineSha256": "160cb0c14a197fb1e97631981122285ef623dde51859995c5bdcd29751075964",
+      "listSha256": "0a38a69f359bbad2dda8a4a713c1fe3e97685469f23523f54c3e39d8bc8eac37"
     }
   }
 }

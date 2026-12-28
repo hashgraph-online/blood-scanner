@@ -2,7 +2,7 @@
 namespace blood_scanner_cli
 
 @derive(cli.Command)
-@cli.Command(name: "blood-scanner", about: "Static checks and a trust score for Blood projects", version: "0.13.0")
+@cli.Command(name: "blood-scanner", about: "Static checks and a trust score for Blood projects", version: "0.14.0")
 pub enum ScannerCmd {
     /// Print a draft blood-resource.json with empty access reasons
     Resource {

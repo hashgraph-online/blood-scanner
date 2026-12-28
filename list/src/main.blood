@@ -3,7 +3,7 @@
 namespace blood_scanner_list
 
 /// The release workflow refuses a build whose programs do not all name the version of `package.blood`.
-pub const TOOL_VERSION: str = "0.13.0"
+pub const TOOL_VERSION: str = "0.14.0"
 
 const USAGE: str = "usage: blood-scanner-list <command> [options]
 
@@ -30,7 +30,7 @@ const USAGE: str = "usage: blood-scanner-list <command> [options]
                                               report listed projects that were archived, moved or relicensed
   stars check [--repository OWNER/NAME] [--pr-number N] [--author LOGIN] [--run-url URL] [--dry-run]
                                               set the star status of each pull request
-  claims notify [--repository OWNER/NAME] [--pr-number N] [--since DAY] [--readme FILE] [--dry-run]
+  claims notify [--repository OWNER/NAME] [--pr-number N] [--since DAY] [--readme FILE] [--announcement FILE] [--dry-run]
                                               tell people how to claim their merged project
   guides send [--repository OWNER/NAME] [--pr-number N] [--dry-run]
                                               answer the guide checkbox of the pull request template

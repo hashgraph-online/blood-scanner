@@ -48,6 +48,8 @@ fn noticed(how: str, words: [str]) -> (u8, str) {
         std.sys.Env.Test.set("GITHUB_REPOSITORY", "owner/list")
         let list = readme("Official", [if has(how, "gone") { row("Beta") } else { row("Alpha") }], false)
         try { std.sys.write_text("README.md", list)? } catch { _ => return (99, "no file") }
+        let until = if has(how, "over") { "2000-01-01T00:00:00Z" } else if has(how, "undated") { "soon" } else { "2999-01-01T00:00:00Z" }
+        try { std.sys.write_text("news.json", "{\"until\":\"$until\",\"text\":\"**Event:** join us\"}")? } catch { _ => return (99, "no file") }
         let given: Vec<str> = ["claims", "notify"]
         for w in words { given.push(w.clone()) }
         let code = answer(given)
@@ -96,7 +98,7 @@ test "only projects that a change adds count" {
 }
 
 test "the notice links the project and speaks to its owner" {
-    let mine = claim_body("Acme", scan_targets(["https://github.com/acme/tool"]))
+    let mine = claim_body("Acme", scan_targets(["https://github.com/acme/tool"]), "")
     assert mine.starts_with("$CLAIM_MARKER\n") && mine.contains("Congrats @Acme, your Blood project has been merged") && mine.contains("It appears in the [HOL Blood registry]")
     assert mine.contains("https://hol.org/guard/blood?repository=acme/tool&utm_source=github&utm_medium=pr_comment")
     assert mine.contains("https://hol.org/registry/blood-lang/repository/acme/tool?utm_source=github&utm_medium=pr_comment")
@@ -105,7 +107,31 @@ test "the notice links the project and speaks to its owner" {
     let guard_at = try { mine.find("/guard/install?")? } catch { _ => 0 }
     assert claim_at > 0 && guard_at > claim_at
     assert !mine.contains("@acme: this")
-    let both = claim_body("Person", scan_targets(["https://github.com/acme/tool", "https://github.com/acme/two"]))
+    let both = claim_body("Person", scan_targets(["https://github.com/acme/tool", "https://github.com/acme/two"]), "")
     assert both.contains("your Blood projects have been merged") && both.contains("They appear in the [HOL Blood registry]") && both.contains("@acme: this pull request listed your repository")
     assert both.contains("`acme/two`")
+}
+
+test "an announcement closes the notice until it ends" {
+    let news = "{\"until\":\"2027-01-13T19:00:00Z\",\"text\":\" **Event:** join us \"}"
+    let before: Option<str> = try { announcement_text(news, "2027-01-13T18:59:59Z")? } catch { _ => .None }
+    assert before == Option.Some("**Event:** join us")
+    let after: Option<str> = try { announcement_text(news, "2027-01-13T19:00:00Z")? } catch { _ => Option.Some("refused") }
+    assert after is .None
+    for bad in ["", "[]", "{\"text\":\"x\"}", "{\"until\":\"2027-01-13\",\"text\":\"x\"}", "{\"until\":\"2027-01-13T19:00:00Z\"}"] {
+        assert (try announcement_text(bad, "2027-01-01T00:00:00Z")) is .Err(_)
+    }
+    let told = claim_body("Acme", scan_targets(["https://github.com/acme/tool"]), "**Event:** join us")
+    assert told.ends_with("support@hol.org.\n\n**Event:** join us\n")
+    assert claim_body("Acme", scan_targets(["https://github.com/acme/tool"]), "").ends_with("support@hol.org.\n")
+}
+
+test "a broken or finished announcement never stops a claim notice" {
+    for how in ["", "over", "undated"] {
+        let (code, said) = noticed(how, ["--pr-number", "7", "--announcement", "news.json"])
+        assert code == 0 && said.contains("Created claim comment for PR #7")
+        assert said.contains("WARNING") == (how == "undated")
+    }
+    let (code, said) = noticed("", ["--pr-number", "7", "--announcement", "missing.json"])
+    assert code == 0 && said.contains("Created claim comment for PR #7") && said.contains("WARNING")
 }

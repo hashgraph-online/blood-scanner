@@ -88,8 +88,22 @@ pub fn listing_link(t: Target) -> str { "$REGISTRY_PAGE/repository/${t.owner}/${
 
 pub fn claim_link(t: Target) -> str { "$CLAIM_PAGE?repository=${t.owner}/${t.repo}&$CAMPAIGN" }
 
+/// The words of an announcement file: `{"until": "2027-01-13T19:00:00Z", "text": "..."}`. `None` once
+/// `until` has passed.
+pub fn announcement_text(body: str, now: str) -> Option<str> fails { Unread } {
+    let v = try { std.json.Value.parse(body)? } catch { _ => fail Unread { why: "the announcement file is not JSON" } }
+    let until = text_at(v, "until") ?? ""
+    if until.len() != 20 || !until.ends_with("Z") || until.byte(10) != 'T' || !is_date(until[..10].clone()) {
+        fail Unread { why: "the announcement needs an end such as 2027-01-13T19:00:00Z" }
+    }
+    let words = std.text.trim(text_at(v, "text") ?? "").clone()
+    if words.is_empty() { fail Unread { why: "the announcement has no text" } }
+    if now[..19].clone() >= until[..19].clone() { return .None }
+    .Some(words)
+}
+
 /// The words of the comment.
-pub fn claim_body(author: str, targets: Vec<Target>) -> str {
+pub fn claim_body(author: str, targets: Vec<Target>, announcement: str) -> str {
     let out = "$CLAIM_MARKER\n"
     let what = if targets.len() == 1 { "your Blood project has been merged and is now on awesome-blood! It appears" } else { "your Blood projects have been merged and are now on awesome-blood! They appear" }
     out.push("🎉 Congrats @$author, $what in the [HOL Blood registry]($REGISTRY_PAGE) within a few minutes.\n\n")
@@ -114,6 +128,7 @@ pub fn claim_body(author: str, targets: Vec<Target>) -> str {
     out.push("A claim is free. It says who maintains the project and does not change its scan result. Already claimed it? The same link shows what you can set up next.\n\n")
     out.push("Verified owners can also try [HOL Guard]($GUARD_PAGE), which asks before your coding agent runs something destructive: 7 days of HOL Gold, free and without a card, after your first local check. HOL Guard is a HOL product with a free plan.\n\n")
     out.push("If you have any questions, feel free to ask here or reach out at support@hol.org.\n")
+    if !announcement.is_empty() { out.push("\n$announcement\n") }
     out
 }
 
@@ -127,7 +142,7 @@ pub fn readme_patch(repository: str, number: u64) -> str needs { std.sys.Process
     ""
 }
 
-priv fn notify_one(repository: str, p: MergedPull, listed: Vec<Target>, dry_run: bool) needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { NoAnswer } {
+priv fn notify_one(repository: str, p: MergedPull, listed: Vec<Target>, announcement: str, dry_run: bool) needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { NoAnswer } {
     if p.by_bot || is_maintainer(p.author) {
         say("Skipped PR #${p.number}: opened by a maintainer or an app")
         return
@@ -141,7 +156,7 @@ priv fn notify_one(repository: str, p: MergedPull, listed: Vec<Target>, dry_run:
         say("Skipped PR #${p.number}: it added no GitHub project that is on the list")
         return
     }
-    put_comment(repository, p.number, CLAIM_MARKER, "claim", claim_body(p.author, targets), false, dry_run)?
+    put_comment(repository, p.number, CLAIM_MARKER, "claim", claim_body(p.author, targets, announcement), false, dry_run)?
 }
 
 /// `YYYY-MM-DD`.
@@ -175,7 +190,7 @@ priv fn merged_pulls(repository: str, only: Option<u64>, since: str) -> Vec<Merg
 }
 
 pub fn claims_notify(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Usage, Unread } {
-    let options = Options.parse(words, ["--repository", "--pr-number", "--since", "--readme"], ["--dry-run"])?
+    let options = Options.parse(words, ["--repository", "--pr-number", "--since", "--readme", "--announcement"], ["--dry-run"])?
     if !options.operands.is_empty() { fail Usage { why: "claims notify takes no plain arguments" } }
     let repository = repository_option(options)?
     let only = number_option(options)?
@@ -188,10 +203,17 @@ pub fn claims_notify(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.
     let urls: Vec<str> = []
     for e in parse_catalog(read_file(options.value("--readme") ?? "README.md")?).entries { urls.push(e.url.clone()) }
     let listed = scan_targets(urls)
+    // A mistake in the announcement must not cost anyone the claim link.
+    let announcement = ""
+    if options.value("--announcement") is .Some(path) {
+        try { announcement = announcement_text(read_file(path)?, now_text())? ?? "" } catch {
+            Unread { why } => { say_error("WARNING: no announcement in the claim notices: $why") },
+        }
+    }
     let pulls = try { merged_pulls(repository, only, since)? } catch { NoAnswer { why } => fail Unread { why } }
     let failed: Vec<str> = []
     for p in pulls {
-        try { notify_one(repository, p, listed, dry_run)? } catch {
+        try { notify_one(repository, p, listed, announcement, dry_run)? } catch {
             NoAnswer { why } => {
                 failed.push("#${p.number}")
                 say_error("ERROR: no claim notice for PR #${p.number}: $why")

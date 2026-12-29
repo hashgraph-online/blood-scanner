@@ -275,3 +275,9 @@ test "new native code needs a review and leaves the score alone" {
     assert after.decision.gate == Gate.Review && after.decision.score == score
     assert after.text().contains("Native code is new since the version this was compared with.")
 }
+
+test "a top-level uses key in a workflow does not underflow" {
+    let r = scan([(".github/workflows/top.yml", "uses: actions/checkout@v4\n")])?
+    assert r.complete
+    assert outcome(r, "GITHUB_ACTION_UNPINNED") == "passed"
+}

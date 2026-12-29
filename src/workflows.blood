@@ -251,7 +251,7 @@ pub fn check_workflow(path: str, text: str, mut out: Ledger) fails { YamlRefused
     for leaf in leaves {
         let key = leaf.key()
         let depth = leaf.path.len()
-        if key == "uses" && (leaf.under(depth - 2, "steps") || depth >= 3) && !is_pinned_use(leaf.value) {
+        if key == "uses" && (depth >= 3 || (depth >= 2 && leaf.under(depth - 2, "steps"))) && !is_pinned_use(leaf.value) {
             out.find("GITHUB_ACTION_UNPINNED", path, leaf.line, leaf.value, "`${clean_path(leaf.value)}` can change after review.", "")
         }
         if key == "image" && action && leaf.under(0, "runs") && leaf.value.starts_with("docker://") && !is_pinned_use(leaf.value) {

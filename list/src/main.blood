@@ -3,7 +3,7 @@
 namespace blood_scanner_list
 
 /// The release workflow refuses a build whose programs do not all name the version of `package.blood`.
-pub const TOOL_VERSION: str = "0.15.2"
+pub const TOOL_VERSION: str = "0.15.3"
 
 const USAGE: str = "usage: blood-scanner-list <command> [options]
 

@@ -3,7 +3,7 @@
 /// See docs/releases/v0.15.1.md for the Guard update.
 Package {
     name: "blood_scanner"
-    version: "0.15.2"
+    version: "0.15.3"
     src: "src"
     // Files are the only system service it has. With the network or programs added, the command does not compile.
     caps: [.Fs]

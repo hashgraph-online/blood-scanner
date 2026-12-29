@@ -6,7 +6,6 @@ pub const CLAIM_MARKER: str = "<!-- hol-claim-notice -->"
 pub const CLAIM_PAGE: str = "https://hol.org/guard/blood"
 const CAMPAIGN: str = "utm_source=github&utm_medium=pr_comment&utm_campaign=blood_claim&utm_content=merge_notice"
 const REGISTRY_PAGE: str = "https://hol.org/registry/blood-lang"
-const GUARD_PAGE: str = "https://hol.org/guard/install?utm_source=github&utm_medium=pr_comment&utm_campaign=blood_claim&utm_content=guard"
 /// People who look after this list. They add entries for others and need no invitation.
 const MAINTAINERS: [str; 2] = ["internet-dot", "kantorcodes"]
 const OWN_ORGANIZATION: str = "hashgraph-online"
@@ -136,7 +135,6 @@ pub fn claim_body(author: str, targets: Vec<Target>, announcement: str) -> str {
     out.push("\nOpen your link and choose **\"Sign in with GitHub\"**, using the GitHub account that maintains the repository. HOL requests only `read:user` and `user:email`. It does not request write access to your repositories.\n\n")
     if !announcement.is_empty() { out.push("---\n\n$announcement\n\n---\n\n") }
     out.push("A claim is free. It says who maintains the project and does not change its scan result. Already claimed it? The same link shows what you can set up next.\n\n")
-    out.push("Verified owners can also try [HOL Guard]($GUARD_PAGE), which asks before your coding agent runs something destructive: 7 days of HOL Gold, free and without a card, after your first local check. HOL Guard is a HOL product with a free plan.\n\n")
     out.push("If you have any questions, feel free to ask here or reach out at support@hol.org.\n")
     out
 }

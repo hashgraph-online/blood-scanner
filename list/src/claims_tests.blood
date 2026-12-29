@@ -126,8 +126,8 @@ test "an announcement follows the claim link until it ends" {
     let told = claim_body("Acme", scan_targets(["https://github.com/acme/tool"]), "**Event:** join us")
     let claim_at = try { told.find("/guard/blood?")? } catch { _ => 0 }
     let event_at = try { told.find("\n---\n\n**Event:** join us\n\n---\n")? } catch { _ => 0 }
-    let guard_at = try { told.find("/guard/install?")? } catch { _ => 0 }
-    assert claim_at > 0 && event_at > claim_at && guard_at > event_at
+    let closing_at = try { told.find("A claim is free.")? } catch { _ => 0 }
+    assert claim_at > 0 && event_at > claim_at && closing_at > event_at
     assert !claim_body("Acme", scan_targets(["https://github.com/acme/tool"]), "").contains("---")
 }
 

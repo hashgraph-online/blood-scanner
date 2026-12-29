@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: hashgraph-online/blood-scanner@e8081c8d152d77887edddbe23a48830182e00082 # action-v0.15.1
+      - uses: hashgraph-online/blood-scanner@c8a0fa22097b54a73588b04d37bb7eecf6e104bb # action-v0.15.2
         with:
           plugin_dir: .
           min_score: 0

@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/hashgraph-online/blood-scanner.svg)](https://bloodpkg.org/pkg/hashgraph-online/blood-scanner/)
+
 <h1 align="center">HOL Blood Scanner</h1>
 
 <p align="center">Checks a Blood project for the things a reviewer would want to know before using it.</p>

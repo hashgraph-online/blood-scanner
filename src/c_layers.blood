@@ -1,0 +1,93 @@
+/// C files, split into what runs and what stands in quotes.
+namespace blood_scanner
+
+pub struct CLayers {
+    /// The file without its comments and without the contents of its quoted texts. Places and line breaks stay.
+    code: str,
+    /// The contents of the quoted texts, and blanks everywhere else.
+    text: str,
+}
+
+/// Splits a C file. A file with a C++ raw string or an unclosed quote or comment stays whole in both layers.
+pub fn split_c(source: str) -> CLayers {
+    let whole = CLayers { code: source.clone(), text: source.clone() }
+    let src: [u8] = source
+    let code: Vec<u8> = Vec.with_capacity(src.len)
+    let text: Vec<u8> = Vec.with_capacity(src.len)
+    // 0 for code, '/' for a line comment, '*' for a block comment, or the open quote.
+    let state: u8 = 0
+    let i: u64 = 0
+    while i < src.len {
+        let b = src[i]
+        let next = if i + 1 < src.len { src[i + 1] } else { 0u8 }
+        let line_end = b == '\n' || b == '\r'
+        let two = false
+        let in_code = false
+        let in_text = false
+        if state == 0 {
+            in_code = true
+            if b == '/' && (next == '/' || next == '*') { state = next; in_code = false; two = true }
+            else if b == '"' {
+                if opens_raw(src, i) { return whole }
+                state = b
+            }
+            else if b == 39 && (i == 0 || !is_word_byte(src[i - 1])) { state = b }
+        } else if state == '/' {
+            // A backslash at the end of the line carries the comment on.
+            if b == '\n' && !continued(src, i) { state = 0 }
+        } else if state == '*' {
+            if b == '*' && next == '/' { state = 0; two = true }
+        } else {
+            if b == '\n' && !continued(src, i) { return whole }
+            if b == 92 { in_text = true; two = next != '\n' && next != '\r' }
+            else if b == state { state = 0; in_code = true }
+            else { in_text = true }
+        }
+        code.push(if in_code || line_end { b } else { ' ' })
+        text.push(if in_text || line_end { b } else { ' ' })
+        i += 1
+        if two && i < src.len {
+            code.push(' ')
+            text.push(if in_text { src[i] } else { ' ' })
+            i += 1
+        }
+    }
+    if state != 0 && state != '/' { return whole }
+    CLayers { code: std.text.from_utf8_lossy(code), text: std.text.from_utf8_lossy(text) }
+}
+
+/// Whether the quote at `at` opens a raw string: `R"`, or `LR"`, `uR"`, `UR"` and `u8R"`.
+priv fn opens_raw(src: [u8], at: u64) -> bool {
+    if at == 0 || src[at - 1] != 'R' { return false }
+    let i = at - 1
+    while i > 0 && is_word_byte(src[i - 1]) { i -= 1 }
+    let n = at - 1 - i
+    n == 0 || (n == 1 && (src[i] == 'L' || src[i] == 'u' || src[i] == 'U')) || (n == 2 && src[i] == 'u' && src[i + 1] == '8')
+}
+
+/// Whether the line that ends at `at` has a backslash as its last character.
+priv fn continued(src: [u8], at: u64) -> bool {
+    let i = at
+    if i > 0 && src[i - 1] == '\r' { i -= 1 }
+    i > 0 && src[i - 1] == 92
+}
+
+test "a C file is split into code and quoted text" {
+    let l = split_c("a /* send \" */ b // it's \"x\nc(\"se\\\"nd\", '\"') /* open\nsend */ d\n")
+    assert !l.code.contains("send")
+    assert l.code.contains("b ") && l.code.contains("c(\"") && l.code.contains(") ") && l.code.contains(" d")
+    assert l.text.contains("se\\\"nd")
+    assert !l.text.contains("open")
+    assert l.code.len() == l.text.len()
+    // A comment that goes on, a digit mark, and a quote that hides nothing after it.
+    assert !split_c("// one \\\nsend(1)\n").code.contains("send")
+    assert split_c("int a = 1'000; send(1); int b = 2'000;\n").code.contains("send")
+    assert split_c("puts(\"/*\"); send(1); puts(\"*/\");\n").code.contains("send")
+    // `ERROR"` ends a text here and opens no raw string.
+    assert !split_c("x(\"ERROR\"); // send\n").code.contains("send")
+    // Kept whole.
+    assert split_c("x(u8R\"(\")\"); /* send */\n").code.contains("send")
+    assert split_c("x(R\"(\")\"); send(1)\n").code.contains("send")
+    assert split_c("x(\"open); send(1)\n").code.contains("send")
+    assert split_c("/* open send(1)\n").code.contains("send")
+}

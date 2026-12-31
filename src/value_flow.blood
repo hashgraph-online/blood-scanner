@@ -331,7 +331,9 @@ priv fn trace_one(key: std.crypto.SipKey, heads: std.SecureMap<str, u64>, caller
             enqueue(mut work, row.scope, row.binding)
             for name in pattern_names(row.code) { enqueue(mut work, row.scope, name) }
             // What goes into a queue comes out of it again under the same name.
-            if (try row.code.find(".send(")) is .Ok(dot) {
+            let from: u64 = 0
+            while (try row.code.find_from(".send(", from)) is .Ok(dot) {
+                from = dot + 1
                 let on = entry_before(row.code, dot).replace("[]", "")
                 if on.contains(".") { follow_field(rows, row.owner, on.split(".")[on.split(".").len() - 1], mut work, mut budget) }
                 else { enqueue(mut work, row.scope, on) }
@@ -480,7 +482,7 @@ pub fn trace_values(key: std.crypto.SipKey, snap: Snapshot, p: Project, mut fact
     let sites: Vec<CallSite> = []
     let own = OwnNames.new(key)
     own.learn_fields(rows)
-    own.learn_native(snap, p, owners)
+    own.learn_native(key, snap, p, owners)
     let n = rows.len()
     while n > 0 {
         n -= 1

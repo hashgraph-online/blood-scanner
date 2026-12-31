@@ -150,6 +150,9 @@ test "a queue in a list sends nothing away, and every reader of the list is foll
     ] {
         expect_behavior(scan([("src/demo.blood", "namespace demo\n$belt\n$reader\n")])?, "environment", true)
     }
+    // Two lists in one statement: the reader of the second one counts too.
+    let two = "struct Two {\nleft: Vec<std.sync.Channel<str>>,\nright: Vec<std.sync.Channel<str>>,\n}\nfn sample(b: Two) {\nlet all = Env.vars()\nlet r = [b.left[0].send(all.clone()), b.right[0].send(all)]\n}"
+    expect_behavior(scan([("src/demo.blood", "namespace demo\n$two\nfn work(b: Two, fd: Fd) {\nlet got = b.right[0].recv()\nstd.sys.Net.send(fd, got)\n}\n")])?, "environment", true)
     // A list of something else, and a list whose type is not known.
     for other in [
         "struct Belt {\nplaces: Vec<web.Socket>,\n}\nfn sample(b: Belt) {\nlet all = Env.vars()\nb.places[0].send(all)\n}",

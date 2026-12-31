@@ -1,5 +1,5 @@
 /// Calls into the project's own C code. A method there can be named like one that sends, while
-/// the C file next to it says what it does.
+/// the C code behind it says what it does.
 namespace blood_scanner
 
 /// The name a declaration line gives its C function, or "". The code layer has the quotes and the
@@ -10,38 +10,287 @@ priv fn symbol_of(code: str, text: str) -> str {
     text[at + 3..end].trim().clone()
 }
 
-/// Whether a C file of the project holds this function and no such file goes online or starts a program.
-priv fn stays_inside(snap: Snapshot, code: [(u64, str)], symbol: str) -> bool {
-    if symbol.is_empty() { return false }
-    let held = false
-    for c in code {
-        if !identifies(c.1, symbol) { continue }
-        if reaches_out(c.1) { return false }
-        if !snap.files[c.0].path.ends_with(".h") { held = true }
-    }
-    held
+/// Which files a name belongs to. A name can have several.
+priv struct NameIndex {
+    heads: std.SecureMap<str, u64>,
+    /// A file, and the place of the next entry for the same name plus one.
+    entries: Vec<(u64, u64)>,
 }
 
-priv fn reaches_out(code: str) -> bool {
-    any_of(code.lower(), [
-        "socket", "connect", "getaddrinfo", "sendto", "sendmsg", "curl", "winhttp", "wininet", "internetopen", "urlsession",
-        "urlconnection", "cfstream", "nw_", "wsa", "syscall", "system(", "popen", "execv", "execl", "posix_spawn",
+priv fn NameIndex.add(mut index: NameIndex, name: str, at: u64) {
+    let next = index.heads.get_cloned_str(name) ?? 0
+    index.entries.push((at, next))
+    index.heads.insert(name.clone(), index.entries.len())
+}
+
+priv fn NameIndex.files(index: NameIndex, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let k = index.heads.get_cloned_str(name) ?? 0
+    while k > 0 {
+        out.push(index.entries[k - 1].0)
+        k = index.entries[k - 1].1
+    }
+    out
+}
+
+/// The C files of a project, and what ties them together.
+priv struct NativeCode {
+    code: Vec<str>,
+    /// For each file, the files it is read together with.
+    ties: Vec<Vec<u64>>,
+    /// Whether a file can go online or start a program, or includes a file not read here.
+    outward: Vec<bool>,
+    /// Functions with a body that other files can call.
+    bodies: NameIndex,
+    /// Code in languages not read here.
+    unread: Vec<str>,
+}
+
+/// Most ties followed. A project with more has no function that is known to stay inside.
+priv const MAX_TIES: u64 = 200000
+
+priv fn is_c_file(low: str) -> bool {
+    for ending in [".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".m", ".mm", ".inc", ".inl", ".ipp"] { if low.ends_with(ending) { return true } }
+    false
+}
+
+priv fn is_other_native(low: str) -> bool {
+    for ending in [".rs", ".zig", ".swift", ".go", ".s", ".asm", ".cu", ".d", ".f90", ".pas"] { if low.ends_with(ending) { return true } }
+    false
+}
+
+priv fn reaches_out(layers: CLayers) -> bool {
+    if any_of(layers.code.lower(), [
+        "socket", "connect", "getaddrinfo", "sendto", "sendmsg", "sendfile", "curl", "winhttp", "wininet", "internetopen", "urlsession",
+        "urlconnection", "cfstream", "nw_", "wsa", "syscall", "popen", "execv", "execl", "posix_spawn",
         "createprocess", "shellexecute",
-    ])
+    ]) { return true }
+    for name in ["system", "send", "write", "writev", "fork", "vfork", "clone", "WinExec"] {
+        if identifies(layers.code, name) && !writes_own(layers.code, name) { return true }
+        // The name of a function that is looked up while the program runs.
+        if identifies(layers.text, name) && layers.code.contains("dlsym") { return true }
+    }
+    any_of(layers.text, ["getaddrinfo", "curl_easy", "sendto", "popen", "execv"])
+}
+
+/// Whether the word that ends at `end` heads a function body.
+priv fn has_body(code: str, end: u64) -> bool {
+    let i = skip_blank(code, end)
+    if i >= code.len() || code.byte(i) != '(' { return false }
+    let depth: u64 = 0
+    while i < code.len() {
+        if code.byte(i) == '(' { depth += 1 }
+        if code.byte(i) == ')' {
+            depth -= 1
+            if depth == 0 { break }
+        }
+        if code.byte(i) == ';' || code.byte(i) == '{' { return false }
+        i += 1
+    }
+    i += 1
+    while i < code.len() {
+        i = skip_blank(code, i)
+        if i >= code.len() || !is_word_byte(code.byte(i)) { break }
+        let word = word_from(code, i)
+        // A macro line above a type is not a function.
+        if is_type_word(word) { return false }
+        i += word.len()
+    }
+    i < code.len() && code.byte(i) == '{'
+}
+
+/// Whether a file has its own function of this name. In C++ a method can share its name with the
+/// system function it calls, so a file with `::` has none.
+priv fn writes_own(code: str, name: str) -> bool {
+    if code.contains("::") { return false }
+    let from: u64 = 0
+    while (try code.find_from(name, from)) is .Ok(at) {
+        from = at + name.len()
+        if (at == 0 || !is_word_byte(code.byte(at - 1))) && has_body(code, from) { return true }
+    }
+    false
+}
+
+priv fn is_type_word(word: str) -> bool {
+    match word { "typedef" | "struct" | "enum" | "union" | "static" | "extern" | "class" | "namespace" => true, _ => false }
+}
+
+/// Functions of the C library that some projects write themselves. Their callers have nothing to do with each other.
+priv fn is_memory_word(word: str) -> bool {
+    match word { "memset" | "memcpy" | "memmove" | "memcmp" | "strlen" => true, _ => false }
+}
+
+priv fn is_keyword(word: str) -> bool {
+    match word { "if" | "for" | "while" | "switch" | "return" | "sizeof" | "main" => true, _ => false }
+}
+
+/// Notes the functions of a file that others can call, and the names it declares as `extern`.
+priv fn note_names(code: str, at: u64, mut bodies: NameIndex, mut outside: NameIndex) {
+    let start: u64 = 0
+    let macro = false
+    for line in code.split("\n") {
+        // A macro has no functions of its own, on its first line or on a continued one.
+        macro = line.trim().starts_with("#") || macro
+        let goes_on = macro && line.trim().ends_with("\\")
+        if macro {
+            macro = goes_on
+            start += line.len() + 1
+            continue
+        }
+        let declares = line.contains("extern ")
+        let own = line.contains("static ")
+        let i: u64 = 0
+        while i < line.len() {
+            if !is_word_byte(line.byte(i)) { i += 1; continue }
+            let word = word_from(line, i)
+            i += word.len()
+            let k = i
+            while k < line.len() && line.byte(k) == ' ' { k += 1 }
+            let after = if k < line.len() { line.byte(k) } else { 0u8 }
+            if (after == '(' || after == 0) && !own && !is_keyword(word) && has_body(code, start + i) { bodies.add(word, at) }
+            else if declares && (after == ';' || after == ',' || after == '[' || after == '=' || after == '(') { outside.add(word, at) }
+        }
+        start += line.len() + 1
+    }
+}
+
+/// The file name in an `#include` line, or "".
+priv fn included(line: str) -> str {
+    let t = line.trim()
+    if !t.starts_with("#") || !t.contains("include") { return "" }
+    let open = if t.contains("\"") { "\"" } else { "<" }
+    let parts = t.split(open)
+    if parts.len() < 2 { return "" }
+    base_name(parts[1].split(">")[0])
+}
+
+/// The functions a file can use: names it calls, and names it passes on that are not its own variables.
+priv fn used_names(key: std.crypto.SipKey, code: str, plain_c: bool) -> Vec<str> {
+    let own: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let called: Vec<str> = []
+    let passed: Vec<str> = []
+    let before = ""
+    let i: u64 = 0
+    while i < code.len() {
+        let b = code.byte(i)
+        if !is_word_byte(b) {
+            if b != ' ' && b != '*' { before = "" }
+            i += 1
+            continue
+        }
+        let word = word_from(code, i)
+        // `card->seen(...)` is a member. In C the function behind it is named where the member is set.
+        let member = plain_c && i > 0 && (code.byte(i - 1) == '.' || (i > 1 && code.byte(i - 1) == '>' && code.byte(i - 2) == '-'))
+        i += word.len()
+        if !member {
+            let k = i
+            while k < code.len() && code.byte(k) == ' ' { k += 1 }
+            if k < code.len() && code.byte(k) == '(' { called.push(word.clone()) }
+            else {
+                passed.push(word.clone())
+                if !before.is_empty() && !is_leading(before) { own.insert(word.clone(), true) }
+            }
+        }
+        before = word.clone()
+    }
+    for word in passed { if !own.contains_str(word) { called.push(word.clone()) } }
+    called
+}
+
+priv fn is_leading(word: str) -> bool {
+    match word { "return" | "else" | "case" | "goto" | "define" => true, _ => false }
+}
+
+priv fn NativeCode.tie(mut n: NativeCode, a: u64, b: u64, mut left: u64) {
+    if left == 0 || a == b || n.ties[a].contains(b) { return }
+    left -= 1
+    n.ties[a].push(b)
+}
+
+priv fn NativeCode.read(key: std.crypto.SipKey, snap: Snapshot) -> NativeCode {
+    let n = NativeCode { code: [], ties: [], outward: [], bodies: NameIndex { heads: std.SecureMap.with_key(key), entries: [] }, unread: [] }
+    let outside = NameIndex { heads: std.SecureMap.with_key(key), entries: [] }
+    let places = NameIndex { heads: std.SecureMap.with_key(key), entries: [] }
+    let others: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let texts: Vec<u64> = []
+    let plain: Vec<bool> = []
+    for i in 0..snap.files.len() {
+        let low = snap.files[i].path.lower()
+        if is_other_native(low) { n.unread.push(snap.files[i].text.clone()) }
+        if !is_c_file(low) { others.insert(base_name(snap.files[i].path), true); continue }
+        let layers = split_c(snap.files[i].text)
+        let at = n.code.len()
+        places.add(base_name(snap.files[i].path), at)
+        n.outward.push(reaches_out(layers))
+        n.ties.push([])
+        note_names(layers.code, at, mut n.bodies, mut outside)
+        n.code.push(layers.code.clone())
+        texts.push(i)
+        plain.push(low.ends_with(".c"))
+    }
+    let left = MAX_TIES
+    for at in 0..n.code.len() {
+        for line in snap.files[texts[at]].text.split("\n") {
+            let name = included(line)
+            if name.is_empty() { continue }
+            for to in places.files(name) { n.tie(at, to, mut left) }
+            if others.contains_str(name) { n.outward[at] = true }
+        }
+        let code = n.code[at].clone()
+        let i: u64 = 0
+        while i < code.len() {
+            if !is_word_byte(code.byte(i)) { i += 1; continue }
+            let word = word_from(code, i)
+            i += word.len()
+            // The value behind an `extern` name is in one of the files that use the name.
+            for from in outside.files(word) { n.tie(from, at, mut left) }
+        }
+    }
+    for at in 0..n.code.len() {
+        for word in used_names(key, n.code[at], plain[at]) {
+            for to in n.bodies.files(word) {
+                n.tie(at, to, mut left)
+                if !is_memory_word(word) { n.tie(to, at, mut left) }
+            }
+        }
+    }
+    if left == 0 { for at in 0..n.outward.len() { n.outward[at] = true } }
+    n
+}
+
+/// Whether the project has the body of this function, and nothing it is tied to goes online or starts a program.
+priv fn NativeCode.stays_inside(n: NativeCode, symbol: str) -> bool {
+    if symbol.is_empty() || n.bodies.files(symbol).is_empty() { return false }
+    for text in n.unread { if identifies(text, symbol) { return false } }
+    let work: Vec<u64> = []
+    let seen: Vec<bool> = [false for _ in 0..n.code.len()]
+    for at in 0..n.code.len() { if identifies(n.code[at], symbol) { work.push(at); seen[at] = true } }
+    let k: u64 = 0
+    while k < work.len() {
+        let at = work[k]
+        k += 1
+        if n.outward[at] { return false }
+        for text in n.unread { if n.calls_into(n.code[at], text) { return false } }
+        for to in n.ties[at] { if !seen[to] { seen[to] = true; work.push(to) } }
+    }
+    true
+}
+
+/// Whether `code` calls a function without a body in the C files whose name `text` has.
+priv fn NativeCode.calls_into(n: NativeCode, code: str, text: str) -> bool {
+    let i: u64 = 0
+    while i < code.len() {
+        if !is_word_byte(code.byte(i)) { i += 1; continue }
+        let word = word_from(code, i)
+        i += word.len()
+        if i < code.len() && code.byte(i) == '(' && !is_keyword(word) && n.bodies.files(word).is_empty() && identifies(text, word) { return true }
+    }
+    false
 }
 
 /// Learns which methods of an `extern service` keep their arguments on this computer.
-pub fn OwnNames.learn_native(mut names: OwnNames, snap: Snapshot, p: Project, owners: [u64]) {
-    let code: Vec<(u64, str)> = []
-    for i in 0..snap.files.len() {
-        let path = snap.files[i].path.clone()
-        // Other languages are not read here, so a function in one of them proves nothing.
-        if path.ends_with(".c") || path.ends_with(".h") || path.ends_with(".cpp") || path.ends_with(".m") {
-            code.push((i, split_layers(snap.files[i].text).code))
-        }
-    }
-    if code.is_empty() { return }
-    let asked: u64 = 0
+pub fn OwnNames.learn_native(mut names: OwnNames, key: std.crypto.SipKey, snap: Snapshot, p: Project, owners: [u64]) {
+    let asked: Vec<(u64, str, str)> = []
     for i in 0..p.sources.len() {
         let layers = p.sources[i].layers
         if !layers.code.contains("extern service ") { continue }
@@ -55,10 +304,11 @@ pub fn OwnNames.learn_native(mut names: OwnNames, snap: Snapshot, p: Project, ow
             if row.trim().starts_with("}") { service = "" }
             if service.is_empty() || row.split("fn ").len() != 2 { continue }
             let method = first_name(row.split("fn ")[1], 0)
-            if !any_of(".$method(", SENDS) { continue }
-            asked += 1
-            if asked > 64 { return }
-            names.learn_quiet(owners[i], "$service.$method", stays_inside(snap, code, symbol_of(row, text)))
+            if any_of(".$method(", SENDS) { asked.push((owners[i], "$service.$method", symbol_of(row, text))) }
         }
     }
+    // Past the limit nothing is learned, so no answer rests on a part of the methods.
+    if asked.is_empty() || asked.len() > 64 { return }
+    let native = NativeCode.read(key, snap)
+    for a in asked { names.learn_quiet(a.0, a.1, native.stays_inside(a.2)) }
 }

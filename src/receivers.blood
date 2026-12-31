@@ -13,7 +13,7 @@ pub struct OwnNames {
 
 pub fn OwnNames.new(key: std.crypto.SipKey) -> OwnNames { OwnNames { known: std.SecureMap.with_key(key), fields: std.SecureMap.with_key(key), quiet: std.SecureMap.with_key(key) } }
 
-priv fn word_from(s: str, at: u64) -> str {
+pub fn word_from(s: str, at: u64) -> str {
     let end = at
     while end < s.len() && is_word_byte(s.byte(end)) { end += 1 }
     s[at..end].clone()

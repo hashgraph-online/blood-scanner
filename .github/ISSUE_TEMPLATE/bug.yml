@@ -1,0 +1,23 @@
+name: Bug
+description: The scanner or the Action stops, cannot be built, or does something other than what the docs say.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got. Remove tokens and private paths from the output.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Scanner version
+      description: What `blood-scanner --version` prints, or the commit the Action is pinned to.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: For example Linux x86-64, macOS arm64 or Windows 11 x64. If you built it yourself, add the Blood version.

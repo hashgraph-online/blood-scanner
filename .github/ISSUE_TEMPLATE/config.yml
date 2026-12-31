@@ -1,1 +1,5 @@
 blank_issues_enabled: true
+contact_links:
+  - name: Security problem in the scanner
+    url: https://github.com/hashgraph-online/blood-scanner/blob/main/SECURITY.md
+    about: A way to hide harmful code from a scan, or to harm the person who scans. Please report it privately.

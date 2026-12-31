@@ -1,0 +1,26 @@
+name: Missed finding or new check
+description: The scanner does not report something it should.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: If someone could use this to hide harmful code from a scan, please follow [SECURITY.md](https://github.com/hashgraph-online/blood-scanner/blob/main/SECURITY.md) instead of opening a public issue.
+  - type: textarea
+    id: code
+    attributes:
+      label: Code
+      description: The smallest piece of code or the file that should be reported. Use made-up secrets only.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it matters
+      description: What can go wrong for someone who uses such a package.
+    validations:
+      required: true
+  - type: textarea
+    id: fine
+    attributes:
+      label: Similar code that is fine
+      description: What looks like this but should not be reported. This keeps the check from firing too often.

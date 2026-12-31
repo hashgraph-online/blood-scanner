@@ -231,6 +231,16 @@ blood pkg fetch
 blood build blood_scanner_cli.main --release -o ./blood-scanner
 ```
 
+There is no ready-made file for Windows, and CI does not test the scanner there. It has been built and used on Windows 11 x64 with Blood `0.0.28` and [LLVM](https://github.com/llvm/llvm-project/releases) 23.1.7. In PowerShell, in the cloned folder:
+
+```powershell
+$env:BLOOD_CC = "C:\Program Files\LLVM\bin\clang.exe"
+blood pkg fetch
+blood build blood_scanner_cli.main --release -o blood-scanner.exe
+```
+
+If Blood says `git executable not found`, add Git to `PATH` or set `BLOOD_GIT` to the full path of `git.exe`.
+
 ## Use
 
 ```sh
@@ -493,7 +503,9 @@ blood check --all-errors
 blood test
 ```
 
-If linking fails on macOS with the 27.x SDK, set `SDKROOT` to an older SDK or `BLOOD_CC` to a Homebrew LLVM `clang`.
+If linking fails on macOS with the 27.x SDK, set `SDKROOT` to an older SDK, `BLOOD_CC` to a Homebrew LLVM `clang`, or both.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to report a wrong finding, change a rule and send a pull request.
 
 ## License
 

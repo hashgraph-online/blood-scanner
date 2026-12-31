@@ -1,0 +1,133 @@
+/// Finds text that a shell script only shows, such as an install line in its help message.
+/// Any doubt keeps the text a command: a quote left open, a pipe, a file, or output that the
+/// script hands to a shell somewhere else.
+namespace blood_scanner
+
+/// One quoted text, from its opening quote to its closing one.
+priv struct ShownText {
+    lo: u64,
+    hi: u64,
+}
+
+priv fn is_print(line: str) -> bool { line.starts_with("echo ") || line.starts_with("printf ") }
+
+/// Output that goes to the screen or nowhere.
+priv fn without_screen(line: str) -> str {
+    let s = line.clone()
+    for harmless in [">/dev/null", "> /dev/null", "2>&1", "1>&2", ">&2"] { s = std.text.replace(s, harmless, "") }
+    s
+}
+
+/// Whether a line could run what another line prints.
+priv fn hands_on(line: str) -> bool {
+    if any_of(line, ["eval ", "<(", "<<<", "exec >", "exec 1>"]) || line.ends_with("$(") || line.ends_with("`") { return true }
+    for closing in ["}", ")", "done", "fi", "esac"] {
+        if !line.starts_with(closing) || (line.len() > closing.len() && is_word_byte(line.byte(closing.len()))) { continue }
+        if any_of(without_screen(line), ["|", ">"]) { return true }
+    }
+    let first = true
+    for part in line.split("|") {
+        let shell = false
+        let at: u64 = 0
+        for piece in part.split(" ") {
+            let word = std.text.replace(std.text.replace(piece, "\"", ""), "'", "")
+            if word.is_empty() || word == "sudo" { continue }
+            if shell && word.starts_with("-") && word.contains("c") { return true }
+            shell = word.ends_with("sh") && word != "gh"
+            if at == 0 && !first && (shell || word == "xargs") { return true }
+            at += 1
+        }
+        first = false
+    }
+    false
+}
+
+/// The script itself and the functions it defines. What they print can be passed on where they are called.
+priv fn own_commands(file: str) -> Vec<str> {
+    let names: Vec<str> = ["$$0"]
+    for line in file.split("\n") {
+        let t = std.text.replace(line.trim(), "function ", "")
+        let end: u64 = 0
+        while end < t.len() && (is_word_byte(t.byte(end)) || t.byte(end) == '-') { end += 1 }
+        let rest = t[end..].trim()
+        if end > 0 && (rest.starts_with("()") || rest.starts_with("( )") || line.trim().starts_with("function ")) { names.push(t[..end].clone()) }
+    }
+    names
+}
+
+/// Whether a line calls one of these and does something with the output. `prints` is for a line that
+/// prints itself, where a pipe can be part of the text.
+priv fn passes_on(line: str, names: [str], prints: bool) -> bool {
+    let caught = any_of(line, ["$(", "`"])
+    let sent = !prints && any_of(std.text.replace(without_screen(line), "||", ""), ["|", ">"])
+    (caught || sent) && any_of(line, names)
+}
+
+/// Every quoted text that `echo` or `printf` puts on the screen, in order.
+priv fn shown_texts(file: str) -> Vec<ShownText> {
+    let out: Vec<ShownText> = []
+    let names = own_commands(file)
+    let quote: u8 = 0
+    let start: u64 = 0
+    for line in file.split("\n") {
+        let end = start + line.len()
+        let t = line.trim()
+        let prints = quote == 0 && is_print(t)
+        if !t.starts_with("#") && (passes_on(t, names, prints) || (!prints && hands_on(t))) { return [] }
+        let found: Vec<ShownText> = []
+        let plain = true
+        let lo: u64 = 0
+        let i = start
+        while i < end {
+            let b = file.byte(i)
+            let next = if i + 1 < end { file.byte(i + 1) } else { 0u8 }
+            if b == 92 && quote != 39 {
+                if i + 1 == end { plain = false }
+                i += 2
+                continue
+            }
+            // The shell runs a command inside double quotes as well.
+            if quote != 39 && (b == '`' || (b == '$' && next == '(')) { plain = false }
+            if quote != 0 {
+                if b == quote {
+                    found.push(ShownText { lo, hi: i })
+                    quote = 0
+                }
+            } else if b == 34 || b == 39 {
+                // `$'...'` has its own escapes.
+                if b == 39 && i > start && file.byte(i - 1) == '$' { return [] }
+                quote = b
+                lo = i
+            } else if b == '#' && (i == start || file.byte(i - 1) == ' ' || file.byte(i - 1) == 9) {
+                break
+            } else if b == '|' || b == '<' {
+                plain = false
+            } else if b == '>' {
+                if next != '&' || i + 2 >= end || file.byte(i + 2) != '2' { plain = false }
+                i += 2
+            } else if b == '&' {
+                if next != '&' { plain = false }
+                i += 1
+            }
+            i += 1
+        }
+        if prints && plain && quote == 0 {
+            for text in found { out.push(ShownText { lo: text.lo, hi: text.hi }) }
+        }
+        start = end + 1
+    }
+    out
+}
+
+/// The places in a shell script where a match is only shown. Other kinds of file give none.
+pub fn shown_matches(path: str, file: str, hits: [(u64, u64)]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !path.ends_with(".sh") && !path.ends_with(".bash") && !path.ends_with(".zsh") { return out }
+    let texts = shown_texts(file)
+    let k: u64 = 0
+    for h in hits {
+        while k < texts.len() && texts[k].hi < h.1 { k += 1 }
+        if k < texts.len() && texts[k].lo < h.0 { out.push(h.0) }
+    }
+    out
+}

@@ -1,0 +1,64 @@
+/// Calls into the project's own C code. A method there can be named like one that sends, while
+/// the C file next to it says what it does.
+namespace blood_scanner
+
+/// The name a declaration line gives its C function, or "". The code layer has the quotes and the
+/// text layer has what stands between them, at the same places.
+priv fn symbol_of(code: str, text: str) -> str {
+    let at = try { code.find("= \"")? } catch { _ => return "" }
+    let end = try { code.find_from("\"", at + 3)? } catch { _ => return "" }
+    text[at + 3..end].trim().clone()
+}
+
+/// Whether a C file of the project holds this function and no such file goes online or starts a program.
+priv fn stays_inside(snap: Snapshot, code: [(u64, str)], symbol: str) -> bool {
+    if symbol.is_empty() { return false }
+    let held = false
+    for c in code {
+        if !identifies(c.1, symbol) { continue }
+        if reaches_out(c.1) { return false }
+        if !snap.files[c.0].path.ends_with(".h") { held = true }
+    }
+    held
+}
+
+priv fn reaches_out(code: str) -> bool {
+    any_of(code.lower(), [
+        "socket", "connect", "getaddrinfo", "sendto", "sendmsg", "curl", "winhttp", "wininet", "internetopen", "urlsession",
+        "urlconnection", "cfstream", "nw_", "wsa", "syscall", "system(", "popen", "execv", "execl", "posix_spawn",
+        "createprocess", "shellexecute",
+    ])
+}
+
+/// Learns which methods of an `extern service` keep their arguments on this computer.
+pub fn OwnNames.learn_native(mut names: OwnNames, snap: Snapshot, p: Project, owners: [u64]) {
+    let code: Vec<(u64, str)> = []
+    for i in 0..snap.files.len() {
+        let path = snap.files[i].path.clone()
+        // Other languages are not read here, so a function in one of them proves nothing.
+        if path.ends_with(".c") || path.ends_with(".h") || path.ends_with(".cpp") || path.ends_with(".m") {
+            code.push((i, split_layers(snap.files[i].text).code))
+        }
+    }
+    if code.is_empty() { return }
+    let asked: u64 = 0
+    for i in 0..p.sources.len() {
+        let layers = p.sources[i].layers
+        if !layers.code.contains("extern service ") { continue }
+        let service = ""
+        let start: u64 = 0
+        for row in layers.code.split("\n") {
+            let text = layers.text[start..start + row.len()].clone()
+            start += row.len() + 1
+            let parts = row.split("extern service ")
+            if parts.len() == 2 { service = first_name(parts[1], 0); continue }
+            if row.trim().starts_with("}") { service = "" }
+            if service.is_empty() || row.split("fn ").len() != 2 { continue }
+            let method = first_name(row.split("fn ")[1], 0)
+            if !any_of(".$method(", SENDS) { continue }
+            asked += 1
+            if asked > 64 { return }
+            names.learn_quiet(owners[i], "$service.$method", stays_inside(snap, code, symbol_of(row, text)))
+        }
+    }
+}

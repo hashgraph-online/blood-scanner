@@ -241,6 +241,6 @@ pub fn inspect_behavior(mut snap: Snapshot, p: Project) -> Vec<Behavior> {
             if s.contains("toolchain:") && old_pin(s) { observed(mut facts, "compiler-notice", path, line, false) }
         }
     }
-    if !trace_values(snap.map_key(), p, mut facts) { snap.gap(.BehaviorLimit, ".") }
+    if !trace_values(snap.map_key(), snap, p, mut facts) { snap.gap(.BehaviorLimit, ".") }
     facts
 }

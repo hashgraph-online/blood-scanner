@@ -46,10 +46,9 @@ priv fn harmless(file: str, at: u64) -> u64 {
     0
 }
 
-/// The line of `file` around `at`.
-priv fn line_around(file: str, at: u64) -> str {
-    let (lo, hi) = (at, at)
-    while lo > 0 && file.byte(lo - 1) != 10 { lo -= 1 }
+/// The rest of the line at `at`.
+priv fn line_from(file: str, lo: u64) -> str {
+    let hi = lo
     while hi < file.len() && file.byte(hi) != 10 { hi += 1 }
     file[lo..hi].clone()
 }
@@ -63,6 +62,20 @@ priv fn prints_at(file: str, at: u64) -> bool {
 /// Whether a command can start right after this byte.
 priv fn is_gap(b: u8) -> bool { b == ' ' || b == 9 || b == 10 || b == ';' || b == '&' || b == '|' || b == '(' || b == '{' || b == 34 || b == 39 }
 
+/// Whether the word at `at` is a command: it stands first, or behind a word that takes a command.
+priv fn is_command(file: str, at: u64) -> bool {
+    let i = at
+    while i > 0 && (file.byte(i - 1) == ' ' || file.byte(i - 1) == 9 || file.byte(i - 1) == 34) { i -= 1 }
+    if i == 0 { return true }
+    let b = file.byte(i - 1)
+    if b == 10 || b == ';' || b == '&' || b == '|' || b == '(' || b == '{' || b == '!' { return true }
+    let end = i
+    while i > 0 && end - i < 12 && is_word_byte(file.byte(i - 1)) { i -= 1 }
+    // `A=1 $f` runs `$f`.
+    if i > 0 && file.byte(i - 1) == '=' { return true }
+    match file[i..end].clone() { "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "time" | "command" | "builtin" | "exec" | "env" => true, _ => false }
+}
+
 /// Every quoted text that `echo` or `printf` puts on the screen, in order, or none if in doubt.
 priv fn shown_texts(file: str) -> Vec<ShownText> {
     let names = own_commands(file)
@@ -74,9 +87,13 @@ priv fn shown_texts(file: str) -> Vec<ShownText> {
     let captures: u64 = 0
     let (fresh, prints, plain, bar) = (true, false, true, false)
     let lo: u64 = 0
+    // The line that was last looked through for a capture ends here.
+    let checked: u64 = 0
+    let line_start: u64 = 0
     let i: u64 = 0
     while i < file.len() {
         let b = file.byte(i)
+        if i > 0 && file.byte(i - 1) == 10 { line_start = i }
         let next = if i + 1 < file.len() { file.byte(i + 1) } else { 10u8 }
         let top = if open.is_empty() { 0u8 } else { open[open.len() - 1] }
         if fresh && open.is_empty() && b != ' ' && b != 9 && b != 10 {
@@ -92,7 +109,7 @@ priv fn shown_texts(file: str) -> Vec<ShownText> {
                 if word == "alias" || word == "coproc" || word == "eval" || word == "source" { return [] }
             }
             // `. file` reads another script.
-            if b == '.' && (next == ' ' || next == 9) && (i == 0 || is_gap(file.byte(i - 1))) { return [] }
+            if b == '.' && (next == ' ' || next == 9 || next == 34 || next == 39) && (i == 0 || is_gap(file.byte(i - 1))) { return [] }
         }
         if quoted {
             // A command in a text, as `eval` and `trap` take it.
@@ -107,10 +124,14 @@ priv fn shown_texts(file: str) -> Vec<ShownText> {
         }
         if b == 92 {
             if next == 10 || next == 13 { return [] }
+            // `\eval` and `\. file` are the commands themselves.
+            if top != 34 && (is_word_byte(next) || next == '.') { return [] }
             i += 2
             continue
         }
         if b == '`' { return [] }
+        // A captured command behind a variable can be a function of this script.
+        if b == '$' && captures > 0 && is_command(file, i) { return [] }
         if b == '$' && next == '{' {
             let end = file.find_from("}", i) catch { _ => return [] }
             if any_of(file[i..end], ["(", ")", "\"", "'", "`", "\n", "\\"]) { return [] }
@@ -118,9 +139,11 @@ priv fn shown_texts(file: str) -> Vec<ShownText> {
             continue
         }
         if b == '$' && next == '(' {
-            let line = line_around(file, i)
-            let inside = std.text.replace(file[i + 2..std.num.min(i + 8, file.len())].clone(), "\"", "")
-            if inside.trim().starts_with("$$") || line.contains("case ") || any_of(line, names) { return [] }
+            if checked <= i {
+                let line = line_from(file, line_start)
+                if line.contains("case ") || any_of(line, names) { return [] }
+                checked = line_start + line.len() + 1
+            }
             open.push(CAPTURE)
             captures += 1
             plain = false
@@ -138,6 +161,8 @@ priv fn shown_texts(file: str) -> Vec<ShownText> {
             prints = false
             fresh = true
         } else if b == 34 || b == 39 {
+            // `ev"al"` is one word.
+            if !prints && i > 0 && is_word_byte(file.byte(i - 1)) { return [] }
             open.push(b)
             lo = i
         } else if b == '#' && (i == 0 || file.byte(i - 1) == ' ' || file.byte(i - 1) == 9 || file.byte(i - 1) == 10 || file.byte(i - 1) == ';') {
@@ -181,17 +206,97 @@ priv fn shown_texts(file: str) -> Vec<ShownText> {
     out
 }
 
-/// Whether another file of the project names this script and could pass its output on.
+/// The words of a line that can be a path.
+priv fn path_words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..line.len() + 1 {
+        let b = if i < line.len() { line.byte(i) } else { ' ' }
+        if b == ' ' || b == 9 || b == 13 || b == 34 || b == 39 || b == ';' || b == '&' || b == '|' || b == '(' || b == ')' || b == '<' || b == '>' || b == '=' || b == '`' {
+            if start < i { out.push(line[start..i].clone()) }
+            start = i + 1
+        }
+    }
+    out
+}
+
+/// Whether a line names the script, or has a pattern such as `./help*.sh` that could.
+priv fn names_script(line: str, name: str, code: bool) -> bool {
+    if line.contains(name) { return true }
+    if code && !line.contains("*.") { return false }
+    if !any_of(line, ["*", "?", "[", "{"]) { return false }
+    for word in path_words(line) {
+        let last = base_name(word)
+        if last == "*" && !code { return true }
+        let (first, end) = (last.len(), 0u64)
+        for i in 0..last.len() {
+            let b = last.byte(i)
+            if b == '*' || b == '?' || b == '[' || b == '{' || b == ']' || b == '}' {
+                if first == last.len() { first = i }
+                end = i + 1
+            }
+        }
+        if end == 0 || (first == 0 && end == last.len()) { continue }
+        if name.starts_with(last[..first]) && name.ends_with(last[end..]) { return true }
+    }
+    false
+}
+
+/// Whether a line of a workflow starts a new key or entry, which ends the script above it.
+priv fn is_yaml_key(line: str) -> bool {
+    let t = line.trim()
+    t.starts_with("- ") || (t.ends_with(":") && !t.contains(" ")) || (t.contains(": ") && !t.split(": ")[0].contains(" "))
+}
+
+priv fn indent_of(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) == ' ' { n += 1 }
+    n
+}
+
+/// Whether what the command on line `at` prints can go somewhere else than the screen: by that line,
+/// or by a capture, group, function or loop around it that closes further down.
+priv fn passes_on(lines: [str], at: u64, yaml: bool) -> bool {
+    let line = lines[at]
+    if any_of(line, ["|", ">", "$$(", "`", "<(", "for "]) || line.trim().ends_with("\\") { return true }
+    let depth: u64 = 0
+    for k in at..lines.len() {
+        let row = lines[k]
+        if yaml && k > at && !row.trim().is_empty() && indent_of(row) < indent_of(line) && is_yaml_key(row) { return false }
+        for i in 0..row.len() {
+            let b = row.byte(i)
+            if b == '(' || b == '{' { depth += 1 }
+            if b == ')' || b == '}' {
+                if depth == 0 { return true }
+                depth -= 1
+            }
+        }
+        let t = row.trim()
+        if (t.starts_with("done") || t.starts_with("fi") || t.starts_with("esac")) && any_of(t, ["|", ">", "\\"]) { return true }
+    }
+    false
+}
+
+/// Whether another file of the project uses this script and could pass its output on.
 priv fn used_elsewhere(snap: Snapshot, path: str) -> bool {
     let name = base_name(path)
     for f in snap.files {
-        if f.path == path || !f.text.contains(name) { continue }
-        if !is_script_file(f.path) && !f.path.ends_with(".blood") && base_name(f.path).contains(".") { continue }
-        for line in f.text.split("\n") {
-            if !line.contains(name) { continue }
-            if any_of(line, ["|", ">", "$$(", "`", "<("]) || line.trim().ends_with("\\") { return true }
+        if f.path == path { continue }
+        let code = f.path.ends_with(".blood")
+        if !is_script_file(f.path) && !code && base_name(f.path).contains(".") { continue }
+        if !names_script(f.text, name, code) { continue }
+        let lines = f.text.split("\n")
+        let yaml = f.path.ends_with(".yml") || f.path.ends_with(".yaml")
+        let uses: u64 = 0
+        for at in 0..lines.len() {
+            // Everything the file prints from here on goes elsewhere.
+            if lines[at].trim().starts_with("exec ") && lines[at].contains(">") { return true }
+            if !names_script(lines[at], name, code) { continue }
+            // Each use is followed to the end of the file, so a file with very many is not read further.
+            uses += 1
+            if uses > 100 || passes_on(lines, at, yaml) { return true }
             // A variable that holds the name can be used anywhere.
-            for word in line.split(" ") { if word.contains(name) && word.contains("=") { return true } }
+            for word in lines[at].split(" ") { if word.contains("=") && names_script(word, name, code) { return true } }
         }
     }
     false

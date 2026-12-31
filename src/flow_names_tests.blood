@@ -172,7 +172,8 @@ test "an arrow binds the names in front of it, not those behind it" {
     let used = "$pool\nlet w = open(1) catch { Fault { text } => { stop(b); return text } }\nb.ch.send(all)\n}"
     let r = scan([("src/demo.blood", "namespace demo\nfn other(fd: Fd) { std.sys.Net.send(fd, hello) }\n$used\n")])?
     assert r.behaviors.is_empty()
-    for bound in ["each { b => b.ch.send(all) }", "each { mut b => b.ch.send(all) }", "match found { .Some(b) => { b.ch.send(all) } }", "each { b => each { c => b.ch.send(all) } }"] {
+    for bound in ["each { b => b.ch.send(all) }", "each { mut b => b.ch.send(all) }", "match found { .Some(b) => { b.ch.send(all) } }", "each { b => each { c => b.ch.send(all) } }",
+        "let v = open(1) catch { _ => { let (b, y) = pair\nb.ch.send(all)\n} }", "let v = open(1) catch { _ => { for (b, y) in pairs { b.ch.send(all) } } }"] {
         expect_behavior(scan([("src/demo.blood", "namespace demo\n$pool\n$bound\n}\n")])?, "environment", true)
     }
 }

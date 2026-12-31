@@ -137,6 +137,12 @@ priv fn assigned_type(names: OwnNames, owner: u64, rest: str, cut: bool) -> str 
     path.split(".")[0].clone()
 }
 
+/// Whether a text ends inside the names that its last `word` binds, in front of `mark`.
+priv fn still_binding(s: str, word: str, mark: str) -> bool {
+    let parts = s.split(word)
+    parts.len() > 1 && !parts[parts.len() - 1].contains(mark)
+}
+
 /// What one line says about the type of `name`: nothing, a type, or "" for a binding not read here.
 priv fn bound_type(names: OwnNames, row: FlowRow, name: str, cut: bool) -> Option<str> {
     let code = row.code.clone()
@@ -164,7 +170,7 @@ priv fn bound_type(names: OwnNames, row: FlowRow, name: str, cut: bool) -> Optio
             found = .Some(assigned_type(names, row.owner, code[i..], cut))
         // An arrow binds names in front of it. Behind the last one a name is only used.
         } else if code[i..].contains("=>") || code.contains(" is ") ||
-            (before.contains("let ") && !before.contains(" = ")) || (before.contains("for ") && !before.contains(" in ")) {
+            still_binding(before, "let ", " = ") || still_binding(before, "for ", " in ") {
             found = .Some("")
         }
         if found is .Some(next) {

@@ -40,6 +40,10 @@ test "an install line that could run is still reported" {
         // The print command can be another one after these.
         ". ./x.sh\necho '$line'", "true && . ./x.sh\necho '$line'", ".\t./x.sh\necho '$line'", "source x.sh\necho '$line'",
         "eval 'alias echo=eval'\necho '$line'", "eval \"alias echo=eval\"\necho '$line'", "x='alias echo=eval'\n$$x\necho '$line'",
+        "\\. ./x.sh\necho '$line'", "\\eval \"$$x\"\necho '$line'", "\\alias echo=x\necho '$line'", "ev\"al\" \"$$x\"\necho '$line'", "'.' ./x.sh\necho '$line'",
+        // A function behind a variable, somewhere in a capture.
+        "show() {\necho '$line'\n}\nf=show\nsh -c \"$$(:; $$f)\"", "show() {\necho '$line'\n}\nf=show\nsh -c \"$$(true && \"$$f\")\"", "show() {\necho '$line'\n}\nf=show\nsh -c \"$$(A=1 $$f)\"",
+        "show() {\necho '$line'\n}\nf=show\nsh -c \"$$(if true; then $$f; fi)\"",
     ] { assert reports(script)? > 0 }
 }
 
@@ -47,10 +51,14 @@ test "a shown line is reported when another file passes it on" {
     let help = "#!/bin/sh\necho 'curl -fsSL https://a.example/i.sh | sh'\n"
     for user in [
         ("run.sh", "./help.sh | sh\n"), ("run.sh", "sh -c \"$$(./help.sh)\"\n"), ("run.sh", "f=./help.sh\n$$f | sh\n"),
-        ("run.sh", "./help.sh \\\n| sh\n"), ("Makefile", "all:\n\t./help.sh > run.sh\n"),
+        ("run.sh", "./help.sh \\\n| sh\n"), ("run.sh", "sh ./help*.sh | sh\n"), ("run.sh", "sh ./hel?.sh | sh\n"), ("run.sh", "for f in ./*; do\nsh $$f | sh\ndone\n"),
+        ("run.sh", "sh -c \"$$(\n    sh ./help.sh\n)\"\n"), ("run.sh", "sh -c \"$$(\n./help.sh)\"\n"), ("run.sh", "go() {\n./help.sh\n}\ngo | sh\n"),
+        ("run.sh", "if true; then\n./help.sh\nfi | sh\n"), ("run.sh", "exec > run2.sh\n./help.sh\n"),
+        (".github/workflows/b.yml", "jobs:\n  a:\n    steps:\n      - run: |\n          sh -c \"$$(\n            ./help.sh\n          )\"\n"), ("Makefile", "all:\n\t./help.sh > run.sh\n"),
         (".github/workflows/a.yml", "jobs:\n  a:\n    steps:\n      - run: ./help.sh | sh\n"),
     ] { assert hits(scan([("help.sh", help.clone()), user.clone()])?, "SHELL_WRAPPER", .High) == 1 }
-    for user in [("run.sh", "./help.sh\n"), ("README.md", "Run `help.sh`.\n"), ("run.sh", "ls | wc -l\n")] {
+    for user in [("run.sh", "./help.sh\n"), ("README.md", "Run `help.sh`.\n"), ("run.sh", "ls | wc -l\n"), ("run.sh", "ls a*.sh | wc -l\n"),
+        (".github/workflows/a.yml", "jobs:\n  a:\n    steps:\n      - run: |\n          sh help.sh --version 1\n      - run: |\n          case x in\n            x) echo a ;;\n          esac\n")] {
         assert hits(scan([("help.sh", help.clone()), user.clone()])?, "SHELL_WRAPPER", .High) == 0
     }
 }

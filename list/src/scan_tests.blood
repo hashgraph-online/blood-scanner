@@ -189,10 +189,14 @@ test "the comment offers the workflow once and only when it is exact" {
     assert in_query("a b/é&=\n") == "a%20b%2F%C3%A9%26%3D%0A"
 }
 
-test "the comment ends with the steps after the merge" {
+test "the next steps are directly below the result" {
     let said = scan_comment(pull_of([scanned()?], 0), WORKFLOW, RUN)
     assert said.contains("https://hol.org/guard/blood?repository=example/one&utm_source=github&utm_medium=pr_comment&utm_campaign=agent_handoff&utm_content=pr_open")
     assert said.contains("**After the merge**") && said.contains("pass this to your user")
+    let steps_at = try { said.find("pass this to your user")? } catch { _ => 0 }
+    let result_at = try { said.find("The score is advice for reviewers")? } catch { _ => 0 }
+    let scanner_at = try { said.find("Run the scan yourself")? } catch { _ => 0 }
+    assert result_at > 0 && steps_at > result_at && scanner_at > steps_at
     let none = scan_comment(pull_of([], 0), WORKFLOW, RUN)
     assert !none.contains("pass this to your user") && !none.contains("Add the scanner")
 }

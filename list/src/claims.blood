@@ -110,13 +110,62 @@ pub fn announcement_text(body: str, now: str) -> Option<str> fails { Unread } {
     current
 }
 
-/// The words of the comment.
-pub fn claim_body(author: str, targets: Vec<Target>, announcement: str) -> str {
+/// Where HOL says whether a project has a verified owner.
+pub const CLAIM_STATUS: str = "https://hol.org/api/claims/status"
+const STATUS_SECONDS: u64 = 15
+
+/// A project with a verified owner, and its page on HOL.
+pub struct ClaimedProject { pub target: Target, pub page: str }
+
+/// The path of a Blood listing: `/registry/blood-lang/name`, and nothing that could leave it.
+priv fn is_listing_path(s: str) -> bool {
+    let start = "/registry/blood-lang/"
+    if !s.starts_with(start) || s.len() == start.len() || s.len() > 200 { return false }
+    for i in start.len()..s.len() {
+        let b = s.byte(i)
+        if !(std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b) || b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+/// Reads the answer for one project. `None` when it has no verified owner, or when the answer is
+/// about another project or makes no sense. The claim link is the safe thing to send then.
+pub fn claimed_in(answer: str, t: Target) -> Option<ClaimedProject> {
+    let v = try { std.json.Value.parse(answer)? } catch { _ => return .None }
+    if std.text.lower(text_at(v, "repository") ?? "") != std.text.lower("${t.owner}/${t.repo}") { return .None }
+    if !(value_at(v, "claimed") is std.json.Value.Bool(true)) { return .None }
+    let page = text_at(v, "listing") ?? ""
+    .Some(ClaimedProject { target: t.clone(), page: if is_listing_path(page) { "https://hol.org$page" } else { listing_link(t) } })
+}
+
+/// Asks HOL about one project. It sends the public name of the repository and no token.
+priv fn ask_claimed(t: Target) -> Option<ClaimedProject> needs { std.sys.Process, std.sys.Env } {
+    let name = "${t.owner}/${t.repo}"
+    if !is_repository(name) { return .None }
+    let cmd = std.sys.command("curl")
+    cmd.args = ["--disable", "--silent", "--fail", "--globoff", "--proto", "=https", "--max-time", "$STATUS_SECONDS", "--max-filesize", "10000", "--url", "$CLAIM_STATUS?catalog=blood&repository=$name"]
+    cmd.cwd = "/"
+    cmd.env = Option.Some(["PATH=${env_text("PATH")}", "HOME=/nonexistent", "LC_ALL=C"])
+    cmd.timeout_ns = (STATUS_SECONDS + 5) * 1_000_000_000
+    let ran = try { std.sys.Process.run_status(cmd)? } catch { _ => return .None }
+    if ran.timed_out || !(ran.status is .Code { code: 0 }) { return .None }
+    claimed_in(ran.stdout, t)
+}
+
+/// The words of the comment. `targets` still need an owner, `claimed` have one. The order is:
+/// the project is live, the claim, the announcement. Without anything to claim, one line is enough.
+pub fn claim_body(author: str, targets: Vec<Target>, claimed: Vec<ClaimedProject>, announcement: str) -> str {
     let out = "$CLAIM_MARKER\n"
-    let what = if targets.len() == 1 { "your Blood project has been merged and is now on awesome-blood! It appears" } else { "your Blood projects have been merged and are now on awesome-blood! They appear" }
-    out.push("🎉 Congrats @$author, $what in the [HOL Blood registry]($REGISTRY_PAGE) within a few minutes.\n\n")
-    for t in targets { out.push("- [Open the page of `${t.owner}/${t.repo}`](${listing_link(t)})\n") }
-    out.push("\n")
+    for c in claimed {
+        let whose = if std.text.lower(c.target.owner) == std.text.lower(author) { "your" } else { "its" }
+        out.push("🎉 **`${c.target.owner}/${c.target.repo}` is live**, and $whose claim is active. [See the listing](${c.page}) · [Open your project page](${claim_link(c.target)})\n\n")
+    }
+    if targets.is_empty() { return out }
+    let names: Vec<str> = []
+    for t in targets { names.push("[`${t.owner}/${t.repo}`](${listing_link(t)})") }
+    let are = if targets.len() == 1 { "is" } else { "are" }
+    let them = if targets.len() == 1 { "it" } else { "them" }
+    out.push("🎉 **${std.text.join(names, ", ")} $are on the list**, and on [HOL]($REGISTRY_PAGE) within a few minutes. Thank you for adding $them, @$author!\n\n")
     let named: Vec<str> = [std.text.lower(author)]
     for t in targets {
         let owner = std.text.lower(t.owner)
@@ -125,17 +174,9 @@ pub fn claim_body(author: str, targets: Vec<Target>, announcement: str) -> str {
         out.push("@${t.owner}: this pull request listed your repository. If you maintain it, you can claim it with the link below.\n\n")
     }
     out.push("## Claim your project\n\n")
-    out.push("As the maintainer, you can verify ownership to unlock:\n\n")
-    out.push("- **Owner-verified badge** on the HOL listing and for your README\n")
-    out.push("- **Your own listing page**: add images and editors, and see visitor numbers\n")
-    out.push("- **Pull requests from HOL**: ask for one that adds the scan badge to your README, or one that adds Blood Scanner to your GitHub Actions. You review and merge them\n")
-    out.push("- **Launches and posts**: launch the project on HOL and write about it in the blog studio\n\n")
-    out.push("### How to claim\n\n")
-    for t in targets { out.push("- [Verify ownership of `${t.owner}/${t.repo}`](${claim_link(t)})\n") }
-    out.push("\nOpen your link and choose **\"Sign in with GitHub\"**, using the GitHub account that maintains the repository. HOL requests only `read:user` and `user:email`. It does not request write access to your repositories.\n\n")
-    if !announcement.is_empty() { out.push("---\n\n$announcement\n\n---\n\n") }
-    out.push("A claim is free. It says who maintains the project and does not change its scan result. Already claimed it? The same link shows what you can set up next.\n\n")
-    out.push("If you have any questions, feel free to ask here or reach out at support@hol.org.\n")
+    out.push("You get the verified owner badge, the page for your project, and a badge for your README that shows the latest scan. It is free, takes about 30 seconds with GitHub, and needs no write access.\n\n")
+    for t in targets { out.push("**[Claim `${t.owner}/${t.repo}`](${claim_link(t)})**\n\n") }
+    if !announcement.is_empty() { out.push("---\n\n$announcement\n") }
     out
 }
 
@@ -163,7 +204,12 @@ priv fn notify_one(repository: str, p: MergedPull, listed: Vec<Target>, announce
         say("Skipped PR #${p.number}: it added no GitHub project that is on the list")
         return
     }
-    put_comment(repository, p.number, CLAIM_MARKER, "claim", claim_body(p.author, targets, announcement), false, dry_run)?
+    let open: Vec<Target> = []
+    let claimed: Vec<ClaimedProject> = []
+    for t in targets {
+        if ask_claimed(t) is .Some(c) { claimed.push(c) } else { open.push(t.clone()) }
+    }
+    put_comment(repository, p.number, CLAIM_MARKER, "claim", claim_body(p.author, open, claimed, announcement), false, dry_run)?
 }
 
 /// `YYYY-MM-DD`.

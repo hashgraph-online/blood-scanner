@@ -168,6 +168,8 @@ pub fn scan_comment(p: PullScan, workflow: str, run_url: str) -> str {
         out.push("\nThe score is advice for reviewers and does not decide whether a project is listed.\n\n")
     }
     if p.left_out > 0 { out.push("${p.left_out} more project(s) were not scanned. One pull request gets at most $MAX_PULL_SCANS scans.\n\n") }
+    // Directly below the result, where people still read.
+    if !p.projects.is_empty() { out.push(next_steps(p)) }
     let scanned: Vec<ProjectScan> = []
     let cut: u64 = 0
     for row in p.projects {
@@ -179,7 +181,6 @@ pub fn scan_comment(p: PullScan, workflow: str, run_url: str) -> str {
     }
     if cut > 0 { out.push("The findings of $cut more project(s) do not fit here. Run the scanner on them to see the list.\n\n") }
     if !scanned.is_empty() { out.push(scanner_steps(scanned, workflow)) }
-    if !p.projects.is_empty() { out.push(next_steps(p)) }
     out.push("---\n\n<sub>The scan reads files as text and never runs them. This check passes when every project was scanned completely. ")
     out.push("[Scanner guide]($GUIDE_PAGE) · [What each check means]($RULES_PAGE) · [Workflow run]($run_url)</sub>")
     out

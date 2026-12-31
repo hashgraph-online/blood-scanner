@@ -7,15 +7,26 @@ fn merged_json(number: u64, login: str, kind: str, at: str) -> str {
 
 const MERGED: str = "\"2026-12-24T19:20:00Z\""
 
+fn status_json(name: str, claimed: str, listing: str) -> str { "{\"repository\":\"$name\",\"claimed\":$claimed,\"listing\":$listing}" }
+
 /// `how` names what is unusual about this GitHub.
 layer FakeMerges(how: str): std.sys.Process {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         let bad = std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "gh: Not Found (HTTP 404)" }
+        if cmd.program == "curl" {
+            // The claim status of the one project here. Every other answer is a failed call.
+            if has(how, "claimed") && cmd.args[cmd.args.len() - 1] == "https://hol.org/api/claims/status?catalog=blood&repository=Example/Alpha" {
+                return std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: status_json("Example/Alpha", "true", "\"/registry/blood-lang/alpha\""), stderr: "" }
+            }
+            return bad
+        }
         if cmd.program != "gh" || cmd.args.len() < 4 { return bad }
         let path = cmd.args[3].clone()
         let files = "[{\"filename\":\"blood.json\"},{\"filename\":\"README.md\",\"patch\":\"@@ -1 +1,2 @@\\n - [Old](https://github.com/x/old) - Kept.\\n+- [Alpha](https://github.com/Example/Alpha) - A tool.\"}]"
         let body = if cmd.args[2] == "POST" {
             if path != "/repos/owner/list/issues/7/comments" || has(how, "readonly") { return bad }
+            let body = cmd.args[cmd.args.len() - 1].clone()
+            if has(how, "claimed") != body.contains("claim is active") || has(how, "claimed") == body.contains("## Claim your project") { return bad }
             "{}"
         } else if path.starts_with("/repos/owner/list/pulls?state=closed") {
             "[${merged_json(9, "Person", "User", "null")},${merged_json(8, "Other", "User", MERGED)},${merged_json(7, "Person", "User", MERGED)},${merged_json(6, "kantorcodes", "User", MERGED)},${merged_json(5, "Person", "User", "\"2026-12-01T00:00:00Z\"")}]"
@@ -97,18 +108,45 @@ test "only projects that a change adds count" {
     assert found.len() == 1 && found[0].repo == "new"
 }
 
+fn projects(names: [str]) -> Vec<Target> {
+    let urls: Vec<str> = []
+    for n in names { urls.push("https://github.com/$n") }
+    scan_targets(urls)
+}
+
 test "the notice links the project and speaks to its owner" {
-    let mine = claim_body("Acme", scan_targets(["https://github.com/acme/tool"]), "")
-    assert mine.starts_with("$CLAIM_MARKER\n") && mine.contains("Congrats @Acme, your Blood project has been merged") && mine.contains("It appears in the [HOL Blood registry]")
-    assert mine.contains("https://hol.org/guard/blood?repository=acme/tool&utm_source=github&utm_medium=pr_comment")
+    let mine = claim_body("Acme", projects(["acme/tool"]), [], "")
+    assert mine.starts_with("$CLAIM_MARKER\n🎉 **[`acme/tool`](") && mine.contains("is on the list**") && mine.contains("@Acme!")
+    assert mine.contains("**[Claim `acme/tool`](https://hol.org/guard/blood?repository=acme/tool&utm_source=github&utm_medium=pr_comment")
     assert mine.contains("https://hol.org/registry/blood-lang/repository/acme/tool?utm_source=github&utm_medium=pr_comment")
-    assert mine.contains("scan badge") && mine.contains("does not change its scan result")
-    let claim_at = try { mine.find("/guard/blood?")? } catch { _ => 0 }
-    assert claim_at > 0 && !mine.contains("HOL Gold") && !mine.contains("7 days")
-    assert !mine.contains("@acme: this")
-    let both = claim_body("Person", scan_targets(["https://github.com/acme/tool", "https://github.com/acme/two"]), "")
-    assert both.contains("your Blood projects have been merged") && both.contains("They appear in the [HOL Blood registry]") && both.contains("@acme: this pull request listed your repository")
-    assert both.contains("`acme/two`")
+    assert mine.contains("30 seconds") && !mine.contains("claim is active") && !mine.contains("@acme: this")
+    let both = claim_body("Person", projects(["acme/tool", "acme/two"]), [], "")
+    assert both.contains("are on the list**") && both.contains("@acme: this pull request listed your repository")
+    assert both.contains("**[Claim `acme/two`](")
+}
+
+test "a claimed project is not asked for again" {
+    let two = projects(["acme/tool", "acme/two"])
+    let .Some(done) = claimed_in(status_json("Acme/Tool", "true", "\"/registry/blood-lang/tool\""), two[0]) else { assert false; return }
+    let quiet = claim_body("Acme", [], [done.clone()], "**Event:** join us")
+    assert quiet.contains("**`acme/tool` is live**, and your claim is active. [See the listing](https://hol.org/registry/blood-lang/tool)")
+    assert !quiet.contains("## Claim") && !quiet.contains("Event") && !quiet.contains("@")
+    assert claim_body("Person", [], [done.clone()], "").contains("and its claim is active")
+    let mixed = claim_body("Acme", [two[1].clone()], [done], "")
+    assert mixed.contains("claim is active") && mixed.contains("**[Claim `acme/two`](") && !mixed.contains("**[Claim `acme/tool`](")
+    let (code, said) = noticed("claimed", ["--pr-number", "7"])
+    assert code == 0 && said.contains("Created claim comment for PR #7")
+}
+
+test "an unclear claim status keeps the claim link" {
+    let t = projects(["acme/tool"])[0].clone()
+    for bad in ["", "[]", "{}", status_json("acme/other", "true", "null"), status_json("acme/tool", "false", "null"), status_json("acme/tool", "\"true\"", "null")] {
+        assert claimed_in(bad, t) is .None
+    }
+    for page in ["null", "\"https://example.com/x\"", "\"/registry/blood-lang/../x\"", "\"/registry/blood-lang/x) [y](z\"", "\"/registry/blood-lang/\""] {
+        let .Some(c) = claimed_in(status_json("acme/tool", "true", page), t) else { assert false; return }
+        assert c.page == listing_link(t)
+    }
 }
 
 /// The announcement at a time, or `none`, or `refused`.
@@ -123,12 +161,11 @@ test "an announcement follows the claim link until it ends" {
     for bad in ["", "[]", "{\"text\":\"x\"}", "{\"phases\":[]}", "{\"until\":\"2027-01-13\",\"text\":\"x\"}", "{\"until\":\"2027-01-13T19:00:00Z\"}"] {
         assert announced(bad, "2027-01-01T00:00:00Z") == "refused"
     }
-    let told = claim_body("Acme", scan_targets(["https://github.com/acme/tool"]), "**Event:** join us")
+    let told = claim_body("Acme", projects(["acme/tool"]), [], "**Event:** join us")
     let claim_at = try { told.find("/guard/blood?")? } catch { _ => 0 }
-    let event_at = try { told.find("\n---\n\n**Event:** join us\n\n---\n")? } catch { _ => 0 }
-    let closing_at = try { told.find("A claim is free.")? } catch { _ => 0 }
-    assert claim_at > 0 && event_at > claim_at && closing_at > event_at
-    assert !claim_body("Acme", scan_targets(["https://github.com/acme/tool"]), "").contains("---")
+    let event_at = try { told.find("\n---\n\n**Event:** join us\n")? } catch { _ => 0 }
+    assert claim_at > 0 && event_at > claim_at
+    assert !claim_body("Acme", projects(["acme/tool"]), [], "").contains("---")
 }
 
 test "an announcement changes its words as the day comes closer" {

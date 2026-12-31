@@ -78,6 +78,10 @@ inputs:
       commands, skills and plugins locally. It never changes the score or job result.
     required: false
     default: "auto"
+  require_guard:
+    description: Fail if an applicable Guard check is unavailable or folder coverage is partial. Requires agent_check auto.
+    required: false
+    default: "false"
   upload_sarif:
     description: Upload a SARIF report to GitHub code scanning
     required: false
@@ -136,6 +140,12 @@ outputs:
   guard_report:
     description: Separate folder and command report on this runner, or empty if skipped
     value: ${{ steps.inspect.outputs.report }}
+  guard_folder:
+    description: Folder and command coverage (complete, partial, unavailable, disabled or not-needed)
+    value: ${{ steps.coverage.outputs.folder }}
+  guard_agents:
+    description: Agent report execution (reported, unavailable, disabled or not-needed)
+    value: ${{ steps.coverage.outputs.agents }}
   report_path:
     description: The file named by the output input, or empty
     value: ${{ steps.scan.outputs.report_path }}
@@ -275,19 +285,16 @@ runs:
         chmod +x "$work/list" && mkdir "$work/home"
         env -i "$work/list" guard inspect --root "$folder" --work-dir "$work/home" --guard "$RUNTIME" --guard-version "$VERSION" > "$work/report"
         echo "report=$work/report" >> "$GITHUB_OUTPUT"
+        # The pinned list command also exits zero on partial coverage. Only its
+        # first line is a status header. Never search project-controlled findings.
+        case "$(head -n 1 "$work/report")" in
+          "### HOL Guard $VERSION — complete") echo 'coverage=complete' >> "$GITHUB_OUTPUT" ;;
+          "### HOL Guard $VERSION — partly") echo 'coverage=partial' >> "$GITHUB_OUTPUT" ;;
+        esac
         cat "$work/report"
         [ "$SUMMARY" != true ] || cat "$work/report" >> "$GITHUB_STEP_SUMMARY"
 
-    - name: Report skipped Guard check
-      if: "!cancelled() && steps.inspect.outcome != 'success'"
-      shell: bash
-      env:
-        SUMMARY: ${{ inputs.write_step_summary }}
-      run: |
-        echo 'Guard was not used for folder and command checks.'
-        [ "$SUMMARY" != true ] || echo 'Guard was not used for folder and command checks.' >> "$GITHUB_STEP_SUMMARY"
-
-    # Only when the scan found agent files. These two steps report and never fail the job.
+    # A later step evaluates both checks so one failure cannot hide the other.
     - name: Get HOL Guard for the agent files
       id: guard
       if: "!cancelled() && inputs.agent_check == 'auto' && steps.scan.outputs.agent_files > 0"
@@ -297,7 +304,7 @@ runs:
         GUARD: ${{ github.action_path }}/hol-guard-release.json
         PLATFORM: ${{ runner.os }}-${{ runner.arch }}
       run: |
-        trap 'echo "::warning::HOL Guard could not be downloaded and verified, so the agent files were not checked"; exit 0' ERR
+        set -euo pipefail
         file=$(jq -r --arg p "$PLATFORM" '.files[$p].name // empty' "$GUARD")
         [ -n "$file" ] || { echo "::notice::HOL Guard has no file for $PLATFORM, so the agent files were not checked"; exit 0; }
         url="https://github.com/hashgraph-online/hol-guard/releases/download/$(jq -er .tag "$GUARD")/$file"
@@ -317,7 +324,7 @@ runs:
         PLUGIN_DIR: ${{ inputs.plugin_dir }}
         SUMMARY: ${{ inputs.write_step_summary }}
       run: |
-        trap 'echo "::warning::HOL Guard did not finish, so the agent files were not checked"; exit 0' ERR
+        set -euo pipefail
         folder=$(cd -- "$PLUGIN_DIR" && pwd)
         there=$(mktemp -d "$RUNNER_TEMP/hol-guard.XXXXXX")
         printf '[scanner]\nprofile = "default"\n' > "$there/settings.toml"
@@ -329,8 +336,57 @@ runs:
         cat "$RUNNER_TEMP/hol-guard.md"
         [ "$SUMMARY" != true ] || cat "$RUNNER_TEMP/hol-guard.md" >> "$GITHUB_STEP_SUMMARY"
 
+    - name: Record Guard coverage
+      id: coverage
+      if: "!cancelled() && steps.scan.outputs.gate != ''"
+      shell: bash
+      env:
+        MODE: ${{ inputs.agent_check }}
+        REQUIRED: ${{ inputs.require_guard }}
+        NEEDED: ${{ steps.scan.outputs.guard_needed }}
+        AGENTS: ${{ steps.scan.outputs.agent_files }}
+        INSPECT: ${{ steps.inspect.outcome }}
+        COVERAGE: ${{ steps.inspect.outputs.coverage }}
+        AGENT: ${{ steps.agent.outcome }}
+        SUMMARY: ${{ inputs.write_step_summary }}
+      run: |
+        set -euo pipefail
+        folder=not-needed
+        agents=not-needed
+        if [[ "$MODE" == off ]]; then
+          folder=disabled
+          agents=disabled
+        else
+          if [[ "$NEEDED" == true || "$AGENTS" != 0 ]]; then
+            folder=unavailable
+            if [[ "$INSPECT" == success && ( "$COVERAGE" == complete || "$COVERAGE" == partial ) ]]; then
+              folder=$COVERAGE
+            fi
+          fi
+          if [[ "$AGENTS" != 0 ]]; then
+            agents=unavailable
+            if [[ "$AGENT" == success ]]; then agents=reported; fi
+          fi
+        fi
+        printf 'folder=%s\nagents=%s\n' "$folder" "$agents" >> "$GITHUB_OUTPUT"
+        note="Guard folder and commands: $folder. Agent report: $agents."
+        echo "$note"
+        [ "$SUMMARY" != true ] || echo "$note" >> "$GITHUB_STEP_SUMMARY"
+        case "$REQUIRED" in
+          true|false) ;;
+          *) echo '::error::require_guard must be true or false'; exit 1 ;;
+        esac
+        if [[ "$folder" == partial || "$folder" == unavailable || "$agents" == unavailable || ( "$folder" == disabled && "$REQUIRED" == true ) ]]; then
+          if [[ "$REQUIRED" == true ]]; then
+            echo "::error::Guard checks required. $note"
+            exit 1
+          fi
+          echo "::warning::$note"
+        fi
+
+    # Even a blocked scan can have missing input. Only complete scans get a grade.
     - name: Upload SARIF to code scanning
-      if: always() && steps.scan.outputs.gate != '' && inputs.upload_sarif == 'true'
+      if: always() && steps.scan.outputs.grade != '' && inputs.upload_sarif == 'true'
       uses: github/codeql-action/upload-sarif@c10b8064de6f491fea524254123dbe5e09572f13 # v4.32.x
       with:
         sarif_file: ${{ inputs.sarif_file }}

@@ -98,6 +98,7 @@ Without a limit the step reports and passes, whatever it finds. It fails when th
 | `write_step_summary` | `true` | Add the report to the job summary |
 | `listing_link` | `true` | In a public repository, link to the project's page on hol.org in that summary. Makes no request |
 | `agent_check` | `auto` | `auto` or `off`. Check [agent files](#agent-files) with HOL Guard |
+| `require_guard` | `false` | Fail if a needed Guard check is missing or folder coverage is partial. Use with `agent_check: auto` |
 | `format`, `output` | `text` | Report in the log, and a file to write it to |
 | `upload_sarif`, `sarif_file` | `false`, `scan.sarif` | Send findings to GitHub code scanning. The job needs `security-events: write` |
 | `report_to_hol` | `false` | Send the result to hol.org, see below |
@@ -112,6 +113,9 @@ Without a limit the step reports and passes, whatever it finds. It fails when th
 | `gate`, `score`, `grade` | See [the result](#the-result). Score and grade are empty when a scan has none, so read `result` and `gate` first |
 | `findings`, `highest_severity` | Number of findings, and the worst severity among them |
 | `agent_files` | Number of [agent files](#agent-files) found |
+| `guard_folder` | Folder and command coverage. One of `complete`, `partial`, `unavailable`, `disabled` or `not-needed` |
+| `guard_agents` | `reported` when both agent passes produced a report, otherwise `unavailable`, `disabled` or `not-needed` |
+| `guard_report` | Path to the folder and command report on the runner, when available |
 | `report_path` | The file named in `output` |
 | `submit_url` | The pull request that `submit` opened, or the one already open |
 
@@ -124,6 +128,8 @@ The scanner lists editor tasks, hooks, skills, plugins, instructions and tool se
 The Action downloads a runtime wheel for the runner. For the extra skill and plugin check it uses Guard Core. It downloads one published file, about 120 MB on Linux and 100 MB on macOS, and checks it against the pinned digest. The HOL Guard version there is 3.64.0a49, an alpha preview. A project without agent files or literal shell commands skips both downloads.
 
 Guard receives command text as data. It runs locally with an empty environment and a separate working directory. The report gives its version and coverage. At most 200 literal commands are checked per project. Computed commands can be missed. Guard findings never change the score, gate or job outcome. Set `agent_check: off` to skip Guard.
+
+Set `require_guard: 'true'` to fail the Action if a required download, verification or report fails, if Guard reports partial folder coverage, or if you also set `agent_check: off`. Checks with no applicable files stay optional. For example, a computed command can make coverage partial. The `result` output still describes the Blood scan alone. A completed agent report can contain findings. On a runner without Guard Core, a project with agent files will fail this requirement.
 
 On your own computer, the scanner downloads and starts nothing. When a project has agent files, its report links the HOL Guard desktop app and names the commands for a separate check in a terminal.
 
@@ -284,7 +290,7 @@ It loses points for `std.crypto`, which it uses to fingerprint files, and for th
 
 | Flag | Default | What it does |
 | --- | --- | --- |
-| `--format` | `text` | `text`, `json`, `markdown` or `sarif` |
+| `--format` | `text` | `text`, `json`, `markdown`, `sarif` or `cyclonedx` |
 | `--output`, `-o` | | Also write that report to a file |
 | `--report FMT=FILE` | | Write one more report. Can be given several times, all from the same scan |
 | `--min-score` | `0` | Fail below this score |
@@ -453,6 +459,21 @@ New powers do not change the score. The code of dependencies from other reposito
 - `text` and `markdown` show the first 50 findings and say when there are more.
 - `json` holds everything and follows [this schema](schemas/blood-scan-result.v2.schema.json). `integrity.resultHash` is the same for the same files, rules and options.
 - `sarif` works with GitHub code scanning. Fingerprints do not depend on line numbers, so moving code does not reopen an alert.
+- `cyclonedx` writes a CycloneDX 1.6 JSON software bill of materials (SBOM).
+
+The SARIF invocation sets `executionSuccessful` to false for a partial scan or one with no applicable checks. Its notifications explain missing coverage. A complete scan that fails policy still ran successfully. The Action skips the code scanning upload if the scan has no grade, including a blocked scan with missing input.
+
+### Export an inventory
+
+Save the reports outside the project so the next scan sees the same files.
+
+```sh
+blood-scanner scan . --report cyclonedx=../bom.json --report sarif=../scan.sarif
+```
+
+Each readable package manifest and each lock entry, including transitive ones, gets its own component. Check `blood:source` to tell a manifest from a lock entry. Names can repeat across workspaces. The export includes full locked commits and BLAKE3 hashes when present. It omits source addresses and paths. It does not resolve dependencies, verify downloads or infer a build graph.
+
+The inventory records the scan's tree digest, gate, lock finding count and coverage in `metadata.properties`. Names and versions accept up to 1024 ASCII letters, digits, underscores, dots, plus signs and hyphens, starting with a letter, digit or underscore. Check `blood:omitted` for skipped names and `blood:unversioned` for missing or unsupported versions. These gaps, lock findings, missing input or an empty inventory mark the composition `incomplete`. Otherwise it stays `unknown` because the build has not been observed.
 
 No report holds a credential the scanner found, or the path of the folder on your computer.
 
@@ -491,7 +512,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { s
 }
 ```
 
-A report also has `json()`, `markdown()`, `sarif()` and `text()`. To see every public name, run `blood map --sig "blood_scanner.*"`. Until version 1.0 a minor release may change the library.
+A report also has `json()`, `markdown()`, `sarif()`, `cyclonedx()` and `text()`. To see every public name, run `blood map --sig "blood_scanner.*"`. Until version 1.0 a minor release may change the library.
 
 ## Development
 

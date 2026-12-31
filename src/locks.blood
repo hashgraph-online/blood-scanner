@@ -11,6 +11,7 @@ pub struct LockEntry {
     pub path: str,
     pub deps: Vec<str>,
     pub line: u64,
+    pub version: str = "",
 }
 
 pub fn read_lock(source: str) -> Vec<LockEntry> fails { DataRefused } {
@@ -23,7 +24,7 @@ pub fn read_lock(source: str) -> Vec<LockEntry> fails { DataRefused } {
             let commit = d.string("commit")
             if commit.is_empty() { commit = d.string("rev") }
             out.push(LockEntry {
-                name: d.string("name"), url: d.string("url"), at: d.string("ref"), commit, hash: d.string("hash"),
+                name: d.string("name"), version: d.string("version"), url: d.string("url"), at: d.string("ref"), commit, hash: d.string("hash"),
                 path: d.string("path"), deps: d.words("deps") ?? [], line: d.line,
             })
         }
@@ -101,6 +102,16 @@ pub fn check_locks(snap: Snapshot, p: Project, mut out: Ledger) {
             },
         }
         p.check_lock(f.path, lock, mut out)
+        for e in lock {
+            let commit = if is_hex(e.commit, 40) || is_hex(e.commit, 64) { e.commit.clone() } else { "" }
+            let digest = ""
+            if e.hash.starts_with("blake3:") && is_hex(e.hash[7..e.hash.len()], 64) {
+                digest = e.hash[7..e.hash.len()].clone()
+            }
+            out.inventory.locked.push(LockedComponent {
+                name: e.name.clone(), version: e.version.clone(), commit, digest,
+            })
+        }
     }
     if read == 0 { out.skip("LOCKFILE_MISMATCH", "No `package.lock` in the scanned folder.") } else { out.settle("LOCKFILE_MISMATCH", "The lock file agrees with the manifests.") }
 }

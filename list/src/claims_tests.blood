@@ -14,11 +14,10 @@ layer FakeMerges(how: str): std.sys.Process {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         let bad = std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "gh: Not Found (HTTP 404)" }
         if cmd.program == "curl" {
-            // The claim status of the one project here. Every other answer is a failed call.
-            if has(how, "claimed") && cmd.args[cmd.args.len() - 1] == "https://hol.org/api/claims/status?catalog=blood&repository=Example/Alpha" {
-                return std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: status_json("Example/Alpha", "true", "\"/registry/blood-lang/alpha\""), stderr: "" }
-            }
-            return bad
+            // The claim status of the one project here.
+            if has(how, "silent") || cmd.args[cmd.args.len() - 1] != "https://hol.org/api/claims/status?catalog=blood&repository=Example/Alpha" { return bad }
+            let claimed = if has(how, "claimed") { "true" } else if has(how, "unclear") { "null" } else { "false" }
+            return std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: status_json("Example/Alpha", claimed, "\"/registry/blood-lang/alpha\""), stderr: "" }
         }
         if cmd.program != "gh" || cmd.args.len() < 4 { return bad }
         let path = cmd.args[3].clone()
@@ -125,9 +124,15 @@ test "the notice links the project and speaks to its owner" {
     assert both.contains("**[Claim `acme/two`](")
 }
 
+/// What one answer says: `open`, `refused`, or the page of the claimed project.
+fn status_of(answer: str, t: Target) -> str {
+    try { if claimed_in(answer, t)? is .Some(c) { c.page } else { "open" } } catch { _ => "refused" }
+}
+
 test "a claimed project is not asked for again" {
     let two = projects(["acme/tool", "acme/two"])
-    let .Some(done) = claimed_in(status_json("Acme/Tool", "true", "\"/registry/blood-lang/tool\""), two[0]) else { assert false; return }
+    assert status_of(status_json("Acme/Tool", "true", "\"/registry/blood-lang/tool\""), two[0]) == "https://hol.org/registry/blood-lang/tool"
+    let done = ClaimedProject { target: two[0].clone(), page: "https://hol.org/registry/blood-lang/tool" }
     let quiet = claim_body("Acme", [], [done.clone()], "**Event:** join us")
     assert quiet.contains("**`acme/tool` is live**, and your claim is active. [See the listing](https://hol.org/registry/blood-lang/tool)")
     assert !quiet.contains("## Claim") && !quiet.contains("Event") && !quiet.contains("@")
@@ -138,14 +143,19 @@ test "a claimed project is not asked for again" {
     assert code == 0 && said.contains("Created claim comment for PR #7")
 }
 
-test "an unclear claim status keeps the claim link" {
+test "an unclear claim status keeps the claim link and is reported" {
     let t = projects(["acme/tool"])[0].clone()
-    for bad in ["", "[]", "{}", status_json("acme/other", "true", "null"), status_json("acme/tool", "false", "null"), status_json("acme/tool", "\"true\"", "null")] {
-        assert claimed_in(bad, t) is .None
+    assert status_of(status_json("acme/tool", "false", "null"), t) == "open"
+    for bad in ["", "[]", "{}", status_json("acme/other", "true", "null"), status_json("acme/other", "false", "null"), status_json("acme/tool", "\"true\"", "null")] {
+        assert status_of(bad, t) == "refused"
     }
     for page in ["null", "\"https://example.com/x\"", "\"/registry/blood-lang/../x\"", "\"/registry/blood-lang/x) [y](z\"", "\"/registry/blood-lang/\""] {
-        let .Some(c) = claimed_in(status_json("acme/tool", "true", page), t) else { assert false; return }
-        assert c.page == listing_link(t)
+        assert status_of(status_json("acme/tool", "true", page), t) == listing_link(t)
+    }
+    for how in ["", "claimed", "silent", "unclear"] {
+        let (code, said) = noticed(how, ["--pr-number", "7"])
+        assert code == 0 && said.contains("Created claim comment for PR #7")
+        assert said.contains("WARNING: no claim status for Example/Alpha") == (how == "silent" || how == "unclear")
     }
 }
 

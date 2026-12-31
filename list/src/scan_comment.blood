@@ -169,7 +169,8 @@ pub fn scan_comment(p: PullScan, workflow: str, run_url: str) -> str {
     }
     if p.left_out > 0 { out.push("${p.left_out} more project(s) were not scanned. One pull request gets at most $MAX_PULL_SCANS scans.\n\n") }
     // Directly below the result, where people still read.
-    if !p.projects.is_empty() { out.push(next_steps(p)) }
+    let steps = if p.projects.is_empty() { "" } else { next_steps(p) }
+    out.push(steps)
     let scanned: Vec<ProjectScan> = []
     let cut: u64 = 0
     for row in p.projects {
@@ -177,7 +178,8 @@ pub fn scan_comment(p: PullScan, workflow: str, run_url: str) -> str {
         scanned.push(row.clone())
         if r.failed.is_empty() { continue }
         let more = details(row, r)
-        if out.len() + more.len() > MAX_DETAILS { cut += 1 } else { out.push(more) }
+        // The next steps have their own room, so they never push findings out.
+        if out.len() - steps.len() + more.len() > MAX_DETAILS { cut += 1 } else { out.push(more) }
     }
     if cut > 0 { out.push("The findings of $cut more project(s) do not fit here. Run the scanner on them to see the list.\n\n") }
     if !scanned.is_empty() { out.push(scanner_steps(scanned, workflow)) }

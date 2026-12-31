@@ -196,7 +196,8 @@ test "the next steps are directly below the result" {
     let steps_at = try { said.find("pass this to your user")? } catch { _ => 0 }
     let result_at = try { said.find("The score is advice for reviewers")? } catch { _ => 0 }
     let scanner_at = try { said.find("Run the scan yourself")? } catch { _ => 0 }
-    assert result_at > 0 && steps_at > result_at && scanner_at > steps_at
+    let findings_at = try { said.find("#### What the scan found")? } catch { _ => 0 }
+    assert result_at > 0 && steps_at > result_at && findings_at > steps_at && scanner_at > findings_at
     let none = scan_comment(pull_of([], 0), WORKFLOW, RUN)
     assert !none.contains("pass this to your user") && !none.contains("Add the scanner")
 }

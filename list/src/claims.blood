@@ -128,18 +128,21 @@ priv fn is_listing_path(s: str) -> bool {
     true
 }
 
-/// Reads the answer for one project. `None` when it has no verified owner, or when the answer is
-/// about another project or makes no sense. The claim link is the safe thing to send then.
-pub fn claimed_in(answer: str, t: Target) -> Option<ClaimedProject> {
-    let v = try { std.json.Value.parse(answer)? } catch { _ => return .None }
-    if std.text.lower(text_at(v, "repository") ?? "") != std.text.lower("${t.owner}/${t.repo}") { return .None }
-    if !(value_at(v, "claimed") is std.json.Value.Bool(true)) { return .None }
+/// Reads the answer for one project. `None` when it has no verified owner. An answer that is about
+/// another project or makes no sense is a failure, so a change at HOL does not go unnoticed.
+pub fn claimed_in(answer: str, t: Target) -> Option<ClaimedProject> fails { Unread } {
+    let v = try { std.json.Value.parse(answer)? } catch { _ => fail Unread { why: "the answer is not JSON" } }
+    if std.text.lower(text_at(v, "repository") ?? "") != std.text.lower("${t.owner}/${t.repo}") {
+        fail Unread { why: "the answer is not about this project" }
+    }
+    if value_at(v, "claimed") is std.json.Value.Bool(false) { return .None }
+    if !(value_at(v, "claimed") is std.json.Value.Bool(true)) { fail Unread { why: "the answer does not say whether it is claimed" } }
     let page = text_at(v, "listing") ?? ""
     .Some(ClaimedProject { target: t.clone(), page: if is_listing_path(page) { "https://hol.org$page" } else { listing_link(t) } })
 }
 
 /// Asks HOL about one project. It sends the public name of the repository and no token.
-priv fn ask_claimed(t: Target) -> Option<ClaimedProject> needs { std.sys.Process, std.sys.Env } {
+priv fn ask_claimed(t: Target) -> Option<ClaimedProject> needs { std.sys.Process, std.sys.Env } fails { Unread } {
     let name = "${t.owner}/${t.repo}"
     if !is_repository(name) { return .None }
     let cmd = std.sys.command("curl")
@@ -147,9 +150,10 @@ priv fn ask_claimed(t: Target) -> Option<ClaimedProject> needs { std.sys.Process
     cmd.cwd = "/"
     cmd.env = Option.Some(["PATH=${env_text("PATH")}", "HOME=/nonexistent", "LC_ALL=C"])
     cmd.timeout_ns = (STATUS_SECONDS + 5) * 1_000_000_000
-    let ran = try { std.sys.Process.run_status(cmd)? } catch { _ => return .None }
-    if ran.timed_out || !(ran.status is .Code { code: 0 }) { return .None }
-    claimed_in(ran.stdout, t)
+    let ran = try { std.sys.Process.run_status(cmd)? } catch { _ => fail Unread { why: "curl did not run" } }
+    if ran.timed_out { fail Unread { why: "no answer in time" } }
+    if !(ran.status is .Code { code: 0 }) { fail Unread { why: "HOL did not answer the request" } }
+    claimed_in(ran.stdout, t)?
 }
 
 /// The words of the comment. `targets` still need an owner, `claimed` have one. The order is:
@@ -207,7 +211,14 @@ priv fn notify_one(repository: str, p: MergedPull, listed: Vec<Target>, announce
     let open: Vec<Target> = []
     let claimed: Vec<ClaimedProject> = []
     for t in targets {
-        if ask_claimed(t) is .Some(c) { claimed.push(c) } else { open.push(t.clone()) }
+        // Without an answer the claim link is the safe thing to send.
+        let known: Option<ClaimedProject> = try { ask_claimed(t)? } catch {
+            Unread { why } => {
+                say_error("WARNING: no claim status for ${t.owner}/${t.repo}: $why")
+                .None
+            },
+        }
+        if known is .Some(c) { claimed.push(c) } else { open.push(t.clone()) }
     }
     put_comment(repository, p.number, CLAIM_MARKER, "claim", claim_body(p.author, open, claimed, announcement), false, dry_run)?
 }

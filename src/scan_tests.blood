@@ -153,6 +153,58 @@ test "encoded text, environment files, conflicts and dbg" {
     assert hits(r, "DBG_LEFTOVER", .Low) == 1
 }
 
+test "a committed npmrc with a registry token is found" {
+    let r = scan([(".npmrc", "//registry.npmjs.org/:_authToken=xkCVde8NgARdKqcfEDes\n")])?
+    assert hits(r, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+}
+
+test "credential files without credentials are not flagged" {
+    let plain = scan([(".npmrc", "registry=https://registry.npmjs.org/\nsave-exact=true\n")])?
+    assert hits(plain, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
+    let netrc = scan([("_netrc", "machine example.com\n")])?
+    assert hits(netrc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
+    let gitc = scan([(".git-credentials", "https://github.com/\n")])?
+    assert hits(gitc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
+    // a query carrying an email is not userinfo
+    let query = scan([(".git-credentials", "https://host.test:443?email=ada@example.org\n")])?
+    assert hits(query, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
+}
+
+test "a credential file that only names a variable is not flagged" {
+    let cases: Vec<(str, str)> = [
+        (".npmrc", r"//registry.npmjs.org/:_authToken=${NPM_TOKEN}"),
+        (".npmrc", "# //registry.npmjs.org/:_authToken=Qw3rTyV9Xm2Pz4Kd\n//registry.npmjs.org/:_authToken=\n"),
+        (".netrc", "machine example.com\nlogin ada\npassword <your password>\n"),
+        (".netrc", "# password goes here\nmachine example.com login ada\n"),
+        (".git-credentials", "https://ada@example.com/a:b\n"),
+        ("docs/npmrc.md", "//registry.npmjs.org/:_authToken=Qw3rTyV9Xm2Pz4Kd\n"),
+        (".npmrc", "//registry.npmjs.org/:_authToken= # set in CI\n"),
+        (".netrc", "machine example.com login ada password  # password omitted\n"),
+        (".git-credentials", "https://example.com:443?email=ada@example.org\nhttps://example.com:443#ada@example.org\n"),
+    ]
+    for c in cases { assert hits(scan([(c.0.clone(), c.1.clone())])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0 }
+}
+
+test "other ways to write a credential in these files are found" {
+    let cases: Vec<(str, str)> = [
+        ("sub/.npmrc", "//registry.npmjs.org/:_auth = \"Qw3rTyV9Xm2Pz4Kd\"\n"),
+        (".npmrc", "email=ada@example.com\n//npm.internal/:_password=Qw3rTyV9Xm2Pz4Kd\n"),
+        ("_netrc", "machine example.com login ada\tpassword\tQw3rTyV9Xm2Pz4Kd\n"),
+        (".netrc", "machine example.com login ada password\nQw3rTyV9Xm2Pz4Kd\n"),
+        (".npmrc", "//registry.npmjs.org/:_authToken=xkCVde8NgARdKqcfEDes # example\n"),
+        (".npmrc", "//registry.npmjs.org/:_authToken=\"xkCVde8NgARdKqcfEDes\" ; dummy\n"),
+        (".netrc", "machine example.com login ada password #xkCVde8NgARdKqcfEDes\n"),
+    ]
+    for c in cases { assert hits(scan([(c.0.clone(), c.1.clone())])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1 }
+}
+
+test "netrc and git-credentials with credentials are found" {
+    let netrc = scan([(".netrc", "machine example.com\nlogin ada\npassword Qw3rTyV9Xm2Pz4Kd\n")])?
+    assert hits(netrc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    let gitc = scan([(".git-credentials", "https://ada:Qw3rTyV9Xm2Pz4Kd@example.com\n")])?
+    assert hits(gitc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+}
+
 test "dependencies, lock file and native grants" {
     let head = "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.28\"\n    deps: ["
     let floating = "${head}Dep { name: \"a\", source: .Git { url: \"https://github.com/a/a.git\" } }, Dep { name: \"b\", source: .Git { url: \"https://github.com/a/b.git\", branch: \"main\" }, allow_ffi: true }]\n}\n"

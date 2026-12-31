@@ -2,7 +2,7 @@
 namespace blood_scanner
 
 /// Raised whenever a rule, its severity, its weight or its matching changes.
-pub const RULESET_VERSION: str = "2.8.0"
+pub const RULESET_VERSION: str = "2.9.0"
 
 /// The six parts of the score and their weights.
 @derive(Copy, Eq)
@@ -102,6 +102,9 @@ pub fn rule_table() -> Vec<Rule> {
         rule("ENV_FILE_COMMITTED", .Medium, .Security, 2, "high", "Environment file is committed",
             "These files usually hold credentials.",
             "Remove it, ignore `.env*`, and keep a `.env.example` with placeholders."),
+        rule("CREDENTIAL_FILE_COMMITTED", .Medium, .Security, 2, "high", "Well-known credential file is committed",
+            "Files like an `.npmrc` with a registry token, a `.netrc` or `.git-credentials` hold credentials for services outside the project, and stay in the history after removal.",
+            "Revoke the credential, remove the file, read a new credential from the environment or a secret store at run time, and ignore the name in `.gitignore`."),
         rule("UNAUDITED_CRYPTO_DEP", .Medium, .Security, 3, "very-high", "Depends on cryptography nobody has audited",
             "Blood's own security policy says its cryptography and TLS packages have not been audited.",
             "Use audited software for anything that protects real data."),

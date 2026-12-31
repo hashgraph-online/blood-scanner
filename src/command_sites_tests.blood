@@ -1,0 +1,36 @@
+namespace blood_scanner
+
+test "command_sites keeps odd-backslash continuations, case-insensitive Dockerfile RUN, and compound quoted args" {
+    let df = "run\tprintf ok \\\n    && printf next\n"
+    let df_sites = command_sites(demo([("Dockerfile", df)]))
+    assert !df_sites.limited && df_sites.sites.len() == 1
+    assert df_sites.sites[0].body.contains("printf ok") && df_sites.sites[0].body.contains("printf next")
+
+    let triple = "echo a \\\\\\\n  && echo b\n"
+    let t_sites = command_sites(demo([("setup.sh", triple)]))
+    assert !t_sites.limited && t_sites.sites.len() == 1
+    assert t_sites.sites[0].body == "echo a \\\\  && echo b"
+
+    let q_sites = command_sites(demo([("setup.sh", "sh -c 'alpha' && 'beta'\n")]))
+    assert !q_sites.limited && q_sites.sites.len() == 1
+    assert q_sites.sites[0].body == "'alpha' && 'beta'"
+}
+
+test "command_sites ends a Dockerfile instruction at more than one backslash" {
+    for tail in ["\\\\", "\\\\\\"] {
+        let sites = command_sites(demo([("Dockerfile", "RUN : $tail\nRUN printf second\n")])).sites
+        assert sites.len() == 2 && sites[1].body == "printf second" && sites[1].line == 2
+    }
+}
+
+test "command_sites takes off only the quotes around a whole argument" {
+    let cases: Vec<(str, str)> = [
+        ("sh -c \"echo $(printf \"%s\" ok)\"", "echo $(printf \"%s\" ok)"),
+        ("sh -c \"echo a\" \"b\"", "\"echo a\" \"b\""),
+        ("sh -c 'echo a'", "echo a"),
+    ]
+    for c in cases {
+        let sites = command_sites(demo([("setup.sh", "${c.0}\n")])).sites
+        assert sites.len() == 1 && sites[0].body == c.1
+    }
+}

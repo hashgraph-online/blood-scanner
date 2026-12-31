@@ -221,9 +221,79 @@ priv fn is_env_file(path: str) -> bool {
     true
 }
 
+/// Files that other programs read credentials from. Such a file can also hold only settings, or
+/// name a variable that holds the credential, so its value is looked at too.
+priv fn is_credential_file(path: str, text: str) -> bool {
+    match base_name(path) {
+        ".npmrc" => {
+            for line in text.lines() {
+                let row = line.trim()
+                if row.starts_with("#") || row.starts_with(";") { continue }
+                let eq = try { row.find("=")? } catch { _ => continue }
+                let key = row[..eq].trim().lower()
+                let value = without_note(row[eq + 1..].trim())
+                if (key.ends_with("_authtoken") || key.ends_with("_auth") || key.ends_with("_password")) && holds_credential(value) { return true }
+            }
+            false
+        },
+        ".netrc" | "_netrc" => {
+            let next = false
+            for line in text.lines() {
+                for word in line.replace("\t", " ").split(" ") {
+                    if word.trim().is_empty() { continue }
+                    // A password can start with `#`, so only a lone one is a comment here.
+                    if word.starts_with("#") && (!next || word.trim() == "#") { break }
+                    if next && holds_credential(word) { return true }
+                    next = !next && word.trim() == "password"
+                }
+            }
+            false
+        },
+        ".git-credentials" => {
+            for line in text.lines() {
+                let start = try { line.find("://")? } catch { _ => continue }
+                let rest = line[start + 3..]
+                // The part with the login ends at the first `/`, `?` or `#`.
+                let end = rest.len()
+                let i: u64 = 0
+                while i < rest.len() {
+                    let c = rest.byte(i)
+                    if c == '/' || c == '?' || c == '#' { end = i; break }
+                    i += 1
+                }
+                let login = rest[..end]
+                let at = try { login.find("@")? } catch { _ => continue }
+                let colon = try { login.find(":")? } catch { _ => continue }
+                if colon < at && holds_credential(login[colon + 1..at]) { return true }
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// A setting without the comment after it. npm keeps `#` and `;` in quotes or after a backslash.
+priv fn without_note(value: str) -> str {
+    if value.starts_with("\"") || value.starts_with("'") {
+        let close = try { value.find_from(value[..1], 1)? } catch { _ => return value.clone() }
+        return value[..close + 1].clone()
+    }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if (b == '#' || b == ';') && (i == 0 || value.byte(i - 1) != 92) { return value[..i].trim().clone() }
+    }
+    value.clone()
+}
+
+priv fn holds_credential(value: str) -> bool {
+    let bare = value.trim().replace("\"", "").replace("'", "")
+    !bare.is_empty() && !is_placeholder(bare)
+}
+
 priv fn check_files(snap: Snapshot, mut out: Ledger) {
     for f in snap.files {
         if is_env_file(f.path) { out.find("ENV_FILE_COMMITTED", f.path, 0, "env-file", "Environment file in the project.", "") }
+        if is_credential_file(f.path, f.text) { out.find("CREDENTIAL_FILE_COMMITTED", f.path, 0, base_name(f.path), "A credential file is in the project.", "") }
         if f.text.contains("<<<<<<< ") && f.text.contains("\n>>>>>>> ") {
             let row: u64 = 0
             for line in f.text.lines() {
@@ -236,6 +306,7 @@ priv fn check_files(snap: Snapshot, mut out: Ledger) {
         }
     }
     out.settle("ENV_FILE_COMMITTED", "No environment files found.")
+    out.settle("CREDENTIAL_FILE_COMMITTED", "No credential files found.")
     out.settle("MERGE_CONFLICT_MARKER", "No conflict markers found.")
 }
 
@@ -580,6 +651,7 @@ pub fn run_checks(mut snap: Snapshot, first: FirstParty) -> Ledger fails { ScanF
     if snap.files.is_empty() {
         out.skip("HARDCODED_SECRET", "The project is empty.")
         out.skip("ENV_FILE_COMMITTED", "The project is empty.")
+        out.skip("CREDENTIAL_FILE_COMMITTED", "The project is empty.")
         out.skip("MERGE_CONFLICT_MARKER", "The project is empty.")
         out.skip("SHELL_WRAPPER", "The project is empty.")
     } else {

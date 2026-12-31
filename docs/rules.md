@@ -1,6 +1,6 @@
 # Rules
 
-Ruleset 2.8.0. Refresh this page with `blood-scanner lint --list-rules --format markdown`.
+Ruleset 2.9.0. Refresh this page with `blood-scanner lint --list-rules --format markdown`.
 
 | Rule | Severity | Finds |
 | --- | --- | --- |
@@ -14,6 +14,7 @@ Ruleset 2.8.0. Refresh this page with `blood-scanner lint --list-rules --format 
 | [`PROCESS_EXEC`](#process_exec) | medium | Starts other programs |
 | [`ENCODED_BLOB`](#encoded_blob) | low | Long encoded text in source |
 | [`ENV_FILE_COMMITTED`](#env_file_committed) | medium | Environment file is committed |
+| [`CREDENTIAL_FILE_COMMITTED`](#credential_file_committed) | medium | Well-known credential file is committed |
 | [`UNAUDITED_CRYPTO_DEP`](#unaudited_crypto_dep) | medium | Depends on cryptography nobody has audited |
 | [`UNAUDITED_CRYPTO_USE`](#unaudited_crypto_use) | medium | Uses cryptography nobody has audited |
 | [`HIDDEN_TEXT`](#hidden_text) | high | Invisible characters in code |
@@ -355,6 +356,31 @@ Safe:
 
 ```text
 SERVICE_KEY=
+```
+
+## CREDENTIAL_FILE_COMMITTED
+
+**Well-known credential file is committed.** Files like an `.npmrc` with a registry token, a `.netrc` or `.git-credentials` hold credentials for services outside the project, and stay in the history after removal.
+
+Severity: medium. Counts toward: Security behaviour (2 points). Precision: high.
+
+**Fix:** Revoke the credential, remove the file, read a new credential from the environment or a secret store at run time, and ignore the name in `.gitignore`.
+
+Dangerous:
+
+`.npmrc`:
+
+```text
+//registry.npmjs.org/:_authToken=xkCVde8NgARdKqcfEDes
+```
+
+Safe:
+
+`.npmrc`:
+
+```text
+registry=https://registry.npmjs.org/
+save-exact=true
 ```
 
 ## UNAUDITED_CRYPTO_DEP

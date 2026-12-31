@@ -120,6 +120,7 @@ test "the ruleset version changes with the rules" {
         ("2.6.0", "sha256:8e58edc4d5dac46da6b89269549c9725e99a3f9990120a1807948d99e84ab788"),
         ("2.7.0", "sha256:8f0eb2a608aab41193f353c441541f7747c577f4b20a1c03cfa07edcfdc37b86"),
         ("2.8.0", "sha256:6880e39e9be1cf44ab8c7fc56760c6f43087995d306dba1d236dfdace51b2e6c"),
+        ("2.9.0", "sha256:420caf561652311d26c1f08b57d0462c3237e5964b99090dae5b6c3b0010b53d"),
     ]
     let last = released[released.len() - 1].clone()
     assert last.0 == RULESET_VERSION

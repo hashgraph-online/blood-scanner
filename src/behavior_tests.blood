@@ -95,6 +95,19 @@ void later(void) {
     assert saw_later
 }
 
+test "sh-c string concatenation and interpolation mark command sites dynamic" {
+    let cases: Vec<(str, str)> = [
+        ("src/concat.blood", "fn sample(cmd: str) { let s = \"sh -c \" + cmd }"),
+        ("src/interp.blood", "fn sample(cmd: str) { let s = \"sh -c echo $${cmd}\" }"),
+    ]
+    for c in cases {
+        let sites = command_sites(demo([(c.0.clone(), c.1.clone())]))
+        assert sites.dynamic && sites.sites.is_empty()
+    }
+    let static_ok = command_sites(demo([("src/static.blood", "fn sample() { let s = \"sh -c echo ok\" }")]))
+    assert !static_ok.dynamic && static_ok.sites.len() == 1 && static_ok.sites[0].body == "echo ok"
+}
+
 test "blood source linker settings catch executable_path and ORIGIN" {
     let cases: Vec<(str, str)> = [
         ("src/link_exec.blood", "@link(ld_flags: [\"-Wl,-rpath,@executable_path/sample\"])"),

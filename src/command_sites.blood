@@ -16,12 +16,52 @@ priv fn remember(mut out: CommandSites, path: str, line: u64, body: str) {
         if !args.starts_with("-c ") && !args.starts_with("-lc ") { continue }
         let flag = if args.starts_with("-lc ") { 3u64 } else { 2u64 }
         inner = args[flag..].trim().clone()
-        if inner.len() >= 2 && (inner.byte(0) == 39 || inner.byte(0) == 34) && inner.byte(0) == inner.byte(inner.len() - 1) {
+        if is_wrapped_quote(inner) {
             inner = inner[1..inner.len() - 1].clone()
         }
         break
     }
     out.sites.push(CommandSite { file: path.clone(), line, body: inner })
+}
+
+priv fn is_wrapped_quote(s: str) -> bool {
+    if s.len() < 2 { return false }
+    let q = s.byte(0)
+    if (q != 39 && q != 34) || s.byte(s.len() - 1) != q { return false }
+    let i: u64 = 1
+    let escaped = false
+    // The quotes in `"echo $(printf "%s" ok)"` belong to the inner command.
+    let inner: u64 = 0
+    while i + 1 < s.len() {
+        let c = s.byte(i)
+        if q == 34 && escaped { escaped = false; i += 1; continue }
+        if q == 34 && c == 92 { escaped = true; i += 1; continue }
+        if q == 34 && c == '(' && (inner > 0 || s.byte(i - 1) == '$') { inner += 1 }
+        else if c == ')' && inner > 0 { inner -= 1 }
+        if c == q && inner == 0 { return false }
+        i += 1
+    }
+    !(q == 34 && escaped) && inner == 0
+}
+
+priv fn ends_with_odd_backslash(part: str) -> bool {
+    let i = part.len()
+    let count: u64 = 0
+    while i > 0 && part.byte(i - 1) == 92 {
+        count += 1
+        i -= 1
+    }
+    (count & 1) == 1
+}
+
+priv fn is_docker_run(s: str) -> bool {
+    if s.len() <= 4 { return false }
+    let sep = s.byte(3)
+    if sep != 32 && sep != 9 { return false }
+    let b0 = s.byte(0) | 32
+    let b1 = s.byte(1) | 32
+    let b2 = s.byte(2) | 32
+    b0 == 114 && b1 == 117 && b2 == 110
 }
 
 priv struct Block {
@@ -38,12 +78,13 @@ priv fn flush_block(mut out: CommandSites, path: str, mut block: Block) {
     block = Block {}
 }
 
-priv fn add_line(mut block: Block, line: u64, part: str, folded: bool) {
+priv fn add_line(mut block: Block, line: u64, part: str, folded: bool, docker: bool = false) {
     if block.oversized { return }
     if block.text.len() + part.len() + 1 > 16384 { block.oversized = true; return }
     if block.line == 0 { block.line = line }
     else if !block.continued { block.text.push(if folded { " " } else { "\n" }) }
-    block.continued = part.ends_with("\\") && !part.ends_with("\\\\")
+    // Docker ends an instruction at two or more backslashes. A shell counts them in pairs.
+    block.continued = if docker { part.ends_with("\\") && !part.ends_with("\\\\") } else { ends_with_odd_backslash(part) }
     if block.continued { block.text.push(part[0..part.len() - 1].clone()) }
     else { block.text.push(part) }
 }
@@ -83,8 +124,8 @@ priv fn read_build(mut out: CommandSites, f: ProjectFile) {
                 }
             } else { remember(mut out, f.path, line, body) }
         } else if docker {
-            if block.continued { add_line(mut block, line, s, false) }
-            else if s.starts_with("RUN ") { add_line(mut block, line, s[4..], false) }
+            if block.continued { add_line(mut block, line, s, false, true) }
+            else if is_docker_run(s) { add_line(mut block, line, s[4..].trim(), false, true) }
             if !block.continued { flush_block(mut out, f.path, mut block) }
         } else if recipe {
             if skip_blank(raw, 0) == 0 && !block.continued { flush_block(mut out, f.path, mut block) }
@@ -147,6 +188,9 @@ pub fn command_sites(snap: Snapshot) -> CommandSites {
             // Spaces in the string layer can span two separate arguments.
             if f.text[h.lo..h.hi].contains("\"") { continue }
             let end = try { layers.code.find_from("\"", h.hi)? } catch { _ => { out.dynamic = true; continue } }
+            let after = skip_blank(layers.code, end + 1)
+            if after < f.text.len() && f.text.byte(after) == '+' { out.dynamic = true; continue }
+            if !layers.code[h.lo..end].trim().is_empty() { out.dynamic = true; continue }
             if end - h.lo > 16384 { out.limited = true; continue }
             let value = try { std.json.Value.parse(f.text[h.lo - 1..end + 1])? } catch { _ => { out.dynamic = true; continue } }
             if value.as_str() is .Some(body) { remember(mut out, f.path, lines.line(h.lo), body) }

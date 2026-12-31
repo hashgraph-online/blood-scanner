@@ -350,7 +350,7 @@ priv fn uses_itself(file: str, path: str, texts: [ShownText]) -> bool {
 /// Whether a line can run this file. A build file or `package.json` is run by the name of its tool.
 priv fn calls(line: str, path: str, code: bool) -> bool {
     let name = base_name(path)
-    if name == "Makefile" || name.ends_with(".mk") { return line.contains("make ") }
+    if name == "Makefile" || name.ends_with(".mk") { return any_of(line, ["make ", "MAKE"]) || line.trim().ends_with("make") }
     if name == "justfile" { return line.contains("just ") }
     if name == "package.json" { return any_of(line, ["npm ", "yarn ", "bun "]) }
     names_script(line, path, code)
@@ -378,6 +378,8 @@ priv fn used_by(f: ProjectFile, path: str, mut callers: Vec<str>) -> bool {
         // Each use is followed to the end of the file, so a file with very many is not read further.
         uses += 1
         if moved || uses > 100 || passes_on(lines, at, yaml) { return true }
+        // `. file` and `source file` give this file all functions of the script.
+        for word in path_words(lines[at]) { if word == "." || word == "source" { return true } }
         // A variable that holds the name can be used anywhere.
         for word in lines[at].split(" ") { if word.contains("=") && calls(word, path, code) { return true } }
     }

@@ -54,8 +54,7 @@ priv fn Bill.add(mut bill: Bill, source: str, name: str, version: str, commit: s
 /// names can recur in independent workspaces. No name-based merging or guessed edges.
 pub fn Report.cyclonedx(r: Report) -> str {
     let bill = Bill {}
-    for p in r.inventory.packages { bill.add("manifest", p.name, p.version, "", "") }
-    for e in r.inventory.locked { bill.add("lock", e.name, e.version, e.commit, e.digest) }
+    for e in r.inventory.components { bill.add(e.source, e.name, e.version, e.commit, e.digest) }
     let problems: u64 = 0
     for f in r.findings {
         if f.rule_id == "LOCKFILE_MISMATCH" || f.rule_id == "LOCKFILE_MISSING" { problems += 1 }

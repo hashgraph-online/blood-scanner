@@ -98,7 +98,7 @@ Without a limit the step reports and passes, whatever it finds. It fails when th
 | `write_step_summary` | `true` | Add the report to the job summary |
 | `listing_link` | `true` | In a public repository, link to the project's page on hol.org in that summary. Makes no request |
 | `agent_check` | `auto` | `auto` or `off`. Check [agent files](#agent-files) with HOL Guard |
-| `require_guard` | `false` | Fail if a needed Guard check is missing or folder coverage is partial. Use with `agent_check: auto` |
+| `require_guard` | `false` | Require full Guard folder coverage on every scan and an agent report when agent files are present. Use with `agent_check: auto` |
 | `format`, `output` | `text` | Report in the log, and a file to write it to |
 | `upload_sarif`, `sarif_file` | `false`, `scan.sarif` | Send findings to GitHub code scanning. The job needs `security-events: write` |
 | `report_to_hol` | `false` | Send the result to hol.org, see below |
@@ -125,11 +125,11 @@ The report names private file reads and full environment snapshots that may reac
 
 The scanner lists editor tasks, hooks, skills, plugins, instructions and tool server settings. The Action checks those files and literal shell commands with [HOL Guard](https://github.com/hashgraph-online/hol-guard). It verifies the runtime against [the pinned hashes](hol-guard-release.json) on Linux x86-64, Linux arm64 and macOS arm64. The additional skill and plugin scan is available on Linux x86-64 and macOS arm64.
 
-The Action downloads a runtime wheel for the runner. For the extra skill and plugin check it uses Guard Core. It downloads one published file, about 120 MB on Linux and 100 MB on macOS, and checks it against the pinned digest. The HOL Guard version there is 3.64.0a49, an alpha preview. A project without agent files or literal shell commands skips both downloads.
+The Action downloads a runtime wheel for the runner. For the extra skill and plugin check it uses Guard Core. It downloads one published file, about 120 MB on Linux and 100 MB on macOS, and checks it against the pinned digest. The HOL Guard version there is 3.64.0a49, an alpha preview. A project without agent files or literal shell commands skips both downloads by default.
 
 Guard receives command text as data. It runs locally with an empty environment and a separate working directory. The report gives its version and coverage. At most 200 literal commands are checked per project. Computed commands can be missed. Guard findings never change the score, gate or job outcome. Set `agent_check: off` to skip Guard.
 
-Set `require_guard: 'true'` to fail the Action if a required download, verification or report fails, if Guard reports partial folder coverage, or if you also set `agent_check: off`. Checks with no applicable files stay optional. For example, a computed command can make coverage partial. The `result` output still describes the Blood scan alone. A completed agent report can contain findings. On a runner without Guard Core, a project with agent files will fail this requirement.
+Set `require_guard: 'true'` to run the folder and command check even if the scanner found no scripts or agent files. This covers projects whose only commands are in `package.json`. The Action fails if a required download, verification or report fails, if Guard reports partial folder coverage, or if you also set `agent_check: off`. A computed command can make coverage partial. The `result` output still describes the Blood scan alone. A completed agent report can contain findings. On a runner without Guard Core, a project with agent files will fail this requirement.
 
 On your own computer, the scanner downloads and starts nothing. When a project has agent files, its report links the HOL Guard desktop app and names the commands for a separate check in a terminal.
 
@@ -471,7 +471,7 @@ Save the reports outside the project so the next scan sees the same files.
 blood-scanner scan . --report cyclonedx=../bom.json --report sarif=../scan.sarif
 ```
 
-Each readable package manifest and each lock entry, including transitive ones, gets its own component. Check `blood:source` to tell a manifest from a lock entry. Names can repeat across workspaces. The export includes full locked commits and BLAKE3 hashes when present. It omits source addresses and paths. It does not resolve dependencies, verify downloads or infer a build graph.
+Each readable package manifest and each lock entry, including transitive ones, gets its own component. Check `blood:source` to tell a manifest from a lock entry. Names can repeat across workspaces. The export includes full locked commits and BLAKE3 hashes when present. It omits source addresses, paths and any name or version matching a credential pattern. It does not resolve dependencies, verify downloads or infer a build graph.
 
 The inventory records the scan's tree digest, gate, lock finding count and coverage in `metadata.properties`. Names and versions accept up to 1024 ASCII letters, digits, underscores, dots, plus signs and hyphens, starting with a letter, digit or underscore. Check `blood:omitted` for skipped names and `blood:unversioned` for missing or unsupported versions. These gaps, lock findings, missing input or an empty inventory mark the composition `incomplete`. Otherwise it stays `unknown` because the build has not been observed.
 

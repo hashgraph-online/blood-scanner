@@ -108,8 +108,8 @@ pub fn check_locks(snap: Snapshot, p: Project, mut out: Ledger) {
             if e.hash.starts_with("blake3:") && is_hex(e.hash[7..e.hash.len()], 64) {
                 digest = e.hash[7..e.hash.len()].clone()
             }
-            out.inventory.locked.push(LockedComponent {
-                name: e.name.clone(), version: e.version.clone(), commit, digest,
+            out.inventory.components.push(BillComponent {
+                source: "lock", name: e.name.clone(), version: e.version.clone(), commit, digest,
             })
         }
     }

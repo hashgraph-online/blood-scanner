@@ -44,7 +44,6 @@ pub fn CapBasis.label(b: CapBasis) -> str {
 
 pub struct PackagePower {
     pub name: str,
-    pub version: str = "",
     pub file: str,
     /// The package's own `caps`, when it sets them.
     pub declared: Option<Vec<str>>,
@@ -79,15 +78,16 @@ pub struct NativePlace {
 }
 
 /// Only the fields needed for an inventory. Do not retain repository URLs or paths.
-pub struct LockedComponent {
+pub struct BillComponent {
+    pub source: str,
     pub name: str,
     pub version: str,
-    pub commit: str,
-    pub digest: str,
+    pub commit: str = "",
+    pub digest: str = "",
 }
 
 pub struct Inventory {
-    pub locked: Vec<LockedComponent> = [],
+    pub components: Vec<BillComponent> = [],
     pub packages: Vec<PackagePower> = [],
     pub dependencies: Vec<DepPower> = [],
     pub native: Vec<NativePlace> = [],
@@ -364,7 +364,6 @@ pub fn check_powers(p: Project, patterns: [Pattern], mut out: Ledger) {
         let m = p.manifests[i]
         out.inventory.packages.push(PackagePower {
             name: clean_path(m.name),
-            version: m.version.clone(),
             file: clean_path(m.path),
             declared: match m.caps { .Some(c) => Option.Some(cap_words(c)), .None => Option.None },
             used: named.shipped[i].list(),

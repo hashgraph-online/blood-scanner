@@ -75,11 +75,11 @@ inputs:
   agent_check:
     description: >-
       auto or off. Auto uses HOL Guard to check project settings, literal shell
-      commands, skills and plugins locally. It never changes the score or job result.
+      commands, skills and plugins locally. Findings do not change the Blood score.
     required: false
     default: "auto"
   require_guard:
-    description: Fail if an applicable Guard check is unavailable or folder coverage is partial. Requires agent_check auto.
+    description: Require complete folder coverage on every scan and agent reports when applicable. Requires agent_check auto.
     required: false
     default: "false"
   upload_sarif:
@@ -244,7 +244,7 @@ runs:
 
     - name: Verify the Guard runtime
       id: native
-      if: "!cancelled() && inputs.agent_check == 'auto' && steps.scan.outputs.guard_needed == 'true'"
+      if: "!cancelled() && inputs.agent_check == 'auto' && steps.scan.outputs.gate != '' && (inputs.require_guard == 'true' || steps.scan.outputs.guard_needed == 'true' || steps.scan.outputs.agent_files > 0)"
       continue-on-error: true
       shell: bash
       env:
@@ -343,7 +343,7 @@ runs:
       env:
         MODE: ${{ inputs.agent_check }}
         REQUIRED: ${{ inputs.require_guard }}
-        NEEDED: ${{ steps.scan.outputs.guard_needed }}
+        NEEDED: ${{ inputs.require_guard == 'true' || steps.scan.outputs.guard_needed == 'true' || steps.scan.outputs.agent_files > 0 }}
         AGENTS: ${{ steps.scan.outputs.agent_files }}
         INSPECT: ${{ steps.inspect.outcome }}
         COVERAGE: ${{ steps.inspect.outputs.coverage }}
@@ -357,7 +357,7 @@ runs:
           folder=disabled
           agents=disabled
         else
-          if [[ "$NEEDED" == true || "$AGENTS" != 0 ]]; then
+          if [[ "$NEEDED" == true ]]; then
             folder=unavailable
             if [[ "$INSPECT" == success && ( "$COVERAGE" == complete || "$COVERAGE" == partial ) ]]; then
               folder=$COVERAGE

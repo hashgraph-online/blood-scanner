@@ -101,6 +101,19 @@ jobs:
             any(.toolExecutionNotifications[]; .descriptor.id == "unread-manifest")' "$RUNNER_TEMP/partial.sarif"
           jq -e '.compositions[0].aggregate == "incomplete"' "$RUNNER_TEMP/partial.json"
 
+      - name: Withhold sensitive inventory fields
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          printf -v marker 'glpat-%020d' 0
+          printf 'Package { name: "sample", version: "1.2.3+%s" }\n' "$marker" > "$dir/package.blood"
+          printf 'Lock { deps: [LockedDep { name: "%s", version: "2.0.0" }] }\n' "$marker" > "$dir/package.lock"
+          "$RUNNER_TEMP/blood-scanner" scan "$dir" --format cyclonedx > "$RUNNER_TEMP/withheld.json"
+          jq -e --arg marker "$marker" '(.components | length == 1) and (.components[0].version == null) and
+            (tostring | contains($marker) | not) and .compositions[0].aggregate == "incomplete" and
+            any(.metadata.properties[]; .name == "blood:omitted" and .value == "1") and
+            any(.metadata.properties[]; .name == "blood:unversioned" and .value == "1")' "$RUNNER_TEMP/withheld.json"
+
       - name: Same files, same result hash
         run: |
           set -euo pipefail
@@ -158,6 +171,29 @@ jobs:
           write_step_summary: 'true'
           upload_sarif: ${{ github.event_name == 'push' && runner.os == 'Linux' }}
           sarif_file: ${{ runner.temp }}/scan.sarif
+
+      - name: Make a project whose only command is a package script
+        run: |
+          mkdir "$RUNNER_TEMP/scripts"
+          cp package.blood "$RUNNER_TEMP/scripts/"
+          printf '%s\n' '{"scripts":{"test":"echo hi"}}' > "$RUNNER_TEMP/scripts/package.json"
+
+      - name: Require Guard for package scripts alone
+        id: scripts
+        uses: ./
+        with:
+          plugin_dir: ${{ runner.temp }}/scripts
+          require_guard: 'true'
+
+      - name: Check command coverage independently of agent files
+        env:
+          FOLDER: ${{ steps.scripts.outputs.guard_folder }}
+          AGENTS: ${{ steps.scripts.outputs.guard_agents }}
+          REPORT: ${{ steps.scripts.outputs.guard_report }}
+        run: |
+          test "$FOLDER" = complete
+          test "$AGENTS" = not-needed
+          grep -F 'Checked 1 command.' "$REPORT"
 
       - name: Prepare a project and an Action without Guard assets
         run: |

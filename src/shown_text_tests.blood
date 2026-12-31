@@ -56,11 +56,21 @@ test "a shown line is reported when another file passes it on" {
         ("run.sh", "./help.sh \\\n| sh\n"), ("run.sh", "sh ./help*.sh | sh\n"), ("run.sh", "sh ./hel?.sh | sh\n"), ("run.sh", "for f in ./*; do\nsh $$f | sh\ndone\n"),
         ("run.sh", "sh -c \"$$(\n    sh ./help.sh\n)\"\n"), ("run.sh", "sh -c \"$$(\n./help.sh)\"\n"), ("run.sh", "go() {\n./help.sh\n}\ngo | sh\n"),
         ("run.sh", "if true; then\n./help.sh\nfi | sh\n"), ("run.sh", "exec > run2.sh\n./help.sh\n"),
-        ("package.json", "{\"scripts\":{\"postinstall\":\"sh ./help.sh | sh\"}}\n"), ("package.json", "{\"scripts\":{\"help\":\"sh ./help.sh\",\n\"postinstall\":\"npm run help | sh\"}}\n"),
+        ("package.json", "{\"scripts\":{\"postinstall\":\"sh ./help.sh | sh\"}}\n"),
+        ("package.json", "{\"scripts\":{\"postinstall\":\"bash -c 'bash <(sh ./help.sh)'\"}}\n"), ("package.json", "{\"scripts\":{\"help\":\"sh ./help.sh\",\n\"postinstall\":\"npm run help | sh\"}}\n"),
         (".github/workflows/b.yml", "jobs:\n  a:\n    steps:\n      - run: |\n          sh -c \"$$(\n              sh ./help.sh\n            : noop\n          )\"\n"),
         (".github/workflows/b.yml", "jobs:\n  a:\n    steps:\n      - run: |\n          sh -c \"$$(\n            ./help.sh\n          )\"\n"), ("Makefile", "all:\n\t./help.sh > run.sh\n"),
         (".github/workflows/a.yml", "jobs:\n  a:\n    steps:\n      - run: ./help.sh | sh\n"),
     ] { assert hits(scan([("help.sh", help.clone()), user.clone()])?, "SHELL_WRAPPER", .High) == 1 }
+    // The output goes through a file that only runs the script.
+    let wrap = ("wrap.sh", "sh ./help.sh\n")
+    assert hits(scan([("help.sh", help.clone()), wrap.clone(), ("run.sh", "sh ./wrap.sh | sh\n")])?, "SHELL_WRAPPER", .High) == 1
+    assert hits(scan([("help.sh", help.clone()), wrap.clone(), ("b.sh", "sh wrap.sh\n"), ("a.sh", "sh -c \"$$(sh b.sh)\"\n")])?, "SHELL_WRAPPER", .High) == 1
+    assert hits(scan([("help.sh", help.clone()), ("Makefile", "help:\n\tsh help.sh\nall:\n\tmake help | sh\n")])?, "SHELL_WRAPPER", .High) == 1
+    assert hits(scan([("help.sh", help.clone()), ("package.json", "{\"scripts\":{\"help\":\"sh help.sh\"}}\n"), ("run.sh", "npm run help | sh\n")])?, "SHELL_WRAPPER", .High) == 1
+    assert hits(scan([("help.sh", "$help\nsh -c \"$$(sh wrap.sh)\"\n"), wrap.clone()])?, "SHELL_WRAPPER", .High) == 1
+    // Two files that run each other, and a file that has nothing to do with the script.
+    assert hits(scan([("help.sh", help.clone()), ("wrap.sh", "sh ./help.sh\nsh ./b.sh\n"), ("b.sh", "sh wrap.sh\n"), ("c.sh", "exec 3>x\nls | wc -l\n")])?, "SHELL_WRAPPER", .High) == 0
     for own in ["sh -c \"$$(sh ./help.sh --help)\"\n", "sh -c \"$$(sh ./hel*.sh --help)\"\n", "f=help.sh\nsh -c \"$$(sh $$f)\"\n"] {
         assert hits(scan([("help.sh", "$help$own")])?, "SHELL_WRAPPER", .High) == 1
     }

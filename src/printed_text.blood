@@ -347,30 +347,63 @@ priv fn uses_itself(file: str, path: str, texts: [ShownText]) -> bool {
     false
 }
 
-/// Whether another file of the project uses this script and could pass its output on.
+/// Whether a line can run this file. A build file or `package.json` is run by the name of its tool.
+priv fn calls(line: str, path: str, code: bool) -> bool {
+    let name = base_name(path)
+    if name == "Makefile" || name.ends_with(".mk") { return line.contains("make ") }
+    if name == "justfile" { return line.contains("just ") }
+    if name == "package.json" { return any_of(line, ["npm ", "yarn ", "bun "]) }
+    names_script(line, path, code)
+}
+
+/// Whether a file that runs this script could pass its output on. Files that only run it are added
+/// to `callers`, because their own output then has the text as well.
+priv fn used_by(f: ProjectFile, path: str, mut callers: Vec<str>) -> bool {
+    let code = f.path.ends_with(".blood")
+    if !is_script_file(f.path) && !code && base_name(f.path).contains(".") {
+        // `package.json` and other files with commands in them are not split into commands here.
+        if is_prose(f.path) || !calls(f.text, path, true) { return false }
+        if any_of(std.text.replace(f.text.clone(), ">=", ""), ["|", ">", "$$(", "<(", "`", "\\u"]) { return true }
+        if !callers.contains(f.path) { callers.push(f.path.clone()) }
+        return false
+    }
+    let lines = f.text.split("\n")
+    let yaml = f.path.ends_with(".yml") || f.path.ends_with(".yaml")
+    let uses: u64 = 0
+    let moved = false
+    for at in 0..lines.len() {
+        // Everything the file prints from here on goes elsewhere.
+        if lines[at].trim().starts_with("exec ") && lines[at].contains(">") { moved = true }
+        if !calls(lines[at], path, code) { continue }
+        // Each use is followed to the end of the file, so a file with very many is not read further.
+        uses += 1
+        if moved || uses > 100 || passes_on(lines, at, yaml) { return true }
+        // A variable that holds the name can be used anywhere.
+        for word in lines[at].split(" ") { if word.contains("=") && calls(word, path, code) { return true } }
+    }
+    if uses == 0 || yaml || callers.contains(f.path) { return false }
+    // The file can run itself through `$0`.
+    for line in lines {
+        if any_of(line, ["$$0", "$${0", "BASH_SOURCE"]) && !line.contains("dirname") && any_of(line, ["|", ">", "$$(", "`", "="]) { return true }
+    }
+    callers.push(f.path.clone())
+    false
+}
+
+/// Whether another file of the project uses this script and could pass its output on, also when it
+/// only runs a file that runs the script.
 priv fn used_elsewhere(snap: Snapshot, path: str) -> bool {
-    for f in snap.files {
-        if f.path == path { continue }
-        let code = f.path.ends_with(".blood")
-        if !is_script_file(f.path) && !code && base_name(f.path).contains(".") {
-            // `package.json` and other files with commands in them are not split into commands here.
-            if is_prose(f.path) || !names_script(f.text, path, true) { continue }
-            if any_of(std.text.replace(f.text.clone(), ">=", ""), ["|", ">", "$$(", "`", "\\u"]) { return true }
-            continue
+    let callers: Vec<str> = [path.clone()]
+    let k: u64 = 0
+    while k < callers.len() {
+        if k > 20 { return true }
+        let current = callers[k].clone()
+        for f in snap.files {
+            // How the script uses its own file is looked at in `uses_itself`.
+            if k == 0 && f.path == path { continue }
+            if used_by(f, current, mut callers) { return true }
         }
-        let lines = f.text.split("\n")
-        let yaml = f.path.ends_with(".yml") || f.path.ends_with(".yaml")
-        let uses: u64 = 0
-        for at in 0..lines.len() {
-            // Everything the file prints from here on goes elsewhere.
-            if lines[at].trim().starts_with("exec ") && lines[at].contains(">") { return true }
-            if !names_script(lines[at], path, code) { continue }
-            // Each use is followed to the end of the file, so a file with very many is not read further.
-            uses += 1
-            if uses > 100 || passes_on(lines, at, yaml) { return true }
-            // A variable that holds the name can be used anywhere.
-            for word in lines[at].split(" ") { if word.contains("=") && names_script(word, path, code) { return true } }
-        }
+        k += 1
     }
     false
 }

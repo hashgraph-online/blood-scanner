@@ -136,7 +136,7 @@ priv fn row_leaves(names: OwnNames, rows: [FlowRow], at: u64, kind: str, mut bud
             let on = receiver_before(code, dot)
             // `fn Type.send(` declares the method and sends nothing.
             let declares = code[..dot - on.len()].trim().ends_with("fn")
-            if !declares && !names.calls_own(rows, at, on, method, mut budget) && !(method == "send" && (is_queue(rows, at, on, mut budget) || names.holds_queue(rows, at, on, mut budget))) { return true }
+            if !declares && !names.calls_own(rows, at, on, method, mut budget) && !(method == "send" && (is_queue(rows, at, on, mut budget) || names.holds_queue(rows, at, entry_before(code, dot), mut budget))) { return true }
             from = dot + 1
         }
     }
@@ -331,8 +331,10 @@ priv fn trace_one(key: std.crypto.SipKey, heads: std.SecureMap<str, u64>, caller
             enqueue(mut work, row.scope, row.binding)
             for name in pattern_names(row.code) { enqueue(mut work, row.scope, name) }
             // What goes into a queue comes out of it again under the same name.
-            if (try row.code.find(".send(")) is .Ok(dot) {
-                let on = receiver_before(row.code, dot)
+            let from: u64 = 0
+            while (try row.code.find_from(".send(", from)) is .Ok(dot) {
+                from = dot + 1
+                let on = entry_before(row.code, dot).replace("[]", "")
                 if on.contains(".") { follow_field(rows, row.owner, on.split(".")[on.split(".").len() - 1], mut work, mut budget) }
                 else { enqueue(mut work, row.scope, on) }
             }

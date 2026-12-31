@@ -70,9 +70,49 @@ jobs:
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/blood-scanner" scan . --min-score 85 --fail-on-severity high \
-            --report "json=$RUNNER_TEMP/a.json" --report "sarif=$RUNNER_TEMP/a.sarif"
+            --report "json=$RUNNER_TEMP/a.json" --report "sarif=$RUNNER_TEMP/a.sarif" \
+            --report "cyclonedx=$RUNNER_TEMP/bom.json"
           jq -e '.schemaVersion == "blood-scan-result.v2" and .decision.gate == "clear"' "$RUNNER_TEMP/a.json"
-          jq -e '.version == "2.1.0"' "$RUNNER_TEMP/a.sarif"
+          jq -e '.version == "2.1.0" and .runs[0].invocations[0].executionSuccessful' "$RUNNER_TEMP/a.sarif"
+
+      - name: Check inventory and repeatability
+        run: |
+          set -euo pipefail
+          jq -e --slurpfile scan "$RUNNER_TEMP/a.json" '
+            .bomFormat == "CycloneDX" and .specVersion == "1.6" and
+            any(.metadata.properties[]; .name == "blood:treeDigest" and .value == $scan[0].input.treeDigest) and
+            any(.components[]; .name == "blood_scanner" and .version == $scan[0].tool.version) and
+            any(.components[]; .name == "regex" and .hashes[0].alg == "BLAKE3") and
+            (.components | length == (unique_by(."bom-ref") | length))
+          ' "$RUNNER_TEMP/bom.json"
+          "$RUNNER_TEMP/blood-scanner" scan . --format cyclonedx -o "$RUNNER_TEMP/repeat.json" > /dev/null
+          cmp "$RUNNER_TEMP/repeat.json" "$RUNNER_TEMP/bom.json"
+
+      - name: Missing input stays visible in both reports
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          printf 'Package {\n' > "$dir/package.blood"
+          code=0
+          "$RUNNER_TEMP/blood-scanner" scan "$dir" --format sarif \
+            --report "cyclonedx=$RUNNER_TEMP/partial.json" > "$RUNNER_TEMP/partial.sarif" || code=$?
+          test "$code" = 3
+          jq -e '.runs[0].invocations[0] | .executionSuccessful == false and
+            any(.toolExecutionNotifications[]; .descriptor.id == "unread-manifest")' "$RUNNER_TEMP/partial.sarif"
+          jq -e '.compositions[0].aggregate == "incomplete"' "$RUNNER_TEMP/partial.json"
+
+      - name: Withhold sensitive inventory fields
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          printf -v marker 'glpat-%020d' 0
+          printf 'Package { name: "sample", version: "1.2.3+%s" }\n' "$marker" > "$dir/package.blood"
+          printf 'Lock { deps: [LockedDep { name: "%s", version: "2.0.0" }] }\n' "$marker" > "$dir/package.lock"
+          "$RUNNER_TEMP/blood-scanner" scan "$dir" --format cyclonedx > "$RUNNER_TEMP/withheld.json"
+          jq -e --arg marker "$marker" '(.components | length == 1) and (.components[0].version == null) and
+            (tostring | contains($marker) | not) and .compositions[0].aggregate == "incomplete" and
+            any(.metadata.properties[]; .name == "blood:omitted" and .value == "1") and
+            any(.metadata.properties[]; .name == "blood:unversioned" and .value == "1")' "$RUNNER_TEMP/withheld.json"
 
       - name: Same files, same result hash
         run: |
@@ -131,6 +171,56 @@ jobs:
           write_step_summary: 'true'
           upload_sarif: ${{ github.event_name == 'push' && runner.os == 'Linux' }}
           sarif_file: ${{ runner.temp }}/scan.sarif
+
+      - name: Make a project whose only command is a package script
+        run: |
+          mkdir "$RUNNER_TEMP/scripts"
+          cp package.blood "$RUNNER_TEMP/scripts/"
+          printf '%s\n' '{"scripts":{"test":"echo hi"}}' > "$RUNNER_TEMP/scripts/package.json"
+
+      - name: Require Guard for package scripts alone
+        id: scripts
+        uses: ./
+        with:
+          plugin_dir: ${{ runner.temp }}/scripts
+          require_guard: 'true'
+
+      - name: Check command coverage independently of agent files
+        env:
+          FOLDER: ${{ steps.scripts.outputs.guard_folder }}
+          AGENTS: ${{ steps.scripts.outputs.guard_agents }}
+          REPORT: ${{ steps.scripts.outputs.guard_report }}
+        run: |
+          test "$FOLDER" = complete
+          test "$AGENTS" = not-needed
+          grep -F 'Checked 1 command.' "$REPORT"
+
+      - name: Prepare a project and an Action without Guard assets
+        run: |
+          mkdir -p "$RUNNER_TEMP/project" .without-guard
+          cp package.blood AGENTS.md "$RUNNER_TEMP/project/"
+          cp action.yml scanner-release.json .without-guard/
+          jq '.wheels = {} | .files = {}' hol-guard-release.json > .without-guard/hol-guard-release.json
+
+      - name: Require Guard when assets are unavailable
+        id: missing
+        continue-on-error: true
+        uses: ./.without-guard
+        with:
+          plugin_dir: ${{ runner.temp }}/project
+          require_guard: 'true'
+
+      - name: Missing coverage fails separately from the scan
+        env:
+          OUTCOME: ${{ steps.missing.outcome }}
+          FOLDER: ${{ steps.missing.outputs.guard_folder }}
+          AGENTS: ${{ steps.missing.outputs.guard_agents }}
+          GRADE: ${{ steps.missing.outputs.grade }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$FOLDER" = unavailable
+          test "$AGENTS" = unavailable
+          test -n "$GRADE"
 
       - name: Copy the Action with a wrong digest
         run: |

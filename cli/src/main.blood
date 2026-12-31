@@ -17,7 +17,7 @@ pub enum ScannerCmd {
         /// Directory to scan
         @cli.Command(positional: true)
         target: str,
-        /// Output format: text, json, markdown, sarif
+        /// Output format: text, json, markdown, sarif, cyclonedx
         @cli.Command(long: "format", default: "text", value_name: "FMT")
         format: str,
         /// Also write the report to this file
@@ -129,6 +129,7 @@ priv fn render(r: blood_scanner.Report, format: str) -> str {
     match format {
         "json" => r.json(),
         "sarif" => r.sarif(),
+        "cyclonedx" => r.cyclonedx(),
         "markdown" => r.markdown(),
         _ => r.text(),
     }
@@ -189,18 +190,18 @@ pub struct Scanned {
 
 /// Scans once, writes every report asked for, and gives back the result with its exit code.
 pub fn scan_once(q: ScanRequest) -> Scanned needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { CliError } {
-    let formats = ["text", "json", "markdown", "sarif"]
+    let formats = ["text", "json", "markdown", "sarif", "cyclonedx"]
     let known = false
     for f in formats { if f == q.format { known = true } }
-    if !known { fail CliError { message: "invalid --format \"${q.format}\" (expected text, json, markdown or sarif)" } }
+    if !known { fail CliError { message: "invalid --format \"${q.format}\" (expected text, json, markdown, sarif or cyclonedx)" } }
     let extra: Vec<(str, str)> = []
     for item in q.reports {
-        let at = std.text.find(item, "=") ?? 0
+        let at = try { std.text.find(item, "=")? } catch { _ => fail CliError { message: "--report needs FMT=FILE" } }
         let name = item[0..at].clone()
         let path = item[at + 1..item.len()].clone()
         let ok = false
         for f in formats { if f == name { ok = true } }
-        if !ok || path.is_empty() { fail CliError { message: "--report needs FMT=FILE, with text, json, markdown or sarif as FMT" } }
+        if !ok || path.is_empty() { fail CliError { message: "--report needs FMT=FILE, with text, json, markdown, sarif or cyclonedx as FMT" } }
         extra.push((name, path))
     }
     let threshold: Option<blood_scanner.Severity> = .None

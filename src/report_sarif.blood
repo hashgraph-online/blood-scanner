@@ -80,6 +80,21 @@ pub fn Report.sarif(r: Report) -> str {
             entry("suppressions", .List(accepted)),
         ]))
     }
+    // A policy failure is a completed execution. Missing input is not.
+    let notifications: Vec<Json> = []
+    for g in r.gaps {
+        if !g.reason.required() { continue }
+        notifications.push(.Object([
+            entry("level", .Text("error")),
+            entry("message", .Object([entry("text", .Text("${g.reason.meaning()} Count: ${g.count}."))])),
+            entry("descriptor", .Object([entry("id", .Text(g.reason.label()))])),
+        ]))
+    }
+    if r.complete && r.decision.gate is .Unknown {
+        notifications.push(.Object([
+            entry("level", .Text("error")), entry("message", .Object([entry("text", .Text("No check applied to this project."))])),
+        ]))
+    }
     Json.Object([
         entry("$$schema", .Text("https://json.schemastore.org/sarif-2.1.0.json")),
         entry("version", .Text("2.1.0")),
@@ -88,7 +103,13 @@ pub fn Report.sarif(r: Report) -> str {
                 entry("name", .Text(TOOL_NAME.clone())), entry("version", .Text(TOOL_VERSION.clone())),
                 entry("informationUri", .Text("https://github.com/hashgraph-online/blood-scanner")), entry("rules", .List(rules)),
             ]))])),
+            entry("invocations", .List([.Object([
+                entry("executionSuccessful", .Bool(r.complete && !(r.decision.gate is .Unknown))),
+                entry("toolExecutionNotifications", .List(notifications)),
+            ])])),
             entry("properties", .Object([
+                entry("gate", .Text(r.decision.gate.label())), entry("treeDigest", .Text(r.tree_digest.clone())),
+                entry("filesChecked", .Int(r.files_checked)), entry("filesSeen", .Int(r.files_seen)),
                 entry("packageNotes", .List([Json.Text(s.clone()) for s in r.package_notes])),
                 entry("resourceStatus", .Text(r.resource_summary())),
             ])),

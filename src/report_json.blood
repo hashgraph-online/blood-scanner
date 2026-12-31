@@ -14,6 +14,67 @@ priv fn count_of(findings: [Finding], severity: Severity) -> u64 {
 /// Percent of seen files whose contents were checked, rounded down.
 pub fn Report.percent(r: Report) -> u64 { if r.files_seen == 0 { 0 } else { r.files_checked * 100 / r.files_seen } }
 
+/// Manifest strings are untrusted. Never copy a URL, path or arbitrary prose into a component.
+priv fn component_word(value: str) -> bool {
+    if value.is_empty() || value.len() > 1024 { return false }
+    if !std.text.is_ascii_alnum(value.byte(0)) && value.byte(0) != '_' { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' && c != '.' && c != '+' { return false }
+    }
+    true
+}
+
+priv fn bom_property(key: str, value: str) -> Json {
+    .Object([entry("name", .Text("blood:$key")), entry("value", .Text(value.clone()))])
+}
+
+priv struct Bill {
+    rows: Vec<Json> = [],
+    omitted: u64 = 0,
+    unversioned: u64 = 0,
+}
+
+priv fn Bill.add(mut bill: Bill, source: str, name: str, version: str, commit: str, digest: str) {
+    if !component_word(name) { bill.omitted += 1; return }
+    let properties: Vec<Json> = [bom_property("source", source)]
+    if !commit.is_empty() { properties.push(bom_property("commit", commit)) }
+    let fields: Vec<JsonField> = [
+        entry("type", .Text("library")), entry("bom-ref", .Text("blood-$source-${bill.rows.len()}")),
+        entry("name", .Text(name.clone())), entry("properties", .List(properties)),
+    ]
+    if component_word(version) { fields.push(entry("version", .Text(version.clone()))) } else { bill.unversioned += 1 }
+    if !digest.is_empty() {
+        fields.push(entry("hashes", .List([.Object([entry("alg", .Text("BLAKE3")), entry("content", .Text(digest.clone()))])])))
+    }
+    bill.rows.push(.Object(fields))
+}
+
+/// One record per manifest or lock entry. A lock can cover several packages, and
+/// names can recur in independent workspaces. No name-based merging or guessed edges.
+pub fn Report.cyclonedx(r: Report) -> str {
+    let bill = Bill {}
+    for e in r.inventory.components { bill.add(e.source, e.name, e.version, e.commit, e.digest) }
+    let problems: u64 = 0
+    for f in r.findings {
+        if f.rule_id == "LOCKFILE_MISMATCH" || f.rule_id == "LOCKFILE_MISSING" { problems += 1 }
+    }
+    let partial = !r.complete || r.decision.gate is .Unknown || problems > 0 || bill.omitted > 0 || bill.unversioned > 0 || bill.rows.is_empty()
+    let properties: Vec<Json> = [
+        bom_property("scope", "manifests-and-locks"), bom_property("treeDigest", r.tree_digest),
+        bom_property("scannerVersion", TOOL_VERSION), bom_property("gate", r.decision.gate.label()),
+        bom_property("lockFindings", "$problems"), bom_property("omitted", "${bill.omitted}"),
+        bom_property("unversioned", "${bill.unversioned}"),
+        bom_property("scanComplete", if r.complete { "true" } else { "false" }),
+    ]
+    Json.Object([
+        entry("bomFormat", .Text("CycloneDX")), entry("specVersion", .Text("1.6")), entry("version", .Int(1)),
+        entry("metadata", .Object([entry("properties", .List(properties))])),
+        entry("components", .List(bill.rows)),
+        entry("compositions", .List([.Object([entry("aggregate", .Text(if partial { "incomplete" } else { "unknown" }))])])),
+    ]).pretty()
+}
+
 priv fn changes_json(items: [PowerChange]) -> Json {
     let out: Vec<Json> = []
     for c in items {

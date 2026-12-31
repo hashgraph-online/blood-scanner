@@ -679,7 +679,17 @@ pub fn run_checks(mut snap: Snapshot, first: FirstParty) -> Ledger fails { ScanF
     check_ffi(p, pats.native_code, mut out)
     check_powers(p, pats.powers, mut out)
     check_binaries(snap, mut out)
+    for m in p.manifests {
+        out.inventory.components.push(BillComponent {
+            source: "manifest", name: m.name.clone(), version: m.version.clone(),
+        })
+    }
     check_locks(snap, p, mut out)
+    // Reuse the compiled patterns on decoded values before keeping export metadata.
+    for c in mut out.inventory.components {
+        if c.name.len() > 1024 || !match_all(pats.secrets, c.name).is_empty() { c.name = "" }
+        if c.version.len() > 1024 || !match_all(pats.secrets, c.version).is_empty() { c.version = "" }
+    }
     check_names(snap, p, mut out)
     check_hidden(snap, p, mut out)
     check_store(snap, mut out)

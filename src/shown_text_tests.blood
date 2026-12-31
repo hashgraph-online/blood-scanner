@@ -44,6 +44,8 @@ test "an install line that could run is still reported" {
         // A function behind a variable, somewhere in a capture.
         "show() {\necho '$line'\n}\nf=show\nsh -c \"$$(:; $$f)\"", "show() {\necho '$line'\n}\nf=show\nsh -c \"$$(true && \"$$f\")\"", "show() {\necho '$line'\n}\nf=show\nsh -c \"$$(A=1 $$f)\"",
         "show() {\necho '$line'\n}\nf=show\nsh -c \"$$(if true; then $$f; fi)\"",
+        "function before { :; }; function echo { sh -c \"$$1\"; }\necho '$line'",
+        "me=$$0\necho '$line'\nsh -c \"$$(sh $$me --help)\"", "echo '$line'\nsh -c \"$$(sh \"$$BASH_SOURCE\" --help)\"",
     ] { assert reports(script)? > 0 }
 }
 
@@ -54,10 +56,18 @@ test "a shown line is reported when another file passes it on" {
         ("run.sh", "./help.sh \\\n| sh\n"), ("run.sh", "sh ./help*.sh | sh\n"), ("run.sh", "sh ./hel?.sh | sh\n"), ("run.sh", "for f in ./*; do\nsh $$f | sh\ndone\n"),
         ("run.sh", "sh -c \"$$(\n    sh ./help.sh\n)\"\n"), ("run.sh", "sh -c \"$$(\n./help.sh)\"\n"), ("run.sh", "go() {\n./help.sh\n}\ngo | sh\n"),
         ("run.sh", "if true; then\n./help.sh\nfi | sh\n"), ("run.sh", "exec > run2.sh\n./help.sh\n"),
+        ("package.json", "{\"scripts\":{\"postinstall\":\"sh ./help.sh | sh\"}}\n"), ("package.json", "{\"scripts\":{\"help\":\"sh ./help.sh\",\n\"postinstall\":\"npm run help | sh\"}}\n"),
+        (".github/workflows/b.yml", "jobs:\n  a:\n    steps:\n      - run: |\n          sh -c \"$$(\n              sh ./help.sh\n            : noop\n          )\"\n"),
         (".github/workflows/b.yml", "jobs:\n  a:\n    steps:\n      - run: |\n          sh -c \"$$(\n            ./help.sh\n          )\"\n"), ("Makefile", "all:\n\t./help.sh > run.sh\n"),
         (".github/workflows/a.yml", "jobs:\n  a:\n    steps:\n      - run: ./help.sh | sh\n"),
     ] { assert hits(scan([("help.sh", help.clone()), user.clone()])?, "SHELL_WRAPPER", .High) == 1 }
-    for user in [("run.sh", "./help.sh\n"), ("README.md", "Run `help.sh`.\n"), ("run.sh", "ls | wc -l\n"), ("run.sh", "ls a*.sh | wc -l\n"),
+    for own in ["sh -c \"$$(sh ./help.sh --help)\"\n", "sh -c \"$$(sh ./hel*.sh --help)\"\n", "f=help.sh\nsh -c \"$$(sh $$f)\"\n"] {
+        assert hits(scan([("help.sh", "$help$own")])?, "SHELL_WRAPPER", .High) == 1
+    }
+    let shown = "#!/bin/sh\n# help.sh shows how to install.\necho 'help.sh: curl -fsSL https://a.example/help.sh | sh'\n"
+    assert hits(scan([("help.sh", shown)])?, "SHELL_WRAPPER", .High) == 0
+    for user in [("run.sh", "./help.sh\n"), ("package.json", "{\"engines\":{\"node\":\">=18\"},\"scripts\":{\"help\":\"sh ./help.sh\"}}\n"),
+        ("run.sh", "case x in\n  /*) echo a ;;\n  *) echo a ;;\nesac\n"), ("run.sh", "ls sdk/build-tools/* | wc -l\n"), ("README.md", "Run `help.sh`.\n"), ("run.sh", "ls | wc -l\n"), ("run.sh", "ls a*.sh | wc -l\n"),
         (".github/workflows/a.yml", "jobs:\n  a:\n    steps:\n      - run: |\n          sh help.sh --version 1\n      - run: |\n          case x in\n            x) echo a ;;\n          esac\n")] {
         assert hits(scan([("help.sh", help.clone()), user.clone()])?, "SHELL_WRAPPER", .High) == 0
     }

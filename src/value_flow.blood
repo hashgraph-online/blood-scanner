@@ -50,7 +50,8 @@ priv fn param_name(raw: str) -> str {
 }
 
 priv fn identifies(s: str, name: str) -> bool {
-    if name.is_empty() || !s.contains(name) { return false }
+    // The discard pattern is not a variable reference.
+    if name.is_empty() || name == "_" || !s.contains(name) { return false }
     let i: u64 = 0
     while i < s.len() {
         if !is_word_byte(s.byte(i)) { i += 1; continue }
@@ -143,7 +144,7 @@ priv fn row_leaves(names: OwnNames, rows: [FlowRow], at: u64, kind: str, mut bud
 }
 
 priv fn enqueue(mut work: Reached, scope: str, name: str) {
-    if name.is_empty() || work.list.len() >= REACH { return }
+    if name.is_empty() || name == "_" || work.list.len() >= REACH { return }
     let key = "$scope\n$name"
     if work.seen.contains_str(key) { return }
     work.seen.insert(key, work.list.len())
@@ -240,7 +241,9 @@ priv fn learn_calls(code: str, row: u64, mut callers: std.SecureMap<str, u64>, m
 priv fn trace_one(key: std.crypto.SipKey, heads: std.SecureMap<str, u64>, callers: std.SecureMap<str, u64>, sites: [CallSite], names: OwnNames, rows: [FlowRow], origin: u64, p: Project, mut facts: Vec<Behavior>, mut ended: std.SecureMap<str, u64>, mut budget: u64) -> bool {
     let source = rows[origin]
     let group = "${source.owner}:${source.origin}"
-    let work = Reached { list: [Taint { scope: source.scope.clone(), name: source.binding.clone() }], seen: std.SecureMap.with_key(key) }
+    // A source without a name can still directly reach a sink on its own row. Never
+    // cache that check as a verdict for another one in the function.
+    let work = Reached { list: [Taint { scope: source.scope.clone(), name: source.binding.clone() }], seen: std.SecureMap.with_key(key), whole: !source.binding.is_empty() && source.binding != "_" }
     work.seen.insert("${source.scope}\n${source.binding}", 0)
     let at: u64 = 0
     while at < work.list.len() {
@@ -326,13 +329,14 @@ priv fn trace_one(key: std.crypto.SipKey, heads: std.SecureMap<str, u64>, caller
                 enqueue(mut work, row.scope, "@file:${row.literal}")
             }
             enqueue(mut work, row.scope, row.binding)
+            for name in pattern_names(row.code) { enqueue(mut work, row.scope, name) }
             // What goes into a queue comes out of it again under the same name.
             if (try row.code.find(".send(")) is .Ok(dot) {
                 let on = receiver_before(row.code, dot)
                 if on.contains(".") { follow_field(rows, row.owner, on.split(".")[on.split(".").len() - 1], mut work, mut budget) }
                 else { enqueue(mut work, row.scope, on) }
             }
-            if (row.tail && row.binding.is_empty() && !row.code.ends_with("{")) || row.code.starts_with("return ") || row.code.contains("{ return ") {
+            if (row.tail && row.binding.is_empty() && gives_result(row.code)) || row.code.starts_with("return ") || row.code.contains("{ return ") {
                 enqueue(mut work, row.scope, "@return")
             }
             if !result && !current.name.is_empty() { follow_call(names, rows, i, current.name, mut work, mut budget) }
@@ -443,11 +447,14 @@ pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>
                 literal = "\x00"
             }
             // A call consumes a path or URL. Its return value is not that path.
-            if !binding.is_empty() && !is_constant(code) && binding.len() <= 128 && !read && !write && !run &&
+            if !binding.is_empty() && binding != "_" && !is_constant(code) && binding.len() <= 128 && !read && !write && !run &&
                 (!code.contains("(") || code.contains(".join(") || code.contains(".clone(")) {
                 copied += literal.len()
                 if copied > 4194304 { return false }
-                names.insert("$owner:$scope:$binding", literal.clone())
+                let known = "$owner:$scope:$binding"
+                // The lines after a deferred block still see the earlier value, so neither one is certain.
+                let before = if stmt.deferred { names.get_cloned_str(known) ?? literal.clone() } else { literal.clone() }
+                names.insert(known, if before == literal { literal.clone() } else { "\x00" })
             }
             let testing = !p.test_reason(i, stmt.start).is_empty()
             if write && facts.len() < 256 {
@@ -463,7 +470,7 @@ pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>
             if origin == "private-file" || (network && origin == "environment") || (process && origin == "download-start") {
                 origins.push(rows.len())
             }
-            rows.push(FlowRow { owner, file: i, line, scope: scope.clone(), code, testing, origin, binding, literal, tail: stmt.tail })
+            rows.push(FlowRow { owner, file: i, line, scope: scope.clone(), code, testing, origin, binding, literal, tail: stmt.tail && !stmt.deferred })
         }
     }
     if origins.is_empty() { return complete && facts.len() < 256 }

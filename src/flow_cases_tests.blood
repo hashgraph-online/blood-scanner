@@ -185,3 +185,166 @@ fn sample() {
 """
     expect_behavior(scan([("src/demo.blood", fn_param)])?, "private-file", true)
 }
+
+test "an inline discarded child-process result does not taint unrelated network traffic" {
+    // This is source text for scan only; no child or network connection is started.
+    let source = """
+namespace repro.main
+fn start(program: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if key.is_empty() { continue }
+        env.push("$$key=$$value")
+    }
+    let cmd = std.sys.Command { env: .Some(env), ..std.sys.command(program) }
+    let done = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
+    done.status is .Code { code: 0 }
+}
+fn main() needs { std.sys.Env, std.sys.Net, std.sys.Process } fails { std.sys.IoError } {
+    if true { let _ = start("true") }
+    let port: u16 = if std.os.target() is .Windows { 8081 } else { 8080 }
+    let sock = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move sock)
+    std.sys.Net.send(sock, "hello")?
+}
+"""
+    for body in [source.clone(), source.replace("std.sys.Net.send(sock, \"hello\")?", "let _ = std.sys.Net.send(sock, \"hello\")?")] {
+        let r = scan([("src/demo.blood", body.clone())])?
+        for b in r.behaviors { assert b.kind != "environment" }
+    }
+}
+
+test "discarding the environment itself does not connect unrelated results" {
+    for source in [
+        "fn sample() {\nlet _ = MockEnv.vars()\nlet _ = MockNetwork.post(\"constant\")\n}",
+        "fn read() { let _ = MockEnv.vars() }\nfn sample() {\nlet result = read()\nMockNetwork.post(result)\n}",
+    ] {
+        let r = scan([("src/demo.blood", source.clone())])?
+        for b in r.behaviors { assert b.kind != "environment" }
+    }
+}
+
+test "discarding a network result still detects the actual environment transfer" {
+    for body in [
+        "let _ = MockEnv.vars()\nlet _ = MockNetwork.post(MockEnv.vars())",
+        "let data = MockEnv.vars()\nlet _ = MockNetwork.post(data)",
+        "let _data = MockEnv.vars()\nMockNetwork.post(_data)",
+    ] {
+        expect_behavior(scan([("src/demo.blood", "fn sample() {\n$body\n}")])?, "environment", true)
+    }
+}
+
+test "an assignment inside a control-flow block still carries values" {
+    for body in [
+        "if ready { let data = MockEnv.vars()\nMockNetwork.post(data)\n}",
+        "if ready { if checked { let data = MockEnv.vars()\nMockNetwork.post(data)\n}\n}",
+        "let data = []\nwhile ready { data = MockEnv.vars()\nMockNetwork.post(data)\n}",
+        "let data = []\nif ready { data.extend(MockEnv.vars())\nMockNetwork.post(data)\n}",
+    ] {
+        expect_behavior(scan([("src/demo.blood", "fn sample() {\n$body\n}")])?, "environment", true)
+    }
+}
+
+test "binding names are real names rather than control-flow keywords" {
+    for item in [
+        ("if ready { let data = source()", "data"),
+        ("if ready { if checked { let data = source()", "data"),
+        ("while ready { cmd.args = data", "cmd"),
+        ("if ready { data.extend(source())", "data"),
+        ("fn sample() { let data = source()", "data"),
+        ("return request.body(data)", ""),
+        ("defer request.header(data)", ""),
+        ("if ready { note(\"let fake = source()\")", ""),
+        ("let port: u16 = if ready { 8081", "port"),
+        ("for entry in MockEnv.vars() {", "entry"),
+        ("if on is .Some(data) {", "data"),
+        ("let mut data = source()", "data"),
+    ] {
+        assert last_name(item.0) == item.1
+    }
+}
+
+test "a value assigned inside a one-line block is followed" {
+    let lines: Vec<str> = [
+        "if ready { let copy = item; MockNetwork.post(copy) }",
+        "if ready { copy = item }\n    MockNetwork.post(copy)",
+        "if ready { ignore(1) } else { copy = item }\n    MockNetwork.post(copy)",
+        "if ready { if sure { copy = item } }\n    MockNetwork.post(copy)",
+        "while ready { copy.push(item) }\n    MockNetwork.post(copy)",
+        "if copy.insert(item) { ignore(1) }\n    MockNetwork.post(copy)",
+    ]
+    for line in lines {
+        let code = "namespace demo\nfn sample(ready: bool, sure: bool) {\n    let item = MockFs.read_text(\"fixture/.ssh/id_ed25519\")\n    $line\n}\n"
+        expect_behavior(scan([("src/demo.blood", code)])?, "private-file", true)
+    }
+}
+
+/// The name that the last statement of a piece of code gives a value to.
+fn last_name(code: str) -> str {
+    let whole = true
+    let layer = split_layers(code).code
+    let all = statements(layer, mut whole)
+    let last = all[all.len() - 1]
+    assigned_name(layer[last.start..last.end])
+}
+
+test "what a condition reads stays apart from the block after it" {
+    let quiet: Vec<str> = [
+        "fn sample() {\n    if MockEnv.vars().is_empty() { let data = 0\n    MockNetwork.post(data)\n    }\n}",
+        "fn read() {\n    let saved = []\n    let data = MockEnv.vars()\n    defer saved.extend(data)\n}\nfn sample() {\n    let result = read()\n    MockNetwork.post(result)\n}",
+        "fn read() {\n    let data = MockEnv.vars()\n    for entry in [0] { assert !data.is_empty() }\n}\nfn sample() {\n    let result = read()\n    MockNetwork.post(result)\n}",
+        "fn sample() {\n    for (key, value) in MockEnv.vars() { ignore(1) }\n    MockNetwork.post(other)\n}",
+    ]
+    for code in quiet {
+        for b in scan([("src/demo.blood", "namespace demo\n$code\n")])?.behaviors { assert b.kind != "environment" }
+    }
+    let sent: Vec<str> = [
+        "if MockEnv.vars() is .Some(data) { let other = 0\n    MockNetwork.post(data)\n    }",
+        "if ready { return request.body(MockEnv.vars()) }\n    MockNetwork.post(MockEnv.vars())",
+        "if mark == '\"' { let data = MockEnv.vars()\n    MockNetwork.post(data) }",
+        "if mark == '{' { let data = MockEnv.vars()\n    MockNetwork.post(data) }",
+        "let data = MockEnv.vars()\n    defer { MockNetwork.post(data) }",
+        "let saved = []\n    let data = MockEnv.vars()\n    defer { saved.extend(data); MockNetwork.post(saved) }",
+        "let saved = []\n    if ready {\n        defer { saved.extend(MockEnv.vars()) }\n    }\n    MockNetwork.post(saved)",
+        "defer { let data = MockEnv.vars()\n    MockNetwork.post(data) }",
+        "defer { ignore(1) }\n    let data = MockEnv.vars()\n    MockNetwork.post(data)",
+        "for (key, value) in MockEnv.vars() { MockNetwork.post(value) }",
+        "for (key, value) in MockEnv.vars() {\n    MockNetwork.post(value)\n    }",
+        "if MockEnv.vars() is .Some((key, value)) { MockNetwork.post(value) }",
+        "let (key, value) = MockEnv.vars()\n    MockNetwork.post(value)",
+    ]
+    for body in sent {
+        expect_behavior(scan([("src/demo.blood", "namespace demo\nfn sample(ready: bool, mark: u8) {\n    $body\n}\n")])?, "environment", true)
+    }
+}
+
+test "names of assignments" {
+    let cases: Vec<(str, str)> = [
+        ("let a = b", "a"), ("a = b", "a"), ("if c { a = b", "a"), ("if c { let a = b", "a"),
+        ("else { a = b", "a"), ("if c == \"{\" { a = b", "a"), ("if c { if d { a = b", "a"),
+        ("if a.push(b) {", "a"), ("return a.push(b)", ""), ("if c is .Some(a) {", "a"),
+        ("priv fn f(c: u64 = 3) {", ""), ("fn f() { a = b", "a"), ("if c {", ""), ("if c { f(a)", ""),
+        ("test = b", "test"), ("let test = b", "test"), ("test \"t\" { a = b", "a"), ("iffy = b", "iffy"), ("{ a = b", "a"),
+        ("pub const A: str = b", "A"), ("priv const A: str = b", "A"),
+        ("if c == '\"' { a = b", "a"), ("if c == \"\\\"{\" { a = b", "a"),
+        ("${std.text.repeat("if c { ", 4000)}a = b", "a"),
+    ]
+    for c in cases { assert last_name(c.0) == c.1 }
+}
+
+test "many braces after a long space take one pass" {
+    let whole = true
+    let all = statements("namespace demo\n${std.text.repeat(" ", 400000)}${std.text.repeat("{", 400000)}\nlet a = b", mut whole)
+    assert whole && all.len() > 1
+}
+
+test "code that cannot be followed is reported as not checked" {
+    let long = std.text.repeat(" ", 131072)
+    for body in [
+        "let path = \"fixture/.ssh/id_ed25519\"\n    defer { path = \"fixture/public.txt\" }\n    let data = MockFs.read_text(path)\n    MockNetwork.post(data)",
+        "if MockFs.read_text(\"fixture/.ssh/id_ed25519\") is .Ok(data)$long{\n    MockNetwork.post(data)\n    }",
+    ] {
+        let r = scan([("src/demo.blood", "namespace demo\nfn sample() {\n    $body\n}\n")])?
+        assert !r.complete
+    }
+}

@@ -7,6 +7,8 @@ pub struct Statement {
     pub end: u64,
     pub line: u64,
     pub tail: bool = false,
+    /// Whether it is in a `defer { ... }` block. Such a block runs later than the lines after it.
+    pub deferred: bool = false,
 }
 
 pub fn statements(code: str, mut complete: bool) -> Vec<Statement> {
@@ -17,12 +19,33 @@ pub fn statements(code: str, mut complete: bool) -> Vec<Statement> {
     let first = line
     let at: u64 = 0
     let quoted = false
+    let braces: u64 = 0
+    let deferred = false
+    let outside: u64 = 0
     while at <= code.len() {
         let b = if at == code.len() { 10u8 } else { code.byte(at) }
+        // Leave out the space before a statement once, not again at every brace.
+        if at == start && at < code.len() && b != 10 && b <= 32 { start += 1; at += 1; continue }
+        // A quote or a brace between single quotes is one character, not the start of anything.
+        if b == 39 && !quoted {
+            let close = if at + 1 < code.len() && code.byte(at + 1) == 92 { at + 3 } else { at + 2 }
+            if close < code.len() && code.byte(close) == 39 && code.byte(at + 1) != 10 { at = close + 1; continue }
+        }
         if b == '"' { quoted = !quoted }
         if !quoted {
             if b == '(' || b == '[' { depth += 1 }
             if (b == ')' || b == ']') && depth > 0 { depth -= 1 }
+        }
+        // `if ready { x = y` is two statements. What the condition reads does not go into `x`.
+        if b == '{' && !quoted && depth == 0 && starts_block(code[start..at]) {
+            if result.len() >= 240000 { complete = false; break }
+            // Too long to look into, brace included.
+            if at + 1 - start > 131072 { complete = false }
+            result.push(Statement { start, end: at + 1, line: first, deferred })
+            let word = leading_word(code[start..at])
+            if !deferred && (word == "defer" || word == "errdefer") { deferred = true; outside = braces }
+            start = at + 1
+            first = line
         }
         if at == code.len() || (!quoted && depth == 0 && (b == 10 || b == ';' || b == '}')) {
             let chunk = code[start..at].trim()
@@ -36,17 +59,22 @@ pub fn statements(code: str, mut complete: bool) -> Vec<Statement> {
                 // A static data table with no calls cannot perform I/O. One that carries text is
                 // kept, so that using it as a path is noticed.
                 if chunk.contains("(") { complete = false }
-                else if is_constant(chunk) || holds_text(chunk) { result.push(Statement { start, end: at, line: first }) }
+                else if is_constant(chunk) || holds_text(chunk) { result.push(Statement { start, end: at, line: first, deferred }) }
                 else if chunk.contains("\"") { complete = false }
             }
             else if !chunk.is_empty() {
-                result.push(Statement { start, end: at, line: first, tail: b == '}' })
+                result.push(Statement { start, end: at, line: first, tail: b == '}', deferred })
             } else if b == '}' && !result.is_empty() {
                 let last = result.len() - 1
                 result[last].tail = true
             }
             start = at + 1
             first = if b == 10 { line + 1 } else { line }
+        }
+        if b == '{' && !quoted { braces += 1 }
+        if b == '}' && !quoted && braces > 0 {
+            braces -= 1
+            if braces == outside { deferred = false }
         }
         if b == 10 { line += 1 }
         at += 1
@@ -63,7 +91,72 @@ priv fn holds_text(code: str) -> bool {
     code.starts_with("let ") && code.split("\"").len() == 3 && !code.contains("{") && !code.contains("+")
 }
 
+/// Words that can come before a name on the same line. Blood keeps all of them for itself.
+priv const LEADING_WORDS: [str; 15] = ["if", "else", "while", "loop", "match", "return", "defer", "errdefer", "unsafe", "try", "fn", "pub", "priv", "for", "test"]
+
+priv fn leading_word(code: str) -> str {
+    for w in LEADING_WORDS {
+        if !code.starts_with(w) || (code.len() > w.len() && is_word_byte(code.byte(w.len()))) { continue }
+        // `test` is only special before a title. It can also be the name of a variable.
+        if w == "test" && !code.starts_with("test \"") { return "" }
+        return w
+    }
+    ""
+}
+
+/// Whether a `{` after this code starts a block, and not a value.
+priv fn starts_block(code: str) -> bool {
+    let word = leading_word(code)
+    if word == "pub" || word == "priv" {
+        let at = word.len()
+        while at < code.len() && at < 64 && code.byte(at) <= 32 { at += 1 }
+        return code[at..].starts_with("fn ")
+    }
+    // `return Point { x: 1 }` gives back a value.
+    !word.is_empty() && word != "return"
+}
+
+/// The variable that a statement gives a value to. `if seen.insert(x) {` answers `seen`.
 pub fn assigned_name(code: str) -> str {
+    let rest = code.trim().clone()
+    for _ in 0..LEADING_WORDS.len() {
+        let word = leading_word(rest)
+        if word.is_empty() || word == "for" || is_constant(rest) { return target_name(rest) }
+        // Nothing runs after a `return`, and what a `defer` changes is only changed later.
+        if word != "if" && word != "while" && word != "match" && word != "else" && word != "try" && word != "unsafe" { return "" }
+        rest = rest[word.len()..].trim().clone()
+    }
+    ""
+}
+
+/// Every name in a pattern that takes a value apart, such as `for (key, value) in pairs {`.
+pub fn pattern_names(code: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let from: u64 = 0
+    let close = ")"
+    if code.starts_with("for (") { from = 4; close = " in " }
+    else if code.starts_with("let (") { from = 4 }
+    else if (try code.find(" is .")) is .Ok(i) { from = i + 5 }
+    else { return names }
+    let end = try { code.find_from(close, from)? } catch { _ => return names }
+    while from < end && names.len() < 64 {
+        while from < end && !is_word_byte(code.byte(from)) { from += 1 }
+        let name = first_name(code, from)
+        if name.is_empty() { break }
+        from += name.len()
+        // `Some` in `.Some(value)` is not a variable.
+        if from <= end && name != "mut" && name != "_" && (from == code.len() || code.byte(from) != '(') { names.push(name) }
+    }
+    names
+}
+
+/// Whether this last statement of a function can be its result. An `assert` has none.
+pub fn gives_result(code: str) -> bool {
+    let word = leading_word(code)
+    word != "defer" && word != "errdefer" && !code.ends_with("{") && !code.starts_with("assert ") && !code.starts_with("assert(")
+}
+
+priv fn target_name(code: str) -> str {
     for prefix in ["let mut ", "let ", "pub const ", "priv const ", "const ", "for "] {
         if code.starts_with(prefix) { return first_name(code, prefix.len()) }
     }

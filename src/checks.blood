@@ -164,8 +164,9 @@ priv fn check_shell(snap: Snapshot, p: Project, pats: Patterns, mut out: Ledger)
         let hits = match_all(pats.download_pipe, f.text)
         if hits.is_empty() { continue }
         let lines = LineIndex.of(f.text)
+        let shown = shown_matches(snap, f.path, f.text, [(h.lo, h.hi) for h in hits])
         for h in hits {
-            if in_yaml_comment(f.text, h.lo) || is_written_note(f.text, h.lo) { continue }
+            if in_yaml_comment(f.text, h.lo) || is_written_note(f.text, h.lo) || shown.contains(h.lo) { continue }
             out.find("SHELL_WRAPPER", f.path, lines.line(h.lo), h.id, "Script contains ${h.what}.", "")
         }
     }

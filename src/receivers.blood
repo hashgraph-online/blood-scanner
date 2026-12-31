@@ -11,7 +11,7 @@ pub struct OwnNames {
 
 pub fn OwnNames.new(key: std.crypto.SipKey) -> OwnNames { OwnNames { known: std.SecureMap.with_key(key), fields: std.SecureMap.with_key(key) } }
 
-priv fn word_from(s: str, at: u64) -> str {
+pub fn word_from(s: str, at: u64) -> str {
     let end = at
     while end < s.len() && is_word_byte(s.byte(end)) { end += 1 }
     s[at..end].clone()
@@ -51,7 +51,7 @@ pub fn OwnNames.learn(mut names: OwnNames, owner: u64, code: str) {
 }
 
 /// The declared type of every field, read in order because a field stands below its struct's name.
-/// A queue inside the program is "@queue". Another type with parameters, or two structs of one name that disagree, gives "".
+/// A queue inside the program is "@queue" and a list of them "@queue[]". Another type with parameters, or two structs of one name that disagree, gives "".
 pub fn OwnNames.learn_fields(mut names: OwnNames, rows: [FlowRow]) {
     let inside = ""
     let file: u64 = 0
@@ -72,7 +72,7 @@ pub fn OwnNames.learn_fields(mut names: OwnNames, rows: [FlowRow]) {
             let name = halves[0].trim().split(" ")[halves[0].trim().split(" ").len() - 1].clone()
             let declared = word_from(halves[1].trim(), 0)
             let after = halves[1].trim()[declared.len()..].trim()
-            let kind = if queue_type(halves[1]) { "@queue" } else if after.is_empty() || after.starts_with("= ") { declared } else { "" }
+            let kind = if queue_type(halves[1]) { "@queue" } else if declared == "Vec" && after.starts_with("<") && queue_type(after[1..]) { "@queue[]" } else if after.is_empty() || after.starts_with("= ") { declared } else { "" }
             let key = "${row.owner}:$inside.$name"
             let earlier = names.fields.get_cloned_str(key) ?? kind
             names.fields.insert(key, if earlier == kind { kind } else { "" })
@@ -91,6 +91,20 @@ pub fn receiver_before(code: str, dot: u64) -> str {
     let start = dot
     while start > 0 && (is_word_byte(code.byte(start - 1)) || code.byte(start - 1) == '.') { start -= 1 }
     code[start..dot].clone()
+}
+
+/// The same for a call on one entry of a list: `value.list[n]` gives "value.list[]".
+pub fn entry_before(code: str, dot: u64) -> str {
+    if dot == 0 || code.byte(dot - 1) != ']' { return receiver_before(code, dot) }
+    let depth: u64 = 0
+    let at = dot
+    while at > 0 {
+        at -= 1
+        if code.byte(at) == ']' { depth += 1 }
+        if code.byte(at) == '[' { depth -= 1 }
+        if depth == 0 { return "${receiver_before(code, at)}[]" }
+    }
+    ""
 }
 
 /// The type a `let` gives its name, read from the text after that name.
@@ -148,7 +162,8 @@ priv fn bound_type(names: OwnNames, row: FlowRow, name: str, cut: bool) -> Optio
             found = .Some(if generic || !whole { "" } else { declared })
         } else if before.trim().ends_with("let") {
             found = .Some(assigned_type(names, row.owner, code[i..], cut))
-        } else if code.contains("=>") || code.contains(" is ") ||
+        // An arrow binds names in front of it. Behind the last one a name is only used.
+        } else if code[i..].contains("=>") || code.contains(" is ") ||
             (before.contains("let ") && !before.contains(" = ")) || (before.contains("for ") && !before.contains(" in ")) {
             found = .Some("")
         }
@@ -205,9 +220,11 @@ pub fn OwnNames.calls_own(names: OwnNames, rows: [FlowRow], at: u64, name: str, 
         names.known.contains_str("${rows[at].owner}:$kind.$method")
 }
 
-/// Whether `value.field` on line `at` is a queue inside this program.
+/// Whether `value.field` on line `at`, or one entry of the list `value.field[]`, is a queue inside this program.
 pub fn OwnNames.holds_queue(names: OwnNames, rows: [FlowRow], at: u64, name: str, mut budget: u64) -> bool {
     if !name.contains(".") { return false }
     let clash = false
-    names.kind_of(rows, at, name, false, mut clash, mut budget) == "@queue" && !clash
+    let entry = name.ends_with("[]")
+    let field = if entry { name[..name.len() - 2].clone() } else { name.clone() }
+    names.kind_of(rows, at, field, false, mut clash, mut budget) == (if entry { "@queue[]" } else { "@queue" }) && !clash
 }

@@ -138,8 +138,8 @@ test "the comment shows the result and nothing else" {
 test "the comment says where each finding is and how to fix it" {
     let said = scan_comment(pull_of([scanned()?], 0), WORKFLOW, RUN)
     let page = "https://github.com/hashgraph-online/blood-scanner/blob/main/docs/rules.md"
-    let worst = "| medium | [`TESTS_MISSING`]($page#tests_missing) | [`src/my file.blood:12`](https://github.com/example/one/blob/$COMMIT/src/my%20file.blood#L12) | Add `test \"...\" { }` blocks. |\n"
-    let light = "| low | [`README_MISSING`]($page#readme_missing) | `README.md`<br>[`odd.md:3`](https://github.com/example/one/blob/$COMMIT/odd.md?plain=1#L3) | Add a `README.md`. |\n"
+    let worst = "- **medium** [`TESTS_MISSING`]($page#tests_missing): [`src/my file.blood:12`](https://github.com/example/one/blob/$COMMIT/src/my%20file.blood#L12)<br>Add `test \"...\" { }` blocks.\n"
+    let light = "- **low** [`README_MISSING`]($page#readme_missing): `README.md`, [`odd.md:3`](https://github.com/example/one/blob/$COMMIT/odd.md?plain=1#L3)<br>Add a `README.md`.\n"
     assert said.contains("$worst$light")
     assert said.contains("Other checks that did not pass: [`DBG_LEFTOVER`]($page#dbg_leftover).")
     assert said.contains("./blood-scanner scan .") && said.contains("`blood-scanner` 0.2.0")
@@ -151,7 +151,7 @@ test "advice that is not plain is not repeated and a possible key is not pointed
     for f in mut p.findings { f.rule = "HARDCODED_SECRET" }
     p.findings.swap(0, 2)
     let said = scan_comment(pull_of([p], 0), WORKFLOW, RUN)
-    assert said.contains("| Run the scan to see where. | See the check. |") && said.contains("at most $MAX_PLACES places") && !said.contains("odd.md")
+    assert said.contains("Run the scan to see where.<br>See the check.\n") && said.contains("at most $MAX_PLACES places") && !said.contains("odd.md")
 }
 
 test "native code next to a compiled file is a valid review" {

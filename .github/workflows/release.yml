@@ -278,6 +278,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Before anything is published, so that a run that cannot sign in can be started again.
+      - name: Sign in as the release app
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.HOL_RELEASE_APP_CLIENT_ID }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Publish the Action
         run: |
           set -euo pipefail
@@ -302,14 +311,6 @@ jobs:
           sed -i -E "s|hashgraph-online/blood-scanner@[0-9a-f]{40} # action-v[0-9.]+|$PIN|" README.md docs/templates/blood-scan.yml
           sed -i -E "s#(blood-scanner@v|release download v|--branch v)[0-9]+\.[0-9]+\.[0-9]+#\1$VERSION#" README.md
           grep -qF "$PIN" README.md && grep -qF "$PIN" docs/templates/blood-scan.yml
-
-      - name: Sign in as the release app
-        id: app
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.HOL_RELEASE_APP_CLIENT_ID }}
-          permission-contents: write
-          permission-pull-requests: write
 
       # A run that stopped halfway leaves its branch behind. Start it again from main.
       - name: Commit the examples to a branch

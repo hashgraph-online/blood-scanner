@@ -68,6 +68,13 @@ test "only the release app's sign-in step may name its key" {
     assert faults(w, signs_in("          permission-contents: write\n", "")) == 1
     assert faults(w, signs_in("permission-contents: write", "permission-contents: write\n          owner: someone")) == 1
     assert faults(w, signs_in("    steps:\n", "    steps:\n      - run: echo $APP_KEY\n")) == 1
+    assert faults(w, signs_in("workflow_dispatch:\n", "workflow_dispatch:\n# $APP_KEY\n")) == 1
+    assert faults(w, "a: $${{ SECRETS.TOKEN }}\n") == 1
+}
+
+test "a second sign-in through an alias does not hide another use of the key" {
+    let again = "private-key: &key $APP_KEY\n          permission-contents: write\n      - uses: actions/create-github-app-token@$PIN\n        with:\n          private-key: *key\n          permission-contents: write\n      - run: \"true\"\n        env:\n          TOKEN: $APP_KEY\n"
+    assert faults(".github/workflows/a.yml", signs_in("private-key: $APP_KEY\n          permission-contents: write\n", again)) == 1
 }
 
 test "a workflow with a writing token runs only the default branch" {

@@ -131,29 +131,43 @@ fn mentions(text: str, what: str) -> u64 {
 /// The one secret a workflow may name: the release app's key. Only GitHub's own sign-in step may
 /// read it, in a job that uses the `automation` environment, which accepts runs from `main` alone.
 /// The step must say which rights it wants, and may not ask for another repository.
-fn app_sign_ins(values: Vec<Value>) -> u64 {
+fn is_app_sign_in(values: Vec<Value>, v: Value) -> bool {
+    if v.value != APP_KEY || v.path.len() != 6 || v.path[0] != "jobs" || v.path[2] != "steps" || v.path[4] != "with" || v.key() != "private-key" { return false }
+    let step = "jobs/${v.path[1]}/steps/${v.path[3]}"
+    let signs_in = value_at(values, "$step/uses") is .Some(u) && u.starts_with("actions/create-github-app-token@")
+    let guarded = value_at(values, "jobs/${v.path[1]}/environment") is .Some(e) && e == "automation"
+    let limited = value_at(values, "$step/with/permission-contents") is .Some(_)
+    let elsewhere = value_at(values, "$step/with/owner") is .Some(_) || value_at(values, "$step/with/repositories") is .Some(_)
+    signs_in && guarded && limited && !elsewhere
+}
+
+fn only_trusted_events(values: Vec<Value>) -> bool {
     for v in values {
         if v.path.is_empty() || v.path[0] != "on" { continue }
         let event = if v.path.len() > 1 && !std.text.is_ascii_digit(v.path[1].byte(0)) { v.path[1].clone() } else { v.value.clone() }
-        if !trusted_events().contains(event) { return 0 }
+        if !trusted_events().contains(event) { return false }
     }
-    let found: u64 = 0
+    true
+}
+
+/// Every value is judged at its own place, so an allowed one cannot make up for another. The count
+/// over the whole file also finds secrets in comments and in the names of keys. GitHub ignores case.
+fn uses_secret(file: str, values: Vec<Value>) -> bool {
+    let text = file.lower()
+    if text.contains("secrets[") || text.contains("tojson(secrets") { return true }
+    let allowed: u64 = 0
     for v in values {
-        if v.value != APP_KEY || v.path.len() != 6 || v.path[0] != "jobs" || v.path[2] != "steps" || v.path[4] != "with" || v.key() != "private-key" { continue }
-        let step = "jobs/${v.path[1]}/steps/${v.path[3]}"
-        let signs_in = value_at(values, "$step/uses") is .Some(u) && u.starts_with("actions/create-github-app-token@")
-        let guarded = value_at(values, "jobs/${v.path[1]}/environment") is .Some(e) && e == "automation"
-        let limited = value_at(values, "$step/with/permission-contents") is .Some(_)
-        let elsewhere = value_at(values, "$step/with/owner") is .Some(_) || value_at(values, "$step/with/repositories") is .Some(_)
-        if signs_in && guarded && limited && !elsewhere { found += 1 }
+        if !v.value.lower().contains("secrets.") { continue }
+        if !is_app_sign_in(values, v) { return true }
+        allowed += 1
     }
-    found
+    mentions(text, "secrets.") != allowed || (allowed > 0 && !only_trusted_events(values))
 }
 
 /// Workflows started by `pull_request_target` hold a token that can write, so they may only
 /// ever run code from the default branch.
 fn check_workflow(path: str, file: str, values: Vec<Value>, mut out: Vec<str>) {
-    if file.contains("secrets[") || file.contains("toJSON(secrets") || mentions(file, "secrets.") != app_sign_ins(values) { out.push("$path: uses a repository secret") }
+    if uses_secret(file, values) { out.push("$path: uses a repository secret") }
     let trusted = false
     for v in values {
         if v.path.len() > 0 && v.path[0] == "on" && (v.value == "pull_request_target" || v.path.contains("pull_request_target")) { trusted = true }

@@ -1,27 +1,27 @@
 {
-  "tag": "alpha/v3.64.0a49",
+  "tag": "alpha/v3.64.0a80",
   "files": {
     "Linux-X64": {
-      "name": "hol-guard-core-3.64.0a49-x86_64-unknown-linux-gnu",
-      "sha256": "fbae5611f5a68364e5d2ab4f25b39532c45f6ba0f5b709b15492203d36f514b7"
+      "name": "hol-guard-core-3.64.0a80-x86_64-unknown-linux-gnu",
+      "sha256": "b513c35d7444f12bdddba6af7e6bd91aaaf2382deaf0b3e00c05796211a26d10"
     },
     "macOS-ARM64": {
-      "name": "hol-guard-core-3.64.0a49-aarch64-apple-darwin",
-      "sha256": "832c13554d480a04d3fb9a0a333b5ab2e50e25603748ebe9efb82e5a1478c9ea"
+      "name": "hol-guard-core-3.64.0a80-aarch64-apple-darwin",
+      "sha256": "d4435b9a8e6ba08b77267c960e6cd04e44ae7806631131d51522c64f22c009ec"
     }
   },
   "wheels": {
     "Linux-X64": {
-      "name": "hol_guard-3.64.0a49-py3-none-manylinux_2_17_x86_64.whl",
-      "sha256": "c6a05101ade25257cd7a7c19e637e33063facff3e6d3cf22aafe037c8e2c2ccb"
+      "name": "hol_guard-3.64.0a80-py3-none-manylinux_2_17_x86_64.whl",
+      "sha256": "ec95e18ae28b33c12871ca158c57dd413228b7a4787c3862c9be365615d7a96f"
     },
     "Linux-ARM64": {
-      "name": "hol_guard-3.64.0a49-py3-none-manylinux_2_17_aarch64.whl",
-      "sha256": "4ac39853737c3fdce088962c592a8fd7cb4f32386daf8ecd65bdc4b1b480a270"
+      "name": "hol_guard-3.64.0a80-py3-none-manylinux_2_17_aarch64.whl",
+      "sha256": "f25673cb4645afb2c41ad4fa481118acef00067af206cc3559bdbe648f5f40f0"
     },
     "macOS-ARM64": {
-      "name": "hol_guard-3.64.0a49-py3-none-macosx_11_0_arm64.whl",
-      "sha256": "e66d5f93e44e18ac8f2d76ff17b3bff65acb54580ea47069544eddac07743e91"
+      "name": "hol_guard-3.64.0a80-py3-none-macosx_11_0_arm64.whl",
+      "sha256": "d9a0f7affd6c363290823658e683104375493cbd022368e556afc52f71f6389a"
     }
   }
 }

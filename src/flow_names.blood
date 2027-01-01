@@ -1,5 +1,5 @@
 /// Which calls read a file, send data or start a program. The names come from the standard
-/// library and the packages that ship with Blood 0.0.28.
+/// library and the packages that ship with Blood 0.0.30.
 namespace blood_scanner
 
 /// Calls that open or read a file named by a path.

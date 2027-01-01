@@ -4,7 +4,7 @@ namespace blood_scanner
 
 /// The compiler versions `OFFICIAL_PACKAGES` holds for, oldest first. It was measured with the last.
 /// An older one stays while every package it had still needs the same.
-pub const OFFICIAL_TOOLCHAINS: str = "0.0.28"
+pub const OFFICIAL_TOOLCHAINS: str = "0.0.30"
 
 /// `name|powers|native`, one package per line.
 const OFFICIAL_PACKAGES: str = r"
@@ -14,6 +14,7 @@ ansi||
 arrow||
 audio||
 audio.sfx||
+bibtex||
 binfmt||
 bitmap||
 blas||
@@ -28,10 +29,11 @@ cbor||
 color||
 config|Env,Fs|
 crypto||
-crypto.awslc||native
+crypto.awslc|Random|native
 csv||
 decimal||
 diff||native
+epub||
 ffv1||
 flac||
 fuzzy||
@@ -93,6 +95,7 @@ ratelimit||
 rational||
 redis|Clock,Fs,Net,Random|
 regex||
+s3.sigv4||
 schedule|Clock|
 secp256k1||native
 semver||

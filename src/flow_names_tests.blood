@@ -1,4 +1,4 @@
-/// The names Blood 0.0.28 gives to reading, sending and starting. One line of each kind.
+/// The names Blood 0.0.30 gives to reading, sending and starting. One line of each kind.
 namespace blood_scanner
 
 priv const KEY: str = "\"~/.ssh/id_ed25519\""

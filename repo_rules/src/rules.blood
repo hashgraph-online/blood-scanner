@@ -13,6 +13,8 @@ pub const BOOTSTRAP: str = ".github/actions/setup-blood/action.yml"
 /// Most lines of shell in one step. Enough to call a program, too few to hold logic.
 pub const MAX_RUN_LINES: u64 = 12
 
+const APP_KEY: str = "$${{ secrets.HOL_RELEASE_APP_PRIVATE_KEY }}"
+
 fn script_suffixes() -> Vec<str> {
     [".py", ".pyw", ".ipynb", ".sh", ".bash", ".zsh", ".fish", ".ps1", ".psm1", ".bat", ".cmd", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".rb", ".pl", ".pm", ".php", ".lua", ".awk", ".tcl", ".go", ".rs", ".c", ".cc", ".cpp", ".java", ".kt", ".swift", ".r"]
 }
@@ -117,10 +119,41 @@ fn is_commit(s: str) -> bool {
     true
 }
 
+/// Events that only someone with write access can start, or that run from the default branch.
+fn trusted_events() -> Vec<str> { ["push", "schedule", "workflow_dispatch"] }
+
+fn mentions(text: str, what: str) -> u64 {
+    let parts: u64 = 0
+    for _ in text.split(what) { parts += 1 }
+    parts - 1
+}
+
+/// The one secret a workflow may name: the release app's key. Only GitHub's own sign-in step may
+/// read it, in a job that uses the `automation` environment, which accepts runs from `main` alone.
+/// The step must say which rights it wants, and may not ask for another repository.
+fn app_sign_ins(values: Vec<Value>) -> u64 {
+    for v in values {
+        if v.path.is_empty() || v.path[0] != "on" { continue }
+        let event = if v.path.len() > 1 && !std.text.is_ascii_digit(v.path[1].byte(0)) { v.path[1].clone() } else { v.value.clone() }
+        if !trusted_events().contains(event) { return 0 }
+    }
+    let found: u64 = 0
+    for v in values {
+        if v.value != APP_KEY || v.path.len() != 6 || v.path[0] != "jobs" || v.path[2] != "steps" || v.path[4] != "with" || v.key() != "private-key" { continue }
+        let step = "jobs/${v.path[1]}/steps/${v.path[3]}"
+        let signs_in = value_at(values, "$step/uses") is .Some(u) && u.starts_with("actions/create-github-app-token@")
+        let guarded = value_at(values, "jobs/${v.path[1]}/environment") is .Some(e) && e == "automation"
+        let limited = value_at(values, "$step/with/permission-contents") is .Some(_)
+        let elsewhere = value_at(values, "$step/with/owner") is .Some(_) || value_at(values, "$step/with/repositories") is .Some(_)
+        if signs_in && guarded && limited && !elsewhere { found += 1 }
+    }
+    found
+}
+
 /// Workflows started by `pull_request_target` hold a token that can write, so they may only
 /// ever run code from the default branch.
 fn check_workflow(path: str, file: str, values: Vec<Value>, mut out: Vec<str>) {
-    if file.contains("secrets.") || file.contains("secrets[") || file.contains("toJSON(secrets") { out.push("$path: uses a repository secret") }
+    if file.contains("secrets[") || file.contains("toJSON(secrets") || mentions(file, "secrets.") != app_sign_ins(values) { out.push("$path: uses a repository secret") }
     let trusted = false
     for v in values {
         if v.path.len() > 0 && v.path[0] == "on" && (v.value == "pull_request_target" || v.path.contains("pull_request_target")) { trusted = true }

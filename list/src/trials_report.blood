@@ -1,0 +1,114 @@
+namespace blood_scanner_list
+
+const TRIALS_URL: str = "https://hol.org/api/blood/trials"
+
+/// The trial job reads the public plan without credentials. The sender fetches the same plan
+/// again with a token bound to its request.
+pub fn trials_list(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Usage, Unread } {
+    let opts = Options.parse(words, ["--output-json"], [])?
+    let output = opts.value("--output-json") ?? ""
+    if !opts.operands.is_empty() || !output.starts_with("/") { fail Usage { why: "trials plan needs an absolute output path" } }
+    let run = env_text("GITHUB_RUN_ID")
+    if !made_of(run, 1, 20, "", true) { fail Unread { why: "missing run number" } }
+    let answer = if env_text("ACTIONS_ID_TOKEN_REQUEST_TOKEN").is_empty() {
+        alone("curl", ["--disable", "--silent", "--fail", "--max-time", "60", "--url", "$TRIALS_URL?run=$run"], SEND_LIMIT_NS, [0])
+    } else {
+        let body = render(Json.Object([("schema", text(TRIAL_PLAN)), ("run", text(run))]))
+        let .Some(token) = token_for(body) else { fail Unread { why: "GitHub gave no token" } }
+        curl(token, ["--fail", "--request", "POST", "--header", "Content-Type: application/json", "--data-binary", body, "--url", TRIALS_URL.clone()])
+    }
+    let .Some(source) = answer else { fail Unread { why: "no trial plan" } }
+    let doc = try { std.json.Value.parse(source)? } catch { _ => fail Unread { why: "unreadable plan" } }
+    let plan = trial_plan(doc)?
+    if plan.run != run { fail Unread { why: "wrong run" } }
+    write_report(output, source)?
+    say("${plan.entries.len()} packages to try")
+    0
+}
+
+priv fn short_texts(v: std.json.Value, most: u64, longest: u64) -> Vec<str> fails { Unread } {
+    let .Some(items) = items_of(v) else { fail Unread { why: "expected a list" } }
+    if items.len() > most { fail Unread { why: "too many lines" } }
+    let out: Vec<str> = []
+    for item in items {
+        let .Str(s) = item else { fail Unread { why: "expected text" } }
+        if s.is_empty() || s.len() > longest { fail Unread { why: "text outside its limit" } }
+        for i in 0..s.len() { if s.byte(i) < ' ' || s.byte(i) > '~' { fail Unread { why: "unexpected character" } } }
+        out.push(s.clone())
+    }
+    out
+}
+
+/// A grant is built again from its names, never passed on as it was written.
+priv fn checked_grant(line: str, name: str) -> bool {
+    let head = "Grant { via: ["
+    if !line.starts_with(head) || !line.ends_with("] }") { return false }
+    let .Ok(at) = try line.find("], caps: [") else { return false }
+    let via: Vec<str> = []
+    let first = true
+    for part in line[head.len()..at].clone().split(", ") {
+        if part.len() < 3 || !part.starts_with("\"") || !part.ends_with("\"") { return false }
+        let bare = part[1..part.len() - 1].clone()
+        if !is_package_name(bare) || (first && bare != name) { return false }
+        first = false
+        via.push(bare)
+    }
+    if via.len() < 2 || via.len() > 16 { return false }
+    for cap in line[at + 10..line.len() - 3].clone().split(", ") {
+        if cap.len() < 2 || cap.byte(0) != '.' || !is_access(cap[1..].clone()) { return false }
+    }
+    true
+}
+
+/// Rebuilds one result from the fields we expect, in the order of the plan.
+priv fn checked_trial(item: std.json.Value, entry: TrialEntry) -> Json fails { Unread } {
+    let .Object { keys, .. } = item else { fail Unread { why: "expected a result" } }
+    if keys.len() != 8 || text_at(item, "id") != .Some(entry.id.clone()) { fail Unread { why: "result outside the ordered plan" } }
+    let o = TrialOutcome { state: text_at(item, "state") ?? "", step: text_at(item, "step") ?? "", code: text_at(item, "code") ?? "", errors: number_at(item, "errors") ?? 1_000_000 }
+    if !is_known(o.state, TRIAL_STATES[..]) || o.errors >= 1_000_000 || !made_of(o.code, 0, 40, "_-", false) { fail Unread { why: "invalid trial result" } }
+    o.messages = short_texts(value_at(item, "messages"), MAX_MESSAGES, MAX_MESSAGE)?
+    o.flags = short_texts(value_at(item, "flags"), MAX_FLAGS, 200)?
+    o.grants = short_texts(value_at(item, "grants"), 64, 1024)?
+    let bare = o.messages.is_empty() && o.step.is_empty() && o.errors == 0
+    let right = match o.state {
+        "works" => bare && o.code.is_empty(),
+        "not-tried" => bare && o.flags.is_empty() && o.grants.is_empty() && is_known(o.code, NOT_TRIED[..]),
+        _ => o.step == "add" || o.step == "check",
+    }
+    if !right || is_too_much(o.flags, o.grants) { fail Unread { why: "invalid trial result" } }
+    let line = ""
+    for f in o.flags { line.push("$f ") }
+    if !o.flags.is_empty() && permission_words(line) is .None { fail Unread { why: "invalid access words" } }
+    for g in o.grants { if !checked_grant(g, entry.name) { fail Unread { why: "invalid grant" } } }
+    outcome_json(entry.id, o)
+}
+
+/// The body to send: nothing but checked fields, for exactly the packages of the plan.
+priv fn trials_body(plan: TrialPlan, doc: std.json.Value) -> str fails { Unread } {
+    let .Some(items) = items_of(value_at(doc, "results")) else { fail Unread { why: "missing results" } }
+    let blood = text_at(doc, "blood") ?? ""
+    if text_at(doc, "schema") != .Some(TRIAL_RESULTS.clone()) || text_at(doc, "run") != .Some(plan.run.clone()) || items.len() != plan.entries.len() || !is_version(blood) {
+        fail Unread { why: "results do not match the plan" }
+    }
+    let rows: Vec<Json> = []
+    for i in 0..items.len() { rows.push(checked_trial(items[i], plan.entries[i])?) }
+    let body = packed(Json.Object([("schema", text(TRIAL_RESULTS)), ("run", text(plan.run)), ("blood", text(blood)), ("results", Json.List(rows))]))
+    if body.len() > MAX_BODY_BYTES { fail Unread { why: "results too large" } }
+    body
+}
+
+pub fn trials_report(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Usage, Unread } {
+    let opts = Options.parse(words, ["--plan", "--results", "--work-dir"], ["--dry-run"])?
+    let work = opts.value("--work-dir") ?? ""
+    if !opts.operands.is_empty() || !work.starts_with("/") { fail Usage { why: "trials report needs an absolute work path" } }
+    let dry = opts.has("--dry-run")
+    let plan = trial_plan(read_json_file(opts.value("--plan") ?? "")?)?
+    if !dry && (plan.run != env_text("GITHUB_RUN_ID") || !env_text("ACTIONS_ID_TOKEN_REQUEST_URL").starts_with("https://")) { fail Unread { why: "wrong workflow run" } }
+    let body = trials_body(plan, read_json_file(opts.value("--results") ?? "")?)?
+    if !dry {
+        let status = send_to(TRIALS_URL, body, "$work/body.json")?
+        if status != "201" && status != "200" { fail Unread { why: "trial results refused ($status)" } }
+    }
+    say("${plan.entries.len()} trial results checked")
+    0
+}

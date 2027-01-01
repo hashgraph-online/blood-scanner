@@ -1,0 +1,85 @@
+namespace blood_scanner_list
+
+const HASH: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+test "a trial message is one short line without folders of the computer" {
+    let raw = "[check] rejected dot_call: no method `x` (a.b) at .blood/pkgs/$HASH/src/a.blood:3:4 (expr 1)\n  --> src/a.blood\n3 | let secret = 1"
+    assert clean_message(raw, []) == "[check] rejected dot_call: no method `x` (a.b) at src/a.blood:3:4 (expr 1)"
+    assert clean_message("could not read /tmp/w/trial-0/package.blood", ["/tmp/w/trial-0"]) == "could not read /package.blood"
+    assert clean_message("a\u{1b}[31m \u{202e}b", []) == "a?[31m ?b"
+    let long = ""
+    for _ in 0..500 { long.push("é") }
+    assert clean_message(long, []).len() == 200
+}
+
+test "the error code is Blood's word and nothing else" {
+    assert error_code("[check] rejected dot_call: no method") == "dot_call"
+    assert error_code("[check] rejected a;b: no method") == ""
+    assert error_code("failed to clone") == ""
+}
+
+test "only access that Blood names is asked for" {
+    let said = "[check] rejected service_wiring: `p.f` needs `std.tasks.Tasks` (`.Scheduler`), which its external package was not granted: add `.Scheduler` to its `Dep { caps: [...] }`"
+    assert wanted_access(said) == ["Scheduler"]
+    assert wanted_access(said.replace("add `.Scheduler`", "add `.Fs`, `.Net`")) == ["Fs", "Net"]
+    assert wanted_access(said.replace("add `.Scheduler`", "add `.Root`")) == []
+    assert wanted_access("[access] rejected service_wiring: `std.os.host_cpu` uses the machine itself, whatever layer it is given, and this package was not granted that") == []
+}
+
+test "access is collected once" {
+    let flags: Vec<str> = []
+    assert merge_flags(mut flags, ["--caps", "Fs,Env", "--allow-ffi", "--allow-callback", "a"])
+    assert merge_flags(mut flags, ["--caps", "Scheduler", "--caps", "Env", "--allow-callback", "b"])
+    assert flags == ["--caps", "Fs", "--allow-ffi", "--allow-callback", "a", "--allow-callback", "b"] || flags == ["--caps", "Fs,Env,Scheduler", "--allow-ffi", "--allow-callback", "a", "--allow-callback", "b"]
+    assert !merge_flags(mut flags, ["--caps", "Env,Fs", "--allow-ffi", "--allow-callback", "b"])
+}
+
+fn sample_trials(entry: str) -> str {
+    "{\"schema\":\"blood-trial-plan.v1\",\"run\":\"7\",\"entries\":[$entry]}"
+}
+
+fn trial_plan_ok(body: str) -> bool {
+    let doc = try { std.json.Value.parse(body)? } catch { _ => return false }
+    (try trial_plan(doc)) is .Ok(_)
+}
+
+const GOOD_ENTRY: str = "{\"id\":\"a-1\",\"repository\":\"o/r\",\"commit\":\"fedaa4c5cd2f56752256cc0743b48cd9c579db4a\",\"path\":\"\",\"name\":\"wire\"}"
+
+test "a trial plan holds plain names, folders and commits" {
+    assert trial_plan_ok(sample_trials(GOOD_ENTRY))
+    assert !trial_plan_ok(sample_trials("$GOOD_ENTRY,$GOOD_ENTRY"))
+    for bad in [("wire", "--help"), ("wire", "a b"), ("wire", "a;id"), ("o/r", "../r"), ("o/r", "https://x/y"), ("\"path\":\"\"", "\"path\":\"../x\""), ("\"path\":\"\"", "\"path\":\"/x\""), ("fedaa4", "main"), ("a-1", "a 1")] {
+        assert !trial_plan_ok(sample_trials(GOOD_ENTRY.replace(bad.0, bad.1)))
+    }
+}
+
+fn sent(result: str) -> Option<str> {
+    let plan = try { trial_plan(std.json.Value.parse(sample_trials(GOOD_ENTRY))?)? } catch { _ => return .None }
+    let doc = try { std.json.Value.parse("{\"schema\":\"blood-trial-results.v1\",\"run\":\"7\",\"blood\":\"0.0.30\",\"results\":[$result]}")? } catch { _ => return .None }
+    try { .Some(trials_body(plan, doc)?) } catch { _ => .None }
+}
+
+const WORKS: str = "{\"id\":\"a-1\",\"state\":\"works\",\"step\":\"\",\"code\":\"\",\"errors\":0,\"messages\":[],\"flags\":[\"--caps\",\"Fs\"],\"grants\":[\"Grant { via: [\\\"wire\\\", \\\"leaf\\\"], caps: [.Fs] }\"]}"
+
+test "a trial result is rebuilt from checked fields" {
+    assert sent(WORKS) is .Some(_)
+    for bad in [("works", "approved"), ("a-1", "b-1"), ("\"errors\":0", "\"errors\":0,\"note\":\"x\""), ("\"Fs\"", "\"Fs; id\""), ("--caps", "--path"), ("[.Fs]", "[.Root]"), ("\\\"wire\\\", ", "\\\"other\\\", "), ("[.Fs] }", "[.Fs] } Grant"), ("\"messages\":[]", "\"messages\":[\"x\"]")] {
+        assert sent(WORKS.replace(bad.0, bad.1)) is .None
+    }
+    let failed = "{\"id\":\"a-1\",\"state\":\"fails\",\"step\":\"check\",\"code\":\"dot_call\",\"errors\":2,\"messages\":[\"one\"],\"flags\":[],\"grants\":[]}"
+    assert sent(failed) is .Some(_)
+    for bad in [("\"one\"", "\"one\",\"2\",\"3\",\"4\""), ("one", "a\\nb"), ("dot_call", "dot call"), ("\"step\":\"check\"", "\"step\":\"run\"")] {
+        assert sent(failed.replace(bad.0, bad.1)) is .None
+    }
+}
+
+test "one cause for every package is a fault of the computer" {
+    let same = TrialOutcome { state: "fails", step: "add", messages: ["no room left"] }
+    let all: Vec<TrialOutcome> = []
+    for _ in 0..9 { all.push(same.clone()) }
+    assert(!is_one_cause(all[..]))
+    all.push(same.clone())
+    assert(is_one_cause(all[..]))
+    all.push(TrialOutcome { state: "works" })
+    assert(!is_one_cause(all[..]))
+}

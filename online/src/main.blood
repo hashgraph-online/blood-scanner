@@ -2,7 +2,7 @@
 namespace blood_scanner_online
 
 @derive(cli.Command)
-@cli.Command(name: "blood-scanner-online", about: "Checks for Blood projects that ask a Git host", version: "0.20.2")
+@cli.Command(name: "blood-scanner-online", about: "Checks for Blood projects that ask a Git host", version: "0.21.0")
 pub enum OnlineCmd {
     /// Check that every tag in package.lock still leads to the locked commit
     Verify {
@@ -48,7 +48,7 @@ pub enum OnlineCmd {
     },
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+pub fn start() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let cmd: OnlineCmd = try { cli.try_parse_env_as<OnlineCmd>("blood-scanner-online", blood_scanner.TOOL_VERSION)? } catch {
         u => return cli.report(u),
     }

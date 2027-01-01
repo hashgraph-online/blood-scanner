@@ -1,0 +1,346 @@
+/// Adds recorded packages to an empty project and type-checks the result. Nothing of a package is
+/// run. Blood's messages are a stranger's text: they are kept short, cleaned, and never become
+/// part of a command.
+namespace blood_scanner_list
+
+const TRIAL_PLAN: str = "blood-trial-plan.v1"
+const TRIAL_RESULTS: str = "blood-trial-results.v1"
+const MAX_TRIALS: u64 = 200
+/// The first attempt and four more with the access Blood asked for.
+const MAX_ATTEMPTS: u64 = 5
+const MAX_MESSAGES: u64 = 3
+const MAX_MESSAGE: u64 = 200
+const MAX_ACCESS_TEXT: u64 = 6000
+const MAX_FLAGS: u64 = 128
+const TRIAL_STATES: [str; 4] = ["works", "fails", "access", "not-tried"]
+const NOT_TRIED: [str; 2] = ["not-fetched", "out-of-time"]
+
+priv struct TrialEntry { id: str, repository: str, commit: str, folder: str, name: str }
+
+priv struct TrialPlan { run: str, entries: Vec<TrialEntry> }
+
+/// What one package needed, and what Blood said.
+pub struct TrialOutcome {
+    pub state: str,
+    /// "add" or "check", where a failure showed. Empty otherwise.
+    pub step: str = "",
+    /// Blood's own word for the error, or the reason why there was no trial.
+    pub code: str = "",
+    pub errors: u64 = 0,
+    pub messages: Vec<str> = [],
+    /// Words for `blood pkg add`.
+    pub flags: Vec<str> = [],
+    /// Lines for the `grants` list of the project that adds the package.
+    pub grants: Vec<str> = [],
+}
+
+priv fn trial_plan(doc: std.json.Value) -> TrialPlan fails { Unread } {
+    let run = text_at(doc, "run") ?? ""
+    if text_at(doc, "schema") != .Some(TRIAL_PLAN.clone()) || !made_of(run, 1, 20, "", true) { fail Unread { why: "invalid trial run" } }
+    let .Some(items) = items_of(value_at(doc, "entries")) else { fail Unread { why: "missing entries" } }
+    if items.len() > MAX_TRIALS { fail Unread { why: "too many entries" } }
+    let seen: Set<str> = Set.new()
+    let entries: Vec<TrialEntry> = []
+    for item in items {
+        let id = text_at(item, "id") ?? ""
+        let repository = text_at(item, "repository") ?? ""
+        let commit = text_at(item, "commit") ?? ""
+        let folder = text_at(item, "path") ?? "/"
+        let name = text_at(item, "name") ?? ""
+        if !made_of(id, 1, 64, "-", false) || seen.contains(id) || repository.len() > 150 || !is_repository(repository) || repository.contains("..") || !is_commit(commit) || (!folder.is_empty() && !is_folder(folder)) || !is_package_name(name) {
+            fail Unread { why: "invalid or repeated trial entry" }
+        }
+        seen.insert(id.clone())
+        entries.push(TrialEntry { id, repository, commit, folder, name })
+    }
+    TrialPlan { run, entries }
+}
+
+priv fn is_package_name(s: str) -> bool {
+    made_of(s, 1, 128, "_.-", false) && is_repo_word(s) && (std.text.is_ascii_alpha(s.byte(0)) || s.byte(0) == '_')
+}
+
+/// One line of printable ASCII without the folders of this computer.
+pub fn clean_message(raw: str, own: [str]) -> str {
+    let end = match try raw.find("\n") { .Ok(at) => at, .Err(_) => raw.len() }
+    let line = raw[..end].clone()
+    for folder in own { if !folder.is_empty() { line = line.replace(folder, "") } }
+    let out = ""
+    let rest = line.clone()
+    while (try rest.find(".blood/pkgs/")) is .Ok(at) {
+        out.push(rest[..at])
+        let after = at + 12
+        let stop = after
+        while stop < rest.len() && is_hex(rest[stop..stop + 1].clone()) { stop += 1 }
+        if stop < rest.len() && rest.byte(stop) == '/' { stop += 1 }
+        rest = rest[stop..].clone()
+    }
+    out.push(rest)
+    let clean = ""
+    for c in out.chars() {
+        if clean.len() == MAX_MESSAGE { break }
+        if c >= 32 && c < 127 { clean.push_char(c) } else { clean.push("?") }
+    }
+    std.text.trim(clean).clone()
+}
+
+/// The word after "rejected", such as `dot_call`.
+pub fn error_code(message: str) -> str {
+    let .Ok(at) = try message.find(" rejected ") else { return "" }
+    let rest = message[at + 10..].clone()
+    let .Ok(end) = try rest.find(":") else { return "" }
+    let code = rest[..end].clone()
+    if made_of(code, 1, 40, "_-", false) { code } else { "" }
+}
+
+/// The access a diagnostic asks the project to give: "add `.Scheduler` to its `Dep`".
+pub fn wanted_access(message: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !message.contains(" rejected service_wiring: ") || !message.contains(" was not granted: add ") { return out }
+    let .Ok(at) = try message.find(" was not granted: add ") else { return out }
+    let rest = message[at + 22..].clone()
+    let .Ok(end) = try rest.find(" to its ") else { return out }
+    for word in rest[..end].clone().replace("`", " ").replace(",", " ").split(" ") {
+        if word.len() < 2 || word.byte(0) != '.' { continue }
+        let name = word[1..].clone()
+        if is_access(name) && !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
+priv fn is_access(name: str) -> bool { is_repo_word(name) && "|Fs|Net|Process|Env|Stdio|Tty|Clock|Random|Db|Scheduler|".contains("|$name|") }
+
+/// Adds words such as `--caps Fs,Env --allow-ffi` to the ones collected so far. Says whether
+/// anything was new.
+pub fn merge_flags(mut flags: Vec<str>, more: Vec<str>) -> bool {
+    let grew = false
+    let i = 0u64
+    while i < more.len() {
+        let word = more[i].clone()
+        i += 1
+        if word == "--allow-ffi" {
+            if !flags.contains(word) { flags.push(word); grew = true }
+            continue
+        }
+        if i >= more.len() { break }
+        let value = more[i].clone()
+        i += 1
+        for one in value.split(",") {
+            let known = false
+            let spot = flags.len()
+            for j in 1..flags.len() {
+                if flags[j - 1] != word { continue }
+                for had in flags[j].clone().split(",") { if had == one { known = true } }
+                if word == "--caps" { spot = j }
+            }
+            if known { continue }
+            grew = true
+            if word == "--caps" && spot < flags.len() { flags[spot] = "${flags[spot]},$one" }
+            else { flags.push(word.clone()); flags.push(one.clone()) }
+        }
+    }
+    grew
+}
+
+pub struct TrialRun { pub code: u8, pub out: str, pub late: bool }
+
+pub fn trial_blood(binary: str, dir: str, home: str, args: Vec<str>) -> TrialRun needs { std.sys.Process, std.sys.Env } {
+    blood_over(binary, dir, home, args, "https")
+}
+
+/// `protocol` lists what Git may use, such as `https:file` for a copy on the same computer.
+priv fn blood_over(binary: str, dir: str, home: str, args: Vec<str>, protocol: str) -> TrialRun needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command(binary)
+    cmd.args = args.clone()
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(["PATH=${env_text("PATH")}", "HOME=$home", "XDG_CACHE_HOME=$home/objects", "BLOOD_PKG_CACHE=$home/cache", "LC_ALL=C", "BLOOD_TOOLCHAIN=local", "BLOOD_TOOLCHAIN_AUTO=0",
+        "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=$protocol", "GIT_LFS_SKIP_SMUDGE=1"])
+    cmd.timeout_ns = SCAN_LIMIT_NS
+    let ran = try { std.sys.Process.run_status(cmd)? } catch { _ => return TrialRun { code: 255, out: "", late: false } }
+    let code: u8 = if ran.status is .Code { code: found } { found } else { 255 }
+    TrialRun { code, out: if ran.stdout.is_empty() { ran.stderr.clone() } else { ran.stdout.clone() }, late: ran.timed_out }
+}
+
+/// The name of the empty project is new each time, so that it cannot be one that a package uses.
+priv fn empty_project(dir: str, name: str, grants: Vec<str>) needs { std.sys.Fs } fails { Unread } {
+    let lines = ""
+    for g in grants { lines.push("        $g\n") }
+    let extra = if lines.is_empty() { "" } else { "    grants: [\n$lines    ]\n" }
+    write_report("$dir/package.blood", "Package {\n    name: \"$name\"\n    version: \"0.1.0\"\n$extra}\n")?
+    write_report("$dir/start.blood", "namespace $name\npub fn ready() -> bool { true }\n")?
+}
+
+priv fn failure(step: str, said: Vec<str>, own: [str]) -> TrialOutcome {
+    let out = TrialOutcome { state: "fails", step: step.clone(), errors: said.len() }
+    for raw in said {
+        let message = clean_message(raw, own)
+        if message.is_empty() { continue }
+        if out.code.is_empty() { out.code = error_code(message) }
+        if out.messages.len() < MAX_MESSAGES && !out.messages.contains(message) { out.messages.push(message) }
+    }
+    out
+}
+
+/// True when Git could not get the package itself. That says nothing about the package.
+priv fn is_fetch_trouble(message: str, source: str) -> bool {
+    let repository = if source.starts_with("github:") { source[7..].clone() } else { source.clone() }
+    message.contains("failed to clone https://github.com/$repository") || message.contains("failed to fetch https://github.com/$repository") || message.contains("Could not resolve host") || message.contains("timed out")
+}
+
+/// True when ten or more packages all ended with the same words. Then the cause is this computer.
+pub fn is_one_cause(outcomes: [TrialOutcome]) -> bool {
+    if outcomes.len() < 10 { return false }
+    let first = outcomes[0].messages
+    if first.is_empty() { return false }
+    for o in outcomes { if o.state != "fails" || o.messages.is_empty() || o.messages[0] != first[0] { return false } }
+    true
+}
+
+/// A list too long to pass on is left out whole, so that nobody copies half of it.
+priv fn is_too_much(flags: Vec<str>, grants: Vec<str>) -> bool { flags.len() > MAX_FLAGS || grants.len() > 64 || access_size(flags, grants) > MAX_ACCESS_TEXT }
+
+priv fn access_size(flags: Vec<str>, grants: Vec<str>) -> u64 {
+    let size = 0u64
+    for f in flags { size += f.len() + 3 }
+    for g in grants { size += g.len() + 3 }
+    size
+}
+
+pub fn try_package(binary: str, repository: str, commit: str, folder: str, name: str, project: str, base: str) -> TrialOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
+    try_source(binary, "github:$repository", "https", commit, folder, name, project, base)?
+}
+
+/// `source` is what `blood pkg add` takes: `github:owner/name` or the address of a local copy.
+pub fn try_source(binary: str, source: str, protocol: str, commit: str, folder: str, name: str, project: str, base: str) -> TrialOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
+    let home = "$base-home"
+    let flags: Vec<str> = []
+    let grants: Vec<str> = []
+    let last = TrialOutcome { state: "access" }
+    try { std.sys.Fs.make_dir_all(home)? } catch { _ => fail Unread { why: "the trial folder could not be made" } }
+    for attempt in 0..MAX_ATTEMPTS {
+        let dir = "$base-$attempt"
+        empty_project(dir, project, grants)?
+        let own = [dir.clone(), home.clone()]
+        let args: Vec<str> = ["--json", "pkg", "add", source.clone(), "--rev", commit.clone(), "--name", name.clone()]
+        if !folder.is_empty() { args.push("--path"); args.push(folder.clone()) }
+        for f in flags { args.push(f.clone()) }
+        let added = blood_over(binary, dir, home, args, protocol)
+        if added.late { return TrialOutcome { state: "not-tried", code: "out-of-time" } }
+        let answer = try { std.json.Value.parse(added.out)? } catch { _ => std.json.Value.Null }
+        let said: Vec<str> = [text_at(answer, "error") ?? added.out]
+        if text_at(answer, "code") == .Some("authority_required") {
+            last = failure("add", [], own[..])
+            last.state = "access"
+            let grew = false
+            let .Some(required) = items_of(value_at(answer, "required")) else { return last }
+            for issue in required {
+                if value_at(issue, "direct").as_bool() == .Some(false) {
+                    let .Some(line) = grant_line(issue, name) else { return last }
+                    if !grants.contains(line) { grants.push(line); grew = true }
+                    continue
+                }
+                if text_at(issue, "name") != .Some(name.clone()) { return last }
+                let .Some(words) = permission_words(text_at(issue, "cli_flags") ?? "") else { return last }
+                if merge_flags(mut flags, words) { grew = true }
+            }
+            if !grew || is_too_much(flags, grants) { return last }
+            continue
+        }
+        if added.code != 0 {
+            if said[0].starts_with("cache directory ") { fail Unread { why: "Blood cannot work in this folder" } }
+            if is_fetch_trouble(said[0], source) { return TrialOutcome { state: "not-tried", code: "not-fetched" } }
+            last = failure("add", said, own[..])
+            last.flags = flags.clone()
+            last.grants = grants.clone()
+            return last
+        }
+        let checked = blood_over(binary, dir, home, ["--json", "check", "--all-errors"], protocol)
+        if checked.late { return TrialOutcome { state: "not-tried", code: "out-of-time" } }
+        let report = try { std.json.Value.parse(checked.out)? } catch { _ => std.json.Value.Null }
+        if checked.code == 0 && value_at(report, "ok").as_bool() == .Some(true) {
+            return TrialOutcome { state: "works", flags, grants }
+        }
+        let diagnostics: Vec<str> = []
+        let wanted: Vec<str> = []
+        let others = false
+        for d in items_of(value_at(report, "diagnostics")) ?? [] {
+            let .Str(raw) = d else { continue }
+            diagnostics.push(raw.clone())
+            let asks = wanted_access(raw)
+            for a in asks { if !wanted.contains(a) { wanted.push(a.clone()) } }
+            if asks.is_empty() && raw.contains(" rejected ") { others = true }
+        }
+        if diagnostics.is_empty() { diagnostics.push(checked.out.clone()) }
+        last = failure("check", diagnostics, own[..])
+        last.flags = flags.clone()
+        last.grants = grants.clone()
+        if wanted.is_empty() { return last }
+        let words: Vec<str> = []
+        for w in wanted { words.push("--caps"); words.push(w.clone()) }
+        // Blood names the access, but giving it to this package changes nothing.
+        if !merge_flags(mut flags, words) {
+            if !others { last.state = "access" }
+            return last
+        }
+        if is_too_much(flags, grants) { return last }
+    }
+    last
+}
+
+pub fn outcome_json(id: str, o: TrialOutcome) -> Json {
+    let messages: Vec<Json> = []
+    for m in o.messages { messages.push(text(m)) }
+    let flags: Vec<Json> = []
+    for f in o.flags { flags.push(text(f)) }
+    let grants: Vec<Json> = []
+    for g in o.grants { grants.push(text(g)) }
+    Json.Object([
+        ("id", text(id)), ("state", text(o.state)), ("step", text(o.step)), ("code", text(o.code)), ("errors", Json.Int(o.errors)),
+        ("messages", Json.List(messages)), ("flags", Json.List(flags)), ("grants", Json.List(grants)),
+    ])
+}
+
+/// The version a Blood binary states, such as `0.0.30`.
+pub fn blood_version(binary: str) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let said = alone(binary, ["--version"], CLONE_LIMIT_NS, [0]) ?? ""
+    for word in std.text.trim(said).split(" ") {
+        let plain = if word.starts_with("v") { word[1..].clone() } else { word.clone() }
+        if is_version(plain) { return .Some(plain) }
+    }
+    .None
+}
+
+pub fn trials_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Usage, Unread } {
+    let opts = Options.parse(words, ["--plan", "--blood", "--work-dir", "--output-json", "--minutes"], [])?
+    let work = opts.value("--work-dir") ?? ""
+    let blood = opts.value("--blood") ?? ""
+    let output = opts.value("--output-json") ?? ""
+    let minutes = try { (opts.value("--minutes") ?? "60").parse_u64()? } catch { _ => 0u64 }
+    if !work.starts_with("/") || !output.starts_with("/") || !blood.starts_with("/") || minutes == 0 || minutes > 300 || !opts.operands.is_empty() {
+        fail Usage { why: "trials scan needs absolute work, output and Blood paths and 1 to 300 minutes" }
+    }
+    if !github_token().is_empty() || !env_text("ACTIONS_ID_TOKEN_REQUEST_TOKEN").is_empty() { fail Unread { why: "trials require a job without credentials" } }
+    let plan = trial_plan(read_json_file(opts.value("--plan") ?? "")?)?
+    let .Some(version) = blood_version(blood) else { fail Unread { why: "Blood did not name its version" } }
+    let stop = std.sys.Clock.now() + minutes * 60_000_000_000
+    let rows: Vec<Json> = []
+    let outcomes: Vec<TrialOutcome> = []
+    let works = 0u64
+    for entry in plan.entries {
+        let outcome = TrialOutcome { state: "not-tried", code: "out-of-time" }
+        if std.sys.Clock.now() < stop {
+            let project = "p${sha256_text("${plan.run} ${entry.id} ${now_text()}")[..16]}"
+            let base = "$work/trial-${rows.len()}"
+            outcome = try_package(blood, entry.repository, entry.commit, entry.folder, entry.name, project, base)?
+            // Each trial starts without the files of the one before.
+            for left in ["home", "0", "1", "2", "3", "4"] { let _gone = try std.sys.Fs.remove_tree("$base-$left") }
+        }
+        if outcome.state == "works" { works += 1 }
+        rows.push(outcome_json(entry.id, outcome.clone()))
+        outcomes.push(outcome)
+    }
+    if is_one_cause(outcomes[..]) { fail Unread { why: "every package ended the same way, so nothing was recorded" } }
+    write_report(output, packed(Json.Object([("schema", text(TRIAL_RESULTS)), ("run", text(plan.run)), ("blood", text(version)), ("results", Json.List(rows))])))?
+    say("${plan.entries.len()} packages, $works work with Blood $version")
+    0
+}

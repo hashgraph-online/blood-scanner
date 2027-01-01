@@ -1,0 +1,90 @@
+name: Package trials
+
+# Adds each package to an empty project with the newest Blood and type-checks it there.
+# No code of a package runs. The job that opens packages has no permissions.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 * * * *'
+
+permissions: {}
+
+concurrency:
+  group: package-trials
+  cancel-in-progress: false
+
+jobs:
+  try:
+    if: github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner' && vars.PACKAGE_TRIALS == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: scanner-release.json
+          sparse-checkout-cone-mode: false
+      - name: Verify the released program
+        run: |
+          set -euo pipefail
+          base="https://github.com/hashgraph-online/blood-scanner/releases/download/v$(jq -er .version scanner-release.json)"
+          curl -fsSL --proto '=https' "$base/blood-scanner-list-linux-x86_64" -o "$RUNNER_TEMP/list"
+          echo "$(jq -er '.files["Linux-X64"].listSha256' scanner-release.json)  $RUNNER_TEMP/list" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/list"
+      - name: Install the newest Blood
+        run: |
+          set -euo pipefail
+          tag=$(basename "$(curl -fsSLI --proto '=https' -o /dev/null -w '%{url_effective}' https://github.com/anomalyco/blood/releases/latest)")
+          [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          base="https://github.com/anomalyco/blood/releases/download/$tag"; file="blood-${tag#v}-linux-x86_64.tar.gz"
+          mkdir "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          curl -fsSL --proto '=https' "$base/$file" -o "$file"
+          curl -fsSL --proto '=https' "$base/SHA256SUMS.txt" -o sums
+          grep " $file\$" sums | sha256sum -c -
+          tar -xzf "$file"
+      - name: Try the packages
+        run: |
+          set -euo pipefail
+          # Let GitHub publish the running state before requesting the plan.
+          sleep 30
+          "$RUNNER_TEMP/list" trials plan --output-json "$RUNNER_TEMP/plan.json"
+          mkdir "$RUNNER_TEMP/trials"
+          "$RUNNER_TEMP/list" trials scan --plan "$RUNNER_TEMP/plan.json" --blood "$RUNNER_TEMP/blood/blood" \
+            --work-dir "$RUNNER_TEMP/trials" --minutes 50 --output-json "$RUNNER_TEMP/trials.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: package-trials
+          path: ${{ runner.temp }}/trials.json
+          if-no-files-found: error
+          retention-days: 1
+
+  report:
+    needs: try
+    permissions:
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: scanner-release.json
+          sparse-checkout-cone-mode: false
+      - name: Verify the released program
+        run: |
+          set -euo pipefail
+          base="https://github.com/hashgraph-online/blood-scanner/releases/download/v$(jq -er .version scanner-release.json)"
+          curl -fsSL --proto '=https' "$base/blood-scanner-list-linux-x86_64" -o "$RUNNER_TEMP/list"
+          echo "$(jq -er '.files["Linux-X64"].listSha256' scanner-release.json)  $RUNNER_TEMP/list" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/list"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: package-trials
+          path: ${{ runner.temp }}/trials
+      - name: Report them
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/work"
+          "$RUNNER_TEMP/list" trials plan --output-json "$RUNNER_TEMP/plan.json"
+          "$RUNNER_TEMP/list" trials report --plan "$RUNNER_TEMP/plan.json" --results "$RUNNER_TEMP/trials/trials.json" --work-dir "$RUNNER_TEMP/work"

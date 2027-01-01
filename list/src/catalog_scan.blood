@@ -218,7 +218,7 @@ pub fn sha256_text(s: str) -> str {
 }
 
 /// Runs `curl`. The token travels in the environment, so it is never in the list of processes.
-priv fn curl(token: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+pub fn curl(token: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Env } {
     let cmd = std.sys.command("curl")
     cmd.args = ["--disable", "--silent", "--globoff", "--proto", "=https", "--max-time", "60", "--variable", "%REPORT_TOKEN", "--expand-header", "Authorization: Bearer {{REPORT_TOKEN}}"]
     for a in args { cmd.args.push(a.clone()) }
@@ -231,9 +231,12 @@ priv fn curl(token: str, args: Vec<str>) -> Option<str> needs { std.sys.Process,
 }
 
 /// Asks GitHub for a token that names this run and is good for this exact text only.
-priv fn token_for(body: str) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+pub fn token_for(body: str) -> Option<str> needs { std.sys.Process, std.sys.Env } { token_about("hol-blood-scan-report", body) }
+
+/// `purpose` names the receiver, so that a token for one of them is no use to another.
+pub fn token_about(purpose: str, body: str) -> Option<str> needs { std.sys.Process, std.sys.Env } {
     let from = env_text("ACTIONS_ID_TOKEN_REQUEST_URL")
-    let answer = curl(env_text("ACTIONS_ID_TOKEN_REQUEST_TOKEN"), ["--fail", "--url", "$from&audience=hol-blood-scan-report%3A${sha256_text(body)}"]) ?? ""
+    let answer = curl(env_text("ACTIONS_ID_TOKEN_REQUEST_TOKEN"), ["--fail", "--url", "$from&audience=$purpose%3A${sha256_text(body)}"]) ?? ""
     let v = try { std.json.Value.parse(answer)? } catch { _ => return .None }
     text_at(v, "value")
 }
@@ -247,7 +250,7 @@ priv fn send(body: str, file: str) -> str needs { std.sys.Process, std.sys.Env, 
     send_to(INTAKE, body, file)?
 }
 
-priv fn send_to(endpoint: str, body: str, file: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
+pub fn send_to(endpoint: str, body: str, file: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
     write_report(file, body)?
     let last = "no answer"
     for _ in 0..3 {

@@ -1,0 +1,4 @@
+/// The `blood-scanner-list` command.
+namespace blood_programs.list
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } { blood_scanner_list.start() }

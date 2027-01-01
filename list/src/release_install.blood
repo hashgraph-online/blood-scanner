@@ -42,7 +42,7 @@ priv fn trial_project(home: str) -> bool needs { std.sys.Process, std.sys.Env, s
     true
 }
 
-priv fn permission_words(line: str) -> Option<Vec<str>> {
+pub fn permission_words(line: str) -> Option<Vec<str>> {
     let out: Vec<str> = []
     let value = false
     for word in line.split(" ") {
@@ -63,7 +63,7 @@ priv fn permission_words(line: str) -> Option<Vec<str>> {
 }
 
 /// Rebuild capability grants from structured fields. Never paste diagnostic text.
-priv fn grant_line(issue: std.json.Value, root: str) -> Option<str> {
+pub fn grant_line(issue: std.json.Value, root: str) -> Option<str> {
     let .Some(via) = items_of(value_at(issue, "via")) else { return .None }
     let .Some(caps) = items_of(value_at(issue, "caps")) else { return .None }
     if via.len() < 2 || via.len() > 16 || caps.is_empty() || caps.len() > 10 { return .None }

@@ -84,7 +84,8 @@ priv fn details(p: ProjectScan, r: ScanRecord) -> str {
         if places.len() == MAX_PLACES { full = true }
         let shown = if f.rule == KEPT_BACK { "Run the scan to see where." } else { std.text.join(places, ", ") }
         let fix = if f.fix.is_empty() { "See the check." } else { f.fix.clone() }
-        out.push("- **${f.severity}** ${rule_link(f.rule)}: $fix<br>$shown\n")
+        // The advice comes last, so an open code mark in it has nothing to swallow.
+        out.push("- **${f.severity}** ${rule_link(f.rule)}: $shown<br>$fix\n")
     }
     if !done.is_empty() { out.push("\n") }
     if full { out.push("Each check shows at most $MAX_PLACES places. Run the scan to see all of them.\n\n") }

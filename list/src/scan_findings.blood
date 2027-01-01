@@ -26,8 +26,8 @@ pub fn is_plain_path(s: str) -> bool {
     made_of(s, 1, 240, "_./+- ", false)
 }
 
-/// One sentence of advice: words, closed code marks and simple punctuation, and no address.
-priv fn is_advice(s: str) -> bool { s.split("`").len() % 2 == 1 && !s.contains("//") && !s.contains("](") && made_of(s, 1, 200, " .,:'/*_-\"`\\{}()", false) }
+/// One sentence of advice: words, code marks and simple punctuation, and no address.
+priv fn is_advice(s: str) -> bool { !s.contains("//") && !s.contains("](") && made_of(s, 1, 200, " .,:'/*_-\"`\\{}()", false) }
 
 /// The findings in a list from a scanner report, worst first. An item that cannot be shown
 /// safely is left out. The rules that failed are listed apart from this.

@@ -154,6 +154,14 @@ test "advice that is not plain is not repeated and a possible key is not pointed
     assert said.contains("See the check.<br>Run the scan to see where.\n") && said.contains("at most $MAX_PLACES places") && !said.contains("odd.md")
 }
 
+test "advice with an open code mark is not repeated" {
+    for (fix, kept) in [("Fix `name`.", "Fix `name`."), ("Fix `name", ""), ("Fix `name` and `", "")] {
+        let v = std.json.Value.parse("[${finding("README_MISSING", "low", "a.md", "1", fix)}]")?
+        let found = read_findings(v, ["README_MISSING"])
+        assert found.len() == 1 && found[0].fix == kept
+    }
+}
+
 test "native code next to a compiled file is a valid review" {
     let body = std.text.replace(scanner_report(), "TESTS_MISSING", "NATIVE_BINARY_COMMITTED")
     let native = std.text.replace(body, "DBG_LEFTOVER", "FFI_DEP")

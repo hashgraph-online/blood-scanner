@@ -1,0 +1,127 @@
+/// The files of a project that state versions, found in a list of paths.
+namespace blood_fixes
+
+/// Paths from the top of the repository, each with its text.
+pub struct Texts { rows: Vec<(str, str)> = [] }
+
+pub fn Texts.get(t: Texts, path: str) -> Option<str> {
+    for r in t.rows { if r.0 == path { return .Some(r.1.clone()) } }
+    .None
+}
+
+pub fn Texts.put(mut t: Texts, path: str, text: str) {
+    for i in 0..t.rows.len() {
+        if t.rows[i].0 == path { t.rows[i].1 = text.clone(); return }
+    }
+    t.rows.push((path.clone(), text.clone()))
+}
+
+pub struct Layout {
+    /// The folder that holds the lock file, "" for the top.
+    pub root: str,
+    /// "" without one.
+    pub workspace: str,
+    pub manifests: Vec<str>,
+    pub lock: str,
+}
+
+pub fn inside(folder: str, name: str) -> str { if folder.is_empty() { name.clone() } else { "$folder/$name" } }
+
+pub fn below(root: str, path: str) -> Option<str> {
+    if root.is_empty() { return .Some(path.clone()) }
+    if path == root { return .Some("") }
+    if path.starts_with("$root/") { .Some(path[root.len() + 1..].clone()) } else { .None }
+}
+
+/// The workspaces that could cover a folder: in the folder itself and in every folder above.
+pub fn workspaces_over(paths: Set<str>, folder: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let dir = folder.clone()
+    loop {
+        let path = inside(dir, "workspace.blood")
+        if paths.contains(path) { out.push(path) }
+        if dir.is_empty() { break }
+        dir = blood_scanner.dir_name(dir)
+    }
+    out
+}
+
+/// `texts` must hold the files that `workspaces_over` names.
+pub fn layout_of(paths: Set<str>, folder: str, texts: Texts) -> Layout fails { Stopped } {
+    for path in workspaces_over(paths, folder) {
+        let root = blood_scanner.dir_name(path)
+        let w = read_workspace(path, texts.get(path) ?? "")?
+        let manifests: Vec<str> = []
+        let covers = root == folder
+        for p in paths.items_view() {
+            if blood_scanner.base_name(p) != "package.blood" { continue }
+            let dir = blood_scanner.dir_name(p)
+            let .Some(part) = below(root, dir) else { continue }
+            let member = part.is_empty()
+            for pattern in w.members { if blood_scanner.glob_match(pattern, part) || (pattern == "." && part.is_empty()) { member = true } }
+            if !member { continue }
+            manifests.push(p.clone())
+            if dir == folder { covers = true }
+        }
+        if !covers { continue }
+        manifests.sort()
+        return Layout { root, workspace: path.clone(), manifests, lock: inside(root, "package.lock") }
+    }
+    let own = inside(folder, "package.blood")
+    if !paths.contains(own) { fail Stopped { code: "no-project", about: if folder.is_empty() { "the top folder" } else { folder.clone() } } }
+    Layout { root: folder.clone(), workspace: "", manifests: [own], lock: inside(folder, "package.lock") }
+}
+
+/// The version of Blood the project states, or "". Members can state their own only when it is the same.
+pub fn stated_blood(l: Layout, texts: Texts) -> str fails { Stopped } {
+    let found = ""
+    if !l.workspace.is_empty() { found = read_workspace(l.workspace, texts.get(l.workspace) ?? "")?.toolchain }
+    for path in l.manifests {
+        let own = read_manifest(path, texts.get(path) ?? "")?.toolchain
+        if own.is_empty() || own == found { continue }
+        if !found.is_empty() { fail Stopped { code: "two-versions", about: path.clone() } }
+        found = own
+    }
+    found
+}
+
+/// The version of Blood before the change. A package that names none is tried with the plan's version, and none is added.
+pub fn version_before(mut plan: Plan, stated: str) -> str {
+    if !stated.is_empty() || plan.reason != OTHERS || plan.blood.is_empty() { return stated.clone() }
+    let used = plan.blood.clone()
+    plan.blood = ""
+    used
+}
+
+/// Names of the packages that the manifests ask for themselves.
+pub fn direct_names(l: Layout, texts: Texts) -> Vec<str> fails { Stopped } {
+    let out: Vec<str> = []
+    for path in l.manifests {
+        for d in read_manifest(path, texts.get(path) ?? "")?.deps { if !out.contains(d.name) { out.push(d.name.clone()) } }
+    }
+    out
+}
+
+/// Whether the project uses packages that are not part of it.
+pub fn uses_packages(l: Layout, texts: Texts) -> bool fails { Stopped } {
+    for path in l.manifests {
+        for d in read_manifest(path, texts.get(path) ?? "")?.deps { if !(d.source is .Local) && !(d.source is .Path) { return true } }
+    }
+    false
+}
+
+/// The manifests as the plan wants them. Nothing else may differ from the files before.
+pub fn planned_texts(l: Layout, before: Texts, plan: Plan, lock: [blood_scanner.LockEntry]) -> Texts fails { Stopped } {
+    let out = Texts {}
+    let known = read_lock(l.lock, before.get(l.lock) ?? "")?
+    if !l.workspace.is_empty() {
+        let text = before.get(l.workspace) ?? ""
+        out.put(l.workspace, if plan.blood.is_empty() { text } else { with_sources(l.workspace, workspace_with_blood(l.workspace, text, plan.blood)?, plan.blood, known, true)? })
+    }
+    for path in l.manifests {
+        let text = before.get(path) ?? ""
+        if !plan.blood.is_empty() { text = with_sources(path, with_blood(path, text, plan.blood)?, plan.blood, known, false)? }
+        out.put(path, with_packages(path, text, plan, lock)?)
+    }
+    out
+}

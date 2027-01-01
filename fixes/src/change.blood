@@ -1,0 +1,249 @@
+/// Makes the change in a copy of the project. The project's own files are only read, and nothing
+/// of the project is run: Blood updates the lock file, rewrites older code and checks the types.
+namespace blood_fixes
+
+const GIT_LIMIT_NS: u64 = 300_000_000_000
+pub const MAX_FILES: u64 = 200
+pub const MAX_BYTES: u64 = 1_048_576
+
+/// A copy of a repository with Git's own record of it, so that Git can name what changed later.
+pub struct Copy {
+    /// The top folder of the repository.
+    pub top: str,
+    /// The project folder below it, "" for the top itself.
+    pub folder: str,
+    pub dir: str,
+    pub paths: Set<str>,
+}
+
+pub struct Changed {
+    pub old_blood: str,
+    pub new_blood: str,
+    /// Paths from the top of the repository with their whole new text.
+    pub files: Vec<(str, str)>,
+    pub moved: Vec<Moved> = [],
+    /// Files of code that Blood's rewrite tool changed.
+    pub rewritten: u64 = 0,
+    /// What Blood still says when the owner asked for the change all the same.
+    pub messages: Vec<str> = [],
+}
+
+pub fn git(dir: str, args: [str]) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let words: Vec<str> = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-C", dir.clone()]
+    for a in args { words.push(a.clone()) }
+    blood_scanner_list.alone("git", words, GIT_LIMIT_NS, [0])
+}
+
+pub fn names_in(listing: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in listing.split("\0") { if !name.is_empty() { out.push(name.clone()) } }
+    out
+}
+
+/// Files that state versions or hold code.
+pub fn is_ours(path: str) -> bool { path.ends_with(".blood") || blood_scanner.base_name(path) == "package.lock" }
+
+/// A path from Git that stays below the folder it is joined to.
+pub fn is_plain_path(path: str) -> bool {
+    if path.is_empty() || path.len() > 400 || path.starts_with("/") { return false }
+    for part in path.split("/") { if part.is_empty() || part == "." || part == ".." || part.lower() == ".git" { return false } }
+    for c in path.chars() { if c < 32 || c == 127 || c == 92 { return false } }
+    true
+}
+
+pub fn copy_project(target: str, into: str) -> Copy needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stopped } {
+    let .Some(top_said) = git(target, ["rev-parse", "--show-toplevel"]) else { fail Stopped { code: "no-repository", about: target.clone() } }
+    let top = std.text.trim(top_said).clone()
+    let folder = std.text.trim(git(target, ["rev-parse", "--show-prefix"]) ?? "").clone()
+    if folder.ends_with("/") { folder = folder[..folder.len() - 1].clone() }
+    let failed = Stopped { code: "no-copy", about: "the project could not be copied" }
+    if git(top, ["checkout-index", "--all", "--prefix=$into/"]) is .None { fail failed }
+    let .Some(listing) = git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]) else { fail failed }
+    let .Some(modified) = git(top, ["ls-files", "-z", "--modified", "--others", "--exclude-standard"]) else { fail failed }
+    let .Some(deleted) = git(top, ["ls-files", "-z", "--deleted"]) else { fail failed }
+    let paths: Set<str> = Set.new()
+    for p in names_in(listing) { if is_plain_path(p) { paths.insert(p.clone()) } }
+    for p in names_in(deleted) {
+        paths.remove(p)
+        if is_plain_path(p) { let _gone = try std.sys.Fs.remove("$into/$p") }
+    }
+    for p in names_in(modified) {
+        if !paths.contains(p) { continue }
+        // Work that is not committed yet is part of the project on the owner's computer.
+        let _made = try std.sys.Fs.make_dir_all("$into/${blood_scanner.dir_name(p)}")
+        if blood_scanner_list.alone("cp", ["-P", "$top/$p", "$into/$p"], GIT_LIMIT_NS, [0]) is .None { fail failed }
+    }
+    for p in paths.items_view() {
+        if !is_ours(p) { continue }
+        let found = try { std.sys.Fs.stat("$into/$p")? } catch { _ => continue }
+        if !(found.kind is .File) { fail Stopped { code: "link", about: p.clone() } }
+    }
+    for words in [["init", "--quiet"][..], ["add", "--all", "--force"][..]] { if git(into, words) is .None { fail failed } }
+    Copy { top, folder, dir: into.clone(), paths }
+}
+
+priv fn text_of(dir: str, path: str) -> str needs { std.sys.Fs } fails { Stopped } {
+    let found = try { std.sys.Fs.stat("$dir/$path")? } catch { _ => fail Stopped { code: "no-lock", about: path.clone() } }
+    if !(found.kind is .File) { fail Stopped { code: "link", about: path.clone() } }
+    if found.len > 2 * MAX_BYTES { fail Stopped { code: "too-large", about: path.clone() } }
+    try { std.sys.Fs.read_text("$dir/$path")? } catch { _ => fail Stopped { code: "unreadable", about: path.clone() } }
+}
+
+/// The layout of the project in the copy, and the text of its manifests.
+pub fn read_project(c: Copy) -> (Layout, Texts) needs { std.sys.Fs } fails { Stopped } {
+    let texts = Texts {}
+    for w in workspaces_over(c.paths, c.folder) { texts.put(w, text_of(c.dir, w)?) }
+    let l = layout_of(c.paths, c.folder, texts)?
+    for m in l.manifests { texts.put(m, text_of(c.dir, m)?) }
+    if c.paths.contains(l.lock) { texts.put(l.lock, text_of(c.dir, l.lock)?) }
+    (l, texts)
+}
+
+priv fn write_texts(dir: str, texts: Texts) needs { std.sys.Fs } fails { Stopped } {
+    for r in texts.rows { try { std.sys.write_text("$dir/${r.0}", r.1)? } catch { _ => fail Stopped { code: "no-copy", about: r.0.clone() } } }
+}
+
+/// Runs `blood --json` and gives its answer. Stops when Blood asks for access or cannot get a package.
+priv fn asked(binary: str, dir: str, home: str, args: [str], what: str) -> std.json.Value needs { std.sys.Process, std.sys.Env } fails { Stopped } {
+    let words: Vec<str> = ["--json"]
+    for a in args { words.push(a.clone()) }
+    let ran = blood_scanner_list.trial_blood(binary, dir, home, words)
+    if ran.late { fail Stopped { code: "out-of-time", about: what.clone() } }
+    let answer = try { std.json.Value.parse(ran.out)? } catch { _ => std.json.Value.Null }
+    if blood_scanner_list.text_at(answer, "code") == .Some("authority_required") { fail Stopped { code: "needs-access", about: access_words(answer) } }
+    if ran.code != 0 {
+        let said = blood_scanner_list.clean_message(blood_scanner_list.text_at(answer, "error") ?? ran.out, [dir.clone(), home.clone()])
+        if refused_access(said) is .Some(wanted) { fail Stopped { code: "needs-access", about: wanted } }
+        let away = said.contains("failed to clone") || said.contains("failed to fetch") || said.contains("Could not resolve host")
+        fail Stopped { code: if away { "not-fetched" } else { "blood-refused" }, about: said }
+    }
+    answer
+}
+
+/// The access Blood asks for, as names and words for `blood pkg add`. Only known words are passed on.
+priv fn access_words(answer: std.json.Value) -> str {
+    let out: Vec<str> = []
+    for issue in blood_scanner_list.items_of(blood_scanner_list.value_at(answer, "required")) ?? [] {
+        let name = blood_scanner_list.text_at(issue, "name") ?? ""
+        let .Some(words) = blood_scanner_list.permission_words(blood_scanner_list.text_at(issue, "cli_flags") ?? "") else { continue }
+        if is_name(name) && out.len() < 10 { out.push("$name ${std.text.join(words, " ")}") }
+    }
+    std.text.join(out, "; ")
+}
+
+/// What `blood check` still says, cleaned and short. Empty when the project compiles.
+pub fn check_messages(binary: str, dir: str, home: str) -> Vec<str> needs { std.sys.Process, std.sys.Env } fails { Stopped } {
+    let ran = blood_scanner_list.trial_blood(binary, dir, home, ["--json", "check", "--all-errors"])
+    if ran.late { fail Stopped { code: "out-of-time", about: "blood check" } }
+    let report = try { std.json.Value.parse(ran.out)? } catch { _ => std.json.Value.Null }
+    let out: Vec<str> = []
+    if ran.code == 0 && blood_scanner_list.value_at(report, "ok").as_bool() == .Some(true) { return out }
+    for d in blood_scanner_list.items_of(blood_scanner_list.value_at(report, "diagnostics")) ?? [] {
+        let said = blood_scanner_list.clean_message(d.as_str() ?? "", [dir.clone(), home.clone()])
+        if !said.is_empty() && out.len() < 20 && !out.contains(said) { out.push(said) }
+    }
+    if out.is_empty() { out.push(blood_scanner_list.clean_message(if ran.out.is_empty() { "blood check failed" } else { ran.out }, [dir.clone(), home.clone()])) }
+    out
+}
+
+/// What the rewrite tool says about code it leaves alone, such as the new name of a function.
+pub fn advice_in(said: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let notes = false
+    for line in said.lines() {
+        if line.starts_with("notes ") { notes = true }
+        if notes && line.starts_with("  ") && !line.starts_with("   ") { out.push("blood rewrite: ${blood_scanner_list.clean_message(line, [])}") }
+    }
+    out
+}
+
+/// Packages can only move where a lock file says what they are. The fixed repairs do without,
+/// and so does a project that uses no packages from outside.
+pub fn need_lock(paths: Set<str>, l: Layout, texts: Texts, plan: Plan) fails { Stopped } {
+    let lock = l.lock.clone()
+    if paths.contains(lock) || (plan.reason == OTHERS && plan.packages.is_empty()) { return }
+    if !plan.packages.is_empty() || uses_packages(l, texts)? { fail Stopped { code: "no-lock", about: lock.clone() } }
+}
+
+/// Makes the change the plan asks for. `home` holds Blood's downloads for this run.
+pub fn change_project(c: Copy, asked_for: Plan, work: str) -> Changed needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stopped } {
+    let home = "$work/home"
+    try { std.sys.Fs.make_dir_all(home)? } catch { _ => fail Stopped { code: "no-copy", about: "the working folder could not be made" } }
+    let (l, before) = read_project(c)?
+    let plan = asked_for.clone()
+    let old = version_before(mut plan, stated_blood(l, before)?)
+    if old.is_empty() { fail Stopped { code: "no-version", about: l.manifests[0].clone() } }
+    let .Some(old_numbers) = version_numbers(old) else { fail Stopped { code: "no-version", about: old } }
+    need_lock(c.paths, l, before, plan)?
+    let locked = c.paths.contains(l.lock)
+    // A package without a lock file stays without one: Blood's goes into the copy only.
+    if !locked { try { std.sys.write_text("${c.dir}/.git/info/exclude", "/${l.lock}\n")? } catch { _ => fail Stopped { code: "no-copy", about: "the working folder could not be changed" } } }
+    let new = if plan.blood.is_empty() { old.clone() } else { plan.blood.clone() }
+    if is_earlier(version_numbers(new) ?? old_numbers, old_numbers) { fail Stopped { code: "earlier-blood", about: old } }
+    let lock = if locked { read_lock(l.lock, text_of(c.dir, l.lock)?)? } else { [] }
+    for p in plan.packages {
+        let known = false
+        for e in lock { if e.name == p.name && blood_scanner.plain_url(e.url) == p.source { known = true } }
+        if !known { fail Stopped { code: "not-used", about: p.name.clone() } }
+    }
+    let binary = blood_at(new, work)?
+    let dir = if l.root.is_empty() { c.dir.clone() } else { "${c.dir}/${l.root}" }
+    write_texts(c.dir, planned_texts(l, before, plan, [])?)?
+    let direct = direct_names(l, before)?
+    for p in plan.packages { if direct.contains(p.name) { let _said = asked(binary, dir, home, ["pkg", "update", p.name.clone()], "blood pkg update")? } }
+    let _said = asked(binary, dir, home, ["pkg", "lock"], "blood pkg lock")?
+    if plan.reason == OTHERS { apply_rules(c)? }
+    let messages = check_messages(binary, dir, home)?
+    if !messages.is_empty() && new != old {
+        let ran = blood_scanner_list.trial_blood(binary, dir, home, ["rewrite", "--from", old.clone(), "--to", new.clone(), "--apply", "--allow-dirty"])
+        if ran.late { fail Stopped { code: "out-of-time", about: "blood rewrite" } }
+        if ran.code == 0 {
+            let _again = asked(binary, dir, home, ["pkg", "lock"], "blood pkg lock")?
+            messages = check_messages(binary, dir, home)?
+        }
+        if !messages.is_empty() { for n in advice_in(ran.out) { if messages.len() < 20 { messages.push(n.clone()) } } }
+    }
+    let made = read_lock(l.lock, text_of(c.dir, l.lock)?)?
+    write_texts(c.dir, planned_texts(l, before, plan, made)?)?
+    let _last = asked(binary, dir, home, ["pkg", "lock"], "blood pkg lock")?
+    let after = read_lock(l.lock, text_of(c.dir, l.lock)?)?
+    let moved = if locked { check_lock(lock, after, plan, new, direct)? } else { [] }
+    let changed = Changed { old_blood: old, new_blood: new, files: changed_files(c)?, moved, messages }
+    for f in changed.files { if blood_scanner.base_name(f.0) != "package.blood" && f.0 != l.workspace && f.0 != l.lock { changed.rewritten += 1 } }
+    if !changed.messages.is_empty() && !plan.draft { fail Stopped { code: "needs-work", about: std.text.join(changed.messages, "\n") } }
+    if changed.files.is_empty() { fail Stopped { code: "nothing-to-do" } }
+    changed
+}
+
+/// The fixed repairs, for the files of the package that others add.
+priv fn apply_rules(c: Copy) needs { std.sys.Fs } fails { Stopped } {
+    let inside_of = if c.folder.is_empty() { "" } else { "${c.folder}/" }
+    let files: Vec<(str, str)> = []
+    let size = 0u64
+    for p in c.paths.items_view() {
+        if !p.ends_with(".blood") || !p.starts_with(inside_of) || blood_scanner.base_name(p) == "package.blood" || blood_scanner.base_name(p) == "workspace.blood" { continue }
+        let text = text_of(c.dir, p)?
+        size += text.len()
+        if size > 32 * MAX_BYTES { return }
+        files.push((p[inside_of.len()..].clone(), text))
+    }
+    for f in split_exports(files) { try { std.sys.write_text("${c.dir}/$inside_of${f.0}", f.1)? } catch { _ => fail Stopped { code: "no-copy", about: f.0.clone() } } }
+}
+
+/// What differs from the copy as it was made. A change outside Blood's own files stops everything.
+pub fn changed_files(c: Copy) -> Vec<(str, str)> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stopped } {
+    let failed = Stopped { code: "no-copy", about: "the changes could not be listed" }
+    let .Some(listing) = git(c.dir, ["diff", "--name-only", "--no-ext-diff", "-z"]) else { fail failed }
+    let .Some(added) = git(c.dir, ["ls-files", "-z", "--others", "--exclude-standard"]) else { fail failed }
+    for p in names_in(added) { if is_ours(p) { fail Stopped { code: "new-file", about: p.clone() } } }
+    let out: Vec<(str, str)> = []
+    let size = 0u64
+    for p in names_in(listing) {
+        if !is_ours(p) || !is_plain_path(p) { fail Stopped { code: "other-file", about: p.clone() } }
+        let text = text_of(c.dir, p)?
+        size += text.len()
+        out.push((p.clone(), text))
+    }
+    if out.len() > MAX_FILES || size > MAX_BYTES { fail Stopped { code: "too-large", about: "${out.len()} files" } }
+    out
+}

@@ -1,0 +1,44 @@
+/// What a person reads when a change was not made. The help page lists the same codes.
+namespace blood_fixes
+
+pub fn sentence(s: Stopped) -> str {
+    let about = s.about.clone()
+    match s.code {
+        "plan-refused" => "The plan has a form this program does not know ($about). Nothing was changed.",
+        "no-repository" => "This folder is not in a Git repository. Run `git init` and `git add .` first, so that every change can be seen and undone.",
+        "no-copy" => "The project could not be copied to a working folder: $about.",
+        "link" => "$about is a link. This program changes plain files only.",
+        "no-lock" => "$about is missing. Run `blood pkg lock`, commit the file and try again.",
+        "too-large" => "The change is larger than this program passes on: $about.",
+        "unreadable" => "$about could not be read.",
+        "out-of-time" => "`$about` did not finish in time.",
+        "needs-access" => "Blood asks for more access than the project grants: $about. Only the owner can decide that.",
+        "not-fetched" => "A package could not be downloaded: $about",
+        "blood-refused" => "Blood did not accept the change: $about",
+        "no-version" => "The project does not say which version of Blood it uses. Add a line such as `toolchain: \"0.0.30\"` to $about.",
+        "two-versions" => "$about states another version of Blood than the rest of the project.",
+        "earlier-blood" => "The project already uses Blood $about, which is newer.",
+        "not-used" => "The project does not use $about from that address.",
+        "other-source" => "The new lock file takes $about from another address. Nothing was changed.",
+        "other-version" => "The new lock file has another version of $about than the plan. Nothing was changed.",
+        "no-tag" => "No tag was found for $about.",
+        "version-not-found" => "The version in $about is written in a way this program cannot change. Change it by hand.",
+        "no-project" => "There is no package.blood or workspace.blood in $about.",
+        "no-blood" => "Blood could not be prepared: $about.",
+        "needs-work" => "No repair of this program solves it. Somebody has to change code:\n$about",
+        "nothing-to-do" => "Nothing to do.",
+        "new-file" => "Blood made a new file, $about. This program changes existing files only.",
+        "other-file" => "$about changed, which is not one of Blood's own files. Nothing was passed on.",
+        "refused-file" => "The handed over change was refused: $about. Nothing was saved.",
+        "no-test-result" => "The tests left no readable result. Nothing was saved.",
+        "tests-failed" => "These tests passed before the change and fail after it:\n$about",
+        "tests-late" => "The tests did not finish in time. Nothing was saved.",
+        "other-branch" => "Repairs are made for the main branch only.",
+        "base-moved" => "The project changed while the repair ran. Start it again.",
+        "branch-in-use" => "Somebody else has added to the branch hol-guard/blood-fix, so it was not touched.",
+        "not-saved" => "GitHub did not accept the change: $about",
+        "no-answer" => "hol.org did not answer: $about.",
+        "waits" => "Waiting for a release of $about.",
+        _ => "The change stopped: ${s.code}.",
+    }
+}

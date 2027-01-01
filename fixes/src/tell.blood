@@ -1,0 +1,50 @@
+/// Talks to hol.org: asks for the plan and passes results on. Each text is sent with GitHub's own
+/// proof of which repository is running, made for that exact text.
+namespace blood_fixes
+
+const HOL: str = "https://hol.org/api/blood/fixes"
+const PURPOSE: str = "hol-blood-fix"
+
+/// Sends one text and gives the answer. Tries again only when the server had trouble.
+pub fn ask_hol(part: str, body: str, work: str) -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stopped } {
+    let last = "no answer"
+    try { blood_scanner_list.write_report("$work/body.json", body)? } catch { _ => fail Stopped { code: "no-answer", about: "a working file could not be written" } }
+    if !blood_scanner_list.env_text("ACTIONS_ID_TOKEN_REQUEST_URL").starts_with("https://") { fail Stopped { code: "no-answer", about: "the job needs the permission id-token: write" } }
+    for _ in 0..3 {
+        let .Some(token) = blood_scanner_list.token_about(PURPOSE, body) else {
+            last = "GitHub gave no token"
+            continue
+        }
+        let _old = try std.sys.Fs.remove("$work/answer.json")
+        last = blood_scanner_list.curl(token, ["--request", "POST", "--header", "Content-Type: application/json", "--data-binary", "@$work/body.json", "--max-filesize", "1048576", "--output", "$work/answer.json", "--write-out", "%{http_code}", "--url", "$HOL/$part"]) ?? "no answer"
+        if !blood_scanner_list.is_passing_error(last) { break }
+    }
+    if last != "200" && last != "201" { fail Stopped { code: "no-answer", about: last } }
+    let said = try { std.sys.Fs.read_text("$work/answer.json")? } catch { _ => "" }
+    try { std.json.Value.parse(said)? } catch { _ => fail Stopped { code: "no-answer", about: "the answer is not JSON" } }
+}
+
+pub fn request_body(folder: str, commit: str, run: str) -> str {
+    blood_scanner_list.packed(.Object([("schema", word("blood-fix-request.v1")), ("folder", word(folder)), ("commit", word(commit)), ("run", word(run))]))
+}
+
+/// What `save` says: the saved commit, or why nothing was saved. Names of files, never their text.
+pub fn result_body(plan: Plan, base: str, folder: str, commit: str, c: Changed, proof: Proof, stop: Option<Stopped>) -> str {
+    let moved: Vec<blood_scanner_list.Json> = []
+    for m in c.moved { moved.push(.Object([("name", word(m.name)), ("from", word(m.from)), ("to", word(m.to))])) }
+    let files: Vec<str> = []
+    for f in c.files { files.push(f.0.clone()) }
+    let why = stop ?? Stopped { code: "" }
+    blood_scanner_list.packed(.Object([
+        ("schema", word("blood-fix-result.v1")), ("plan", word(plan.id)), ("base", word(base)), ("folder", word(folder)), ("commit", word(commit)),
+        ("stopped", word(why.code)), ("about", word(why.about)), ("old_blood", word(c.old_blood)), ("new_blood", word(c.new_blood)),
+        ("moved", .List(moved)), ("files", words_json(files)), ("rewritten", .Int(c.rewritten)), ("messages", words_json(c.messages)), ("tests", proof_json(proof)),
+    ]))
+}
+
+/// What `report` says about the saved commit in an empty project.
+pub fn trial_body(plan: Plan, commit: str, blood: str, o: blood_scanner_list.TrialOutcome) -> str {
+    blood_scanner_list.packed(.Object([
+        ("schema", word("blood-fix-trial.v1")), ("plan", word(plan.id)), ("commit", word(commit)), ("blood", word(blood)), ("outcome", blood_scanner_list.outcome_json("saved", o)),
+    ]))
+}

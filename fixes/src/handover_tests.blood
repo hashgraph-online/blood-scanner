@@ -1,0 +1,147 @@
+namespace blood_fixes
+
+const OLD_MANIFEST: str = "Package {\n    name: \"a\"\n    toolchain: \"0.0.28\"\n    caps: [.Fs]\n}\n"
+const NEW_MANIFEST: str = "Package {\n    name: \"a\"\n    toolchain: \"0.0.30\"\n    caps: [.Fs]\n}\n"
+const LEAF: str = "0123456789abcdef0123456789abcdef01234567"
+
+priv fn lock_with(source: str, commit: str) -> str {
+    "Lock {\n    deps: [\n        LockedDep { name: \"leaf\", url: \"$source\", ref: \"refs/tags/v1.0.0\", commit: \"$commit\", hash: \"blake3:${blood_scanner_list.sha256_text(commit)}\", deps: [] },\n    ]\n}\n"
+}
+
+priv fn handed(files: Vec<(str, str)>) -> Option<str> { handed_for("current", "0.0.30", files) }
+
+priv fn handed_for(reason: str, version: str, files: Vec<(str, str)>) -> Option<str> {
+    let plan = Plan { id: "7", reason: reason.clone(), blood: version.clone() }
+    let doc = handover_json(Handover { plan: "7", base: LEAF, folder: "", change: Changed { old_blood: "0.0.28", new_blood: version.clone(), files: files.clone() } })
+    let paths: Set<str> = Set.new()
+    for p in ["package.blood", "package.lock", "src/main.blood", "README.md"] { paths.insert(p.clone()) }
+    let before = Texts {}
+    before.put("package.blood", OLD_MANIFEST)
+    before.put("package.lock", lock_with("https://github.com/o/leaf.git", LEAF))
+    try {
+        let h = read_handover(std.json.Value.parse(blood_scanner_list.packed(doc))?)?
+        let l = layout_of(paths, "", before)?
+        let _checked = check_handover(h, plan, l, paths, before)?
+        .None
+    } catch {
+        Stopped { code, .. } => .Some(code),
+        _ => .Some("not-json"),
+    }
+}
+
+priv fn same_lock() -> (str, str) { ("package.lock", lock_with("https://github.com/o/leaf.git", LEAF)) }
+
+test "a change that follows the plan is accepted" {
+    assert handed([("package.blood", NEW_MANIFEST)]) is .None
+    assert handed([("package.blood", NEW_MANIFEST), same_lock(), ("src/main.blood", "fn main() {}\n")]) is .None
+}
+
+test "code changes need another version of Blood or a repair for others" {
+    assert handed_for("others", "0.0.28", [("src/main.blood", "fn main() {}\n")]) is .None
+    assert handed_for("current", "0.0.28", [("src/main.blood", "fn main() {}\n")]) is .Some(_)
+    assert handed_for("others", "0.0.28", [("src/new.blood", "fn main() {}\n")]) is .Some(_)
+}
+
+test "harmful changes are refused" {
+    let big = ""
+    for _ in 0..(6 * 65536) { big.push("// 4567890123456") }
+    assert big.len() > 5_000_000
+    assert handed([("package.blood", NEW_MANIFEST), (".github/workflows/hol-blood-fixes.yml", "on: push\n")]) is .Some(_)
+    assert handed([("package.blood", NEW_MANIFEST), ("../outside.blood", "x\n")]) is .Some(_)
+    assert handed([("package.blood", NEW_MANIFEST), ("src/new.blood", "x\n")]) is .Some(_)
+    assert handed([("package.blood", NEW_MANIFEST), ("README.md", "x\n")]) is .Some(_)
+    assert handed([("package.blood", NEW_MANIFEST), ("src/main.blood", big)]) is .Some(_)
+    assert handed([("package.blood", NEW_MANIFEST.replace("caps: [.Fs]", "caps: [.Fs, .Net]"))]) is .Some(_)
+    assert handed([("package.blood", NEW_MANIFEST.replace("0.0.30", "0.0.29"))]) is .Some(_)
+    assert handed([("package.blood", NEW_MANIFEST), ("package.lock", lock_with("https://github.com/other/leaf.git", LEAF))]) is .Some(_)
+    assert handed([("package.blood", NEW_MANIFEST), ("package.blood", NEW_MANIFEST)]) is .Some(_)
+    assert handed([("src/main.blood", "x\n")]) is .Some(_)
+}
+
+test "links and other repositories are not plain files" {
+    let paths = plain_paths("100644 blob $LEAF\ta.blood\x00120000 blob $LEAF\tb.blood\x00160000 commit $LEAF\tc.blood\x00100755 blob $LEAF\td/e.blood\x00100644 blob $LEAF\t../f.blood\x00")
+    assert paths.contains("a.blood") && paths.contains("d/e.blood")
+    assert !paths.contains("b.blood") && !paths.contains("c.blood") && !paths.contains("../f.blood")
+}
+
+test "a stop keeps its reason and loses control characters" {
+    let doc = try { std.json.Value.parse(blood_scanner_list.packed(stopped_json("7", Stopped { code: "needs-work", about: "a\x1b[31mb" })))? } catch { _ => std.json.Value.Null }
+    match try read_handover(doc) {
+        .Ok(_) => { assert false },
+        .Err(s) => { assert s.code == "needs-work" && !s.about.contains("\x1b") },
+    }
+}
+
+test "a project without tests is not a failure" {
+    let none = "{\"choices\":[],\"refusals\":[{\"name\":\"\",\"why\":\"no matching tests\"}],\"exit_code\":2}"
+    assert read_tested(none, 2, []).state == "none"
+    let refused = read_tested(none.replace("no matching tests", "a test needs access"), 2, [])
+    assert refused.state == "failed" && refused.names.len() == 1
+    let failed = read_tested("{\"choices\":[{\"name\":\"p.a\",\"observation\":{\"stop\":\"Failed\"}},{\"name\":\"p.b\",\"observation\":{\"stop\":\"Complete\"}}]}", 1, [])
+    assert failed.state == "failed" && failed.names == ["p.a"]
+    assert read_tested("", 101, []).state == "failed"
+    assert prove(Tested { state: "failed" }, failed).verdict == "failed-now"
+}
+
+test "advice of the rewrite tool" {
+    assert advice_in("lib.blood:1:1\nnotes (not edited automatically):\n  a.b: renamed to a.c\n    lib.blood:5:5\n\n1 file changed.\n") == ["blood rewrite: a.b: renamed to a.c"]
+}
+
+test "the same refusal with another path is the same failure" {
+    let said = "{\"choices\":[],\"refusals\":[{\"name\":\"p.a\",\"why\":\"cc exit 1: /tmp/one\"}]}"
+    let before = read_tested(said, 1, [])
+    let after = read_tested(said.replace("one", "two"), 1, [])
+    let p = prove(after, before)
+    assert p.verdict == "failed-before-too" && p.names == ["p.a: cc exit 1: /tmp/two"]
+}
+
+test "a new failure after many old ones is found" {
+    let names: Vec<str> = []
+    for i in 0..500 { names.push("p.t$i") }
+    let before = Tested { state: "failed", names: names.clone() }
+    names.push("p.new")
+    let p = prove(Tested { state: "failed", names }, before)
+    assert p.verdict == "failed-now" && p.names == ["p.new"]
+}
+
+test "a package that names no version of Blood is tried with the plan's" {
+    let plan = Plan { id: "0", reason: OTHERS, blood: "0.0.30" }
+    assert version_before(mut plan, "") == "0.0.30" && plan.blood.is_empty()
+    let other = Plan { id: "0", reason: "current", blood: "0.0.30" }
+    assert version_before(mut other, "").is_empty() && other.blood == "0.0.30"
+}
+
+test "what the tests say" {
+    let passed = Tested { state: "passed" }
+    let failed = Tested { state: "failed", names: ["a", "b"] }
+    assert prove(passed, passed).verdict == "passed"
+    assert prove(failed, passed).verdict == "failed-now"
+    assert prove(failed, failed).verdict == "failed-before-too"
+    let one = prove(failed, Tested { state: "failed", names: ["a"] })
+    assert one.verdict == "failed-now" && one.names == ["b"]
+    assert prove(Tested { state: "late" }, passed).verdict == "late" && !is_enough("late") && !is_enough("failed-now")
+}
+
+priv fn branch_of(ahead: str, by: str, signed: str, last: str) -> Option<str> {
+    let text = "{\"defaultBranchRef\":{\"compare\":{\"aheadBy\":$ahead,\"commits\":{\"nodes\":[{\"oid\":\"$LEAF\",\"author\":{\"name\":\"$by\"},\"signature\":{\"isValid\":true,\"wasSignedByGitHub\":$signed}}]}}},\"ref\":{\"target\":{\"oid\":\"$last\"}}}"
+    let doc = try { std.json.Value.parse(text)? } catch { _ => return .Some("not-json") }
+    try { .Some(own_branch(doc)?) } catch { _ => .None }
+}
+
+test "a branch somebody else wrote to is left alone" {
+    assert branch_of("1", "github-actions[bot]", "true", LEAF) == .Some(LEAF)
+    assert branch_of("0", "somebody", "false", LEAF) == .Some(LEAF)
+    assert branch_of("2", "github-actions[bot]", "true", LEAF) is .None
+    assert branch_of("1", "somebody", "true", LEAF) is .None
+    assert branch_of("1", "github-actions[bot]", "false", LEAF) is .None
+    assert branch_of("1", "github-actions[bot]", "true", "1123456789abcdef0123456789abcdef01234567") is .None
+}
+
+test "text survives the way to GitHub" {
+    assert encoded("Package {}\n") == "UGFja2FnZSB7fQo=" && encoded("") == ""
+}
+
+test "a test command is a program and its words" {
+    assert command_words("make  test") == ["make", "test"]
+    assert command_words(" ").is_empty()
+}

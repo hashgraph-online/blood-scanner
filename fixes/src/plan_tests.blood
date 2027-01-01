@@ -1,0 +1,82 @@
+namespace blood_fixes
+
+const GOOD: str = "{\"schema\":\"blood-fix-plan.v1\",\"id\":\"12\",\"reason\":\"package\",\"blood\":\"0.0.30\",\"packages\":[{\"name\":\"wire\",\"source\":\"github.com/example/wire\",\"tag\":\"v1.3.0\",\"commit\":\"0123456789abcdef0123456789abcdef01234567\"}],\"notices\":[\"GHSA-aaaa-bbbb-cccc\",\"HOL-12\"]}"
+
+priv fn refuses(text: str) -> bool {
+    let doc = try { std.json.Value.parse(text)? } catch { _ => return true }
+    (try read_plan(doc)) is .Err(_)
+}
+
+test "a plan is read and written again" {
+    assert !refuses(GOOD)
+    let doc = try { std.json.Value.parse(GOOD)? } catch { _ => std.json.Value.Null }
+    let plan = try { read_plan(doc)? } catch { _ => Plan { id: "", reason: "" } }
+    assert plan.packages.len() == 1 && plan.notices.len() == 2 && plan.blood == "0.0.30"
+    assert !refuses(blood_scanner_list.packed(plan_json(plan)))
+}
+
+test "versions of Blood" {
+    for good in ["0.0.30", "2027.1.1", "1.0.0"] { assert is_blood_version(good) }
+    for bad in ["", "0.0", "v0.0.30", "0.0.030", "0.0.30-rc1", "0.0.30 ", "0.0.30;id", "1.2.3.4"] { assert !is_blood_version(bad) }
+    assert is_earlier([0, 0, 28], [0, 0, 30]) && !is_earlier([1, 0, 0], [0, 9, 9]) && !is_earlier([0, 0, 1], [0, 0, 1])
+}
+
+test "harmful plans are refused" {
+    for pair in [
+        ("\"name\":\"wire\"", "\"name\":\"wire;id\""),
+        ("\"name\":\"wire\"", "\"name\":\"wire `id`\""),
+        ("\"name\":\"wire\"", "\"name\":\"--allow-ffi\""),
+        ("\"name\":\"wire\"", "\"name\":\"../wire\""),
+        ("github.com/example/wire", "example.invalid/example/wire"),
+        ("github.com/example/wire", "github.com/example/../other"),
+        ("github.com/example/wire", "https://github.com/example/wire"),
+        ("github.com/example/wire", "github.com/-example/wire"),
+        ("\"tag\":\"v1.3.0\"", "\"tag\":\"--upload-pack=x\""),
+        ("\"tag\":\"v1.3.0\"", "\"tag\":\"v1\\n\""),
+        ("\"tag\":\"v1.3.0\"", "\"tag\":\"../v1\""),
+        ("0123456789abcdef0123456789abcdef01234567", "main"),
+        ("0123456789abcdef0123456789abcdef01234567", "0123456789ABCDEF0123456789ABCDEF01234567"),
+        ("\"blood\":\"0.0.30\"", "\"blood\":\"latest\""),
+        ("\"blood\":\"0.0.30\"", "\"blood\":\"0.0.30/../../x\""),
+        ("\"blood\":\"0.0.30\"", "\"blood\":30"),
+        ("\"reason\":\"package\"", "\"reason\":\"run\""),
+        ("\"id\":\"12\"", "\"id\":\"12\",\"caps\":[\"Net\"]"),
+        ("\"id\":\"12\"", "\"id\":\"12\",\"id\":\"13\""),
+        ("\"commit\"", "\"path\":\"/etc\",\"commit\""),
+        ("HOL-12", "HOL-12 and a sentence"),
+        ("blood-fix-plan.v1", "blood-fix-plan.v2"),
+    ] {
+        let text = std.text.replace(GOOD, pair.0, pair.1)
+        assert text != GOOD
+        assert refuses(text)
+    }
+    assert refuses("[]") && refuses("null")
+}
+
+const MANIFEST: str = "Package {\n    name: \"a\" // toolchain: \"0.0.28\"\n    version: \"0.0.28\"\n    toolchain: \"0.0.28\"\n    deps: [Dep { name: \"x\", source: .Git { url: \"https://github.com/o/x.git\", tag: \"v1\" } }, Dep { name: \"y\", caps: [.Fs], source: .Git { url: \"https://github.com/o/y.git\", tag: \"v1\" } }]\n}\n"
+
+test "a version changes on its own line only" {
+    let text = try { with_blood("package.blood", MANIFEST, "0.0.30")? } catch { _ => "" }
+    assert text == std.text.replace(MANIFEST, "    toolchain: \"0.0.28\"", "    toolchain: \"0.0.30\"")
+}
+
+test "only the planned package moves" {
+    let commit = "0123456789abcdef0123456789abcdef01234567"
+    let plan = Plan { id: "1", reason: "package", packages: [WantedPackage { name: "y", source: "github.com/o/y", tag: "v2", commit }] }
+    let text = try { with_packages("package.blood", MANIFEST, plan, [])? } catch { _ => "" }
+    assert text == std.text.replace(MANIFEST, "o/y.git\", tag: \"v1\"", "o/y.git\", tag: \"v2\"")
+    plan.packages[0].source = "github.com/else/y"
+    assert (try with_packages("package.blood", MANIFEST, plan, [])) is .Err(_)
+}
+
+test "a checksum counts only when the list names the file once" {
+    let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert checksum_for("$sum  a.tar.gz\n$sum  b.tar.gz\n", "a.tar.gz") == .Some(sum.clone())
+    assert checksum_for("$sum  a.tar.gz\n$sum  a.tar.gz\n", "a.tar.gz") is .None
+    assert checksum_for("$sum  x-a.tar.gz\n", "a.tar.gz") is .None
+}
+
+test "paths that lead out are refused" {
+    for bad in ["", "/a", "../a", "a/../b", "a//b", ".git/config", "a/.GIT/x", "a\nb", "a\\b"] { assert !is_plain_path(bad) }
+    for good in ["package.blood", "a/b.blood", "a b/c.blood"] { assert is_plain_path(good) }
+}

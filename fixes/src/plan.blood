@@ -1,0 +1,177 @@
+/// The plan for one repair: which versions a project should use. It holds names, versions, commits
+/// and the numbers of notices. Every field has a fixed form. One field with another form, or one
+/// field too many, and the whole plan is refused.
+namespace blood_fixes
+
+pub const PLAN_SCHEMA: str = "blood-fix-plan.v1"
+pub const OTHERS: str = "others"
+const REASONS: [str; 4] = ["others", "notice", "package", "current"]
+const MAX_PACKAGES: u64 = 50
+const MAX_NOTICES: u64 = 200
+
+pub struct WantedPackage {
+    pub name: str,
+    /// Without the protocol and the ending, such as `github.com/owner/name`.
+    pub source: str,
+    pub tag: str,
+    pub commit: str,
+}
+
+pub struct Plan {
+    pub id: str,
+    pub reason: str,
+    /// "" when the version of Blood stays.
+    pub blood: str = "",
+    pub packages: Vec<WantedPackage> = [],
+    pub notices: Vec<str> = [],
+    /// The owner asked to see the change even if the checks fail.
+    pub draft: bool = false,
+}
+
+/// The change cannot be made or passed on. `code` is one of the fixed words the help page lists.
+pub struct Stopped {
+    pub code: str,
+    pub about: str = "",
+}
+
+/// Three numbers such as `0.0.30` or `2027.1.1`. Nothing else names a release of Blood.
+pub fn is_blood_version(s: str) -> bool { version_numbers(s) is .Some(_) }
+
+pub fn version_numbers(s: str) -> Option<[u64; 3]> {
+    let parts = s.split(".")
+    if s.len() > 20 || parts.len() != 3 { return .None }
+    let out: [u64; 3] = [0, 0, 0]
+    for i in 0..3u64 {
+        let part = parts[i].clone()
+        if !all_of(part, 1, 5, "0123456789") || (part.len() > 1 && part.byte(0) == '0') { return .None }
+        let value = 0u64
+        for j in 0..part.len() { value = value * 10 + (part.byte(j) - '0').to_u64() }
+        out[i] = value
+    }
+    .Some(out)
+}
+
+pub fn is_earlier(a: [u64; 3], b: [u64; 3]) -> bool {
+    for i in 0..3u64 { if a[i] != b[i] { return a[i] < b[i] } }
+    false
+}
+
+pub fn all_of(s: str, least: u64, most: u64, letters: str) -> bool {
+    if s.len() < least || s.len() > most { return false }
+    for i in 0..s.len() {
+        let found = false
+        for j in 0..letters.len() { if s.byte(i) == letters.byte(j) { found = true; break } }
+        if !found { return false }
+    }
+    true
+}
+
+const WORD: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+
+pub fn is_commit(s: str) -> bool { s.len() == 40 && all_of(s, 40, 40, "0123456789abcdef") }
+
+pub fn is_name(s: str) -> bool {
+    all_of(s, 1, 128, "$WORD.") && !s.starts_with(".") && !s.ends_with(".") && !s.contains("..") && !(s.byte(0) >= '0' && s.byte(0) <= '9')
+}
+
+/// A tag that Git allows and that cannot read as an option or a way out of a folder.
+pub fn is_tag(s: str) -> bool {
+    all_of(s, 1, 100, "$WORD.+/-") && !s.starts_with("-") && !s.starts_with("/") && !s.ends_with("/") && !s.contains("..") && !s.contains("//")
+}
+
+/// `github.com/owner/name`, in small letters as the lock file is compared.
+pub fn is_source(s: str) -> bool {
+    let parts = s.split("/")
+    if parts.len() != 3 || parts[0] != "github.com" || s.len() > 160 { return false }
+    for i in 1..3u64 {
+        let p = parts[i].clone()
+        if !all_of(p, 1, 100, "abcdefghijklmnopqrstuvwxyz0123456789_.-") || p.starts_with(".") || p.starts_with("-") { return false }
+    }
+    true
+}
+
+pub fn is_notice(s: str) -> bool {
+    if s.starts_with("GHSA-") { return s.len() == 19 && all_of(s[5..].clone(), 14, 14, "abcdefghijklmnopqrstuvwxyz0123456789-") }
+    s.starts_with("HOL-") && all_of(s[4..].clone(), 1, 12, "0123456789")
+}
+
+priv fn refused(about: str) -> Stopped { Stopped { code: "plan-refused", about: about.clone() } }
+
+/// The keys of an object, each at most once and each one known.
+pub fn only_keys(v: std.json.Value, allowed: [str]) -> bool {
+    let .Object { keys, .. } = v else { return false }
+    for i in 0..keys.len() {
+        let known = false
+        for a in allowed { if a == keys[i] { known = true } }
+        for j in 0..i { if keys[j] == keys[i] { known = false } }
+        if !known { return false }
+    }
+    true
+}
+
+pub fn read_plan(doc: std.json.Value) -> Plan fails { Stopped } {
+    if !only_keys(doc, ["schema", "id", "reason", "blood", "packages", "notices", "draft"]) { fail refused("its fields") }
+    if text(doc, "schema")? != PLAN_SCHEMA { fail refused("its format") }
+    let plan = Plan { id: text(doc, "id")?, reason: text(doc, "reason")? }
+    if !all_of(plan.id, 1, 20, "0123456789") { fail refused("its number") }
+    let known = false
+    for r in REASONS { if r == plan.reason { known = true } }
+    if !known { fail refused("its reason") }
+    if has(doc, "blood") {
+        plan.blood = text(doc, "blood")?
+        if !plan.blood.is_empty() && !is_blood_version(plan.blood) { fail refused("the version of Blood") }
+    }
+    if has(doc, "draft") {
+        let .Some(draft) = blood_scanner_list.value_at(doc, "draft").as_bool() else { fail refused("the draft field") }
+        plan.draft = draft
+    }
+    if has(doc, "packages") {
+        let .Some(items) = blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "packages")) else { fail refused("its packages") }
+        if items.len() > MAX_PACKAGES { fail refused("its packages") }
+        for item in items {
+            if !only_keys(item, ["name", "source", "tag", "commit"]) { fail refused("a package") }
+            let p = WantedPackage { name: text(item, "name")?, source: text(item, "source")?, tag: text(item, "tag")?, commit: text(item, "commit")? }
+            if !is_name(p.name) || !is_source(p.source) || (!p.tag.is_empty() && !is_tag(p.tag)) || !is_commit(p.commit) { fail refused("a package") }
+            for had in plan.packages { if had.name == p.name { fail refused("a package named twice") } }
+            plan.packages.push(p)
+        }
+    }
+    if has(doc, "notices") {
+        let .Some(items) = blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "notices")) else { fail refused("its notices") }
+        if items.len() > MAX_NOTICES { fail refused("its notices") }
+        for item in items {
+            let n = item.as_str() ?? ""
+            if !is_notice(n) { fail refused("a notice") }
+            plan.notices.push(n)
+        }
+    }
+    if plan.blood.is_empty() && plan.packages.is_empty() && plan.reason != OTHERS { fail refused("it asks for nothing") }
+    plan
+}
+
+priv fn has(v: std.json.Value, key: str) -> bool {
+    let .Object { keys, .. } = v else { return false }
+    for i in 0..keys.len() { if keys[i] == key { return true } }
+    false
+}
+
+priv fn text(v: std.json.Value, key: str) -> str fails { Stopped } {
+    let .Some(found) = blood_scanner_list.value_at(v, key).as_str() else { fail refused("its $key") }
+    found
+}
+
+/// Written again from the checked fields, on one line.
+pub fn plan_json(plan: Plan) -> blood_scanner_list.Json {
+    let packages: Vec<blood_scanner_list.Json> = []
+    for p in plan.packages {
+        packages.push(.Object([("name", word(p.name)), ("source", word(p.source)), ("tag", word(p.tag)), ("commit", word(p.commit))]))
+    }
+    let notices: Vec<blood_scanner_list.Json> = []
+    for n in plan.notices { notices.push(word(n)) }
+    .Object([
+        ("schema", word(PLAN_SCHEMA)), ("id", word(plan.id)), ("reason", word(plan.reason)), ("blood", word(plan.blood)),
+        ("packages", .List(packages)), ("notices", .List(notices)), ("draft", .Bool(plan.draft)),
+    ])
+}
+
+pub fn word(s: str) -> blood_scanner_list.Json { blood_scanner_list.text(s) }

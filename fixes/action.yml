@@ -1,0 +1,171 @@
+name: HOL Blood fixes
+description: Changes Blood versions and packages in a project, checks the types, runs the tests and saves the result on a branch.
+author: Hashgraph Online
+
+inputs:
+  part:
+    description: plan, change, save, try or report. Each part belongs in a job of its own
+    required: true
+  plan:
+    description: The plan that the plan part gave, or your own plan for the plan part
+    required: false
+    default: ""
+  folder:
+    description: Folder of the project inside the repository
+    required: false
+    default: ""
+  test:
+    description: Your own test command for the change part, one program and its words. Without it, blood test runs
+    required: false
+    default: ""
+  minutes:
+    description: Time limit for the tests before the change and after it, 1 to 120
+    required: false
+    default: "15"
+  change:
+    description: For the save part, the number of the change's artifact
+    required: false
+    default: ""
+  tests:
+    description: For the save part, the number of the test result's artifact
+    required: false
+    default: ""
+  trial:
+    description: For the report part, the number of the trial's artifact
+    required: false
+    default: ""
+  commit:
+    description: For the try and report parts, the commit that was saved
+    required: false
+    default: ""
+  blood:
+    description: For the try and report parts, the version of Blood
+    required: false
+    default: ""
+
+outputs:
+  found:
+    description: true when there is something to change (plan part)
+    value: ${{ steps.run.outputs.found }}
+  plan:
+    description: The plan as JSON (plan part)
+    value: ${{ steps.run.outputs.plan }}
+  reason:
+    description: Why there is a plan (plan part)
+    value: ${{ steps.run.outputs.reason }}
+  change:
+    description: Number of the change's artifact (change part)
+    value: ${{ steps.keep-change.outputs.artifact-id }}
+  tests:
+    description: Number of the test result's artifact (change part)
+    value: ${{ steps.keep-tests.outputs.artifact-id }}
+  saved:
+    description: true when the change is on its branch (save part)
+    value: ${{ steps.run.outputs.saved }}
+  commit:
+    description: The commit that was saved (save part)
+    value: ${{ steps.run.outputs.commit }}
+  blood:
+    description: The version of Blood that the change uses (save part)
+    value: ${{ steps.run.outputs.blood }}
+  trial:
+    description: Number of the trial's artifact (try part)
+    value: ${{ steps.keep-trial.outputs.artifact-id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Get the program and compare it with its checksum
+      shell: bash
+      env:
+        PLATFORM: ${{ runner.os }}-${{ runner.arch }}
+        RELEASE: ${{ github.action_path }}/../scanner-release.json
+        RELEASES: https://github.com/hashgraph-online/blood-scanner/releases/download
+      run: |
+        set -euo pipefail
+        file=$(jq -er --arg p "$PLATFORM" '.files[$p].name | sub("^blood-scanner-"; "blood-scanner-fixes-")' "$RELEASE")
+        curl --proto '=https' -fsSL --retry 3 -o "$RUNNER_TEMP/blood-fixes" "$RELEASES/v$(jq -er .version "$RELEASE")/$file"
+        echo "$(jq -er --arg p "$PLATFORM" '.files[$p].fixesSha256' "$RELEASE")  $RUNNER_TEMP/blood-fixes" | shasum -a 256 -c -
+        chmod +x "$RUNNER_TEMP/blood-fixes"
+
+    - name: Get the change
+      if: inputs.part == 'save' && inputs.change != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ inputs.change }}
+        path: ${{ runner.temp }}/blood-fix/change
+
+    - name: Get the test result
+      if: inputs.part == 'save' && inputs.tests != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ inputs.tests }}
+        path: ${{ runner.temp }}/blood-fix/tests
+
+    - name: Get the trial
+      if: inputs.part == 'report' && inputs.trial != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ inputs.trial }}
+        path: ${{ runner.temp }}/blood-fix/trial
+
+    - name: Run the part
+      id: run
+      shell: bash
+      env:
+        PART: ${{ inputs.part }}
+        BLOOD_FIX_PLAN: ${{ inputs.plan }}
+        BLOOD_FIX_FOLDER: ${{ inputs.folder }}
+        BLOOD_FIX_COMMIT: ${{ inputs.commit }}
+        BLOOD_FIX_BLOOD: ${{ inputs.blood }}
+        GH_TOKEN: ${{ inputs.part == 'save' && github.token || '' }}
+      run: |
+        set -euo pipefail
+        export BLOOD_FIX_WORK="$RUNNER_TEMP/blood-fix"
+        "$RUNNER_TEMP/blood-fixes" "$PART" --folder "$BLOOD_FIX_FOLDER"
+
+    # The change is kept before any of the project's own code runs.
+    - name: Keep the change
+      id: keep-change
+      if: inputs.part == 'change'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: blood-fix-change
+        path: ${{ runner.temp }}/blood-fix/change/change.json
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 3
+
+    - name: Run the project's tests before and after the change
+      if: inputs.part == 'change' && steps.run.outputs.changed == 'true'
+      shell: bash
+      env:
+        BLOOD_FIX_ROOT: ${{ steps.run.outputs.root }}
+        BLOOD_FIX_TEST: ${{ inputs.test }}
+        MINUTES: ${{ inputs.minutes }}
+      run: |
+        set -euo pipefail
+        export BLOOD_FIX_WORK="$RUNNER_TEMP/blood-fix"
+        "$RUNNER_TEMP/blood-fixes" test --minutes "$MINUTES"
+
+    - name: Keep the test result
+      id: keep-tests
+      if: inputs.part == 'change' && steps.run.outputs.changed == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: blood-fix-tests
+        path: ${{ runner.temp }}/blood-fix/tests/tests.json
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 3
+
+    - name: Keep the trial
+      id: keep-trial
+      if: inputs.part == 'try'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: blood-fix-trial
+        path: ${{ runner.temp }}/blood-fix/trial/trial.json
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 3

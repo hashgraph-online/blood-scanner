@@ -1,0 +1,14 @@
+/// The `blood-fixes` command: updates versions in a Blood project, checks the result and passes it on.
+/// Separate, so that the scan command can be built without the power to start programs.
+Package {
+    name: "blood_fixes"
+    version: "0.21.0"
+    src: "src"
+    caps: [.Fs, .Env, .Stdio, .Process, .Clock]
+    entry: "blood_fixes.main"
+    deps: [
+        Dep { name: "blood_scanner", source: .Path { path: ".." }, caps: [.Fs] },
+        Dep { name: "blood_scanner_list", source: .Path { path: "../list" }, caps: [.Fs, .Env, .Stdio, .Process, .Clock] },
+        Dep { name: "blood_scanner_online", source: .Path { path: "../online" }, caps: [.Fs, .Env, .Stdio, .Process, .Clock] }
+    ]
+}

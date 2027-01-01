@@ -1,0 +1,186 @@
+/// The command for one's own computer. It works in a copy, shows what it would do, tests the
+/// result and then writes the changed files into the project. It sends nothing about the project.
+namespace blood_fixes
+
+const TAG_LIMIT_NS: u64 = 120_000_000_000
+
+/// A tag with the commit it names.
+pub struct Release { pub tag: str, pub commit: str, pub numbers: [u64; 3] }
+
+/// The version in a tag such as `v1.2.0`, `1.2.0`, `name-v1.2.0` or `name/v1.2.0`.
+pub fn tag_numbers(tag: str, name: str) -> Option<[u64; 3]> {
+    let rest = tag.clone()
+    for front in ["$name-", "$name/"] { if rest.starts_with(front) { rest = rest[front.len()..].clone() } }
+    if rest.starts_with("v") { rest = rest[1..].clone() }
+    version_numbers(rest)
+}
+
+/// The releases of a package in what `git ls-remote --tags` printed, the earliest first.
+pub fn releases_in(listing: str, name: str) -> Vec<Release> {
+    let out: Vec<Release> = []
+    for line in listing.lines() {
+        let parts = line.split("\t")
+        if parts.len() != 2 || !parts[1].starts_with("refs/tags/") || parts[1].ends_with("^{}") { continue }
+        let tag = parts[1]["refs/tags/".len()..].clone()
+        let .Some(numbers) = tag_numbers(tag, name) else { continue }
+        let .Some(commit) = blood_scanner_online.commit_in(listing, parts[1]) else { continue }
+        if !is_tag(tag) { continue }
+        out.push(Release { tag, commit, numbers })
+        let at = out.len() - 1
+        while at > 0 && is_earlier(out[at].numbers, out[at - 1].numbers) {
+            out.swap(at, at - 1)
+            at -= 1
+        }
+    }
+    out
+}
+
+priv fn releases_of(e: blood_scanner.LockEntry) -> Vec<Release> needs { std.sys.Process, std.sys.Env } fails { Stopped } {
+    if !e.url.starts_with("https://") || e.url.contains("@") { fail Stopped { code: "not-fetched", about: "${e.name} does not come from a public https address" } }
+    let .Some(listing) = blood_scanner_list.alone("git", ["-c", "http.followRedirects=false", "ls-remote", "--tags", "--", e.url.clone()], TAG_LIMIT_NS, [0]) else {
+        fail Stopped { code: "not-fetched", about: "the tags of ${e.name} could not be read" }
+    }
+    releases_in(listing, e.name)
+}
+
+priv fn wanted(e: blood_scanner.LockEntry, r: Release) -> WantedPackage {
+    WantedPackage { name: e.name.clone(), source: blood_scanner.plain_url(e.url), tag: r.tag.clone(), commit: r.commit.clone() }
+}
+
+priv fn is_known(index: std.json.Value, e: blood_scanner.LockEntry) -> Option<str> fails { Stopped } {
+    let found = try { blood_scanner_online.known(index, e)? } catch { t => fail Stopped { code: "no-answer", about: t.message } }
+    match found { .Some(k) => .Some(k.text.clone()), .None => .None }
+}
+
+/// The nearest release without a known problem: a later one, else an earlier one.
+pub fn nearest(e: blood_scanner.LockEntry, releases: [Release], index: std.json.Value) -> Option<Release> fails { Stopped } {
+    let now: Option<[u64; 3]> = .None
+    for r in releases { if r.commit == e.commit { now = .Some(r.numbers) } }
+    if now is .None && e.at.starts_with("refs/tags/") { now = tag_numbers(e.at["refs/tags/".len()..], e.name) }
+    let .Some(mine) = now else { return .None }
+    let back: Option<Release> = .None
+    for r in releases {
+        if r.commit == e.commit { continue }
+        let other = e.clone()
+        other.commit = r.commit.clone()
+        other.at = "refs/tags/${r.tag}"
+        if is_known(index, other)? is .Some { continue }
+        let found = Release { tag: r.tag.clone(), commit: r.commit.clone(), numbers: r.numbers }
+        if is_earlier(mine, r.numbers) { return .Some(found) }
+        if is_earlier(r.numbers, mine) { back = .Some(found) }
+    }
+    back
+}
+
+/// Packages that ask for this one, so that its owner knows whom to update.
+priv fn holders(lock: [blood_scanner.LockEntry], name: str) -> str {
+    let out: Vec<str> = []
+    for e in lock { if e.deps.contains(name) { out.push(e.name.clone()) } }
+    std.text.join(out, ", ")
+}
+
+/// The plan from the words on the command line: `NAME=VERSION` for each package.
+pub fn asked_plan(words: blood_scanner_list.Options, lock: [blood_scanner.LockEntry]) -> Plan needs { std.sys.Process, std.sys.Env } fails { Stopped, blood_scanner_list.Usage } {
+    let plan = Plan { id: "0", reason: if words.has("--for-others") { OTHERS } else { "current" }, blood: words.value("--blood") ?? "" }
+    if !plan.blood.is_empty() && !is_blood_version(plan.blood) { fail blood_scanner_list.Usage { why: "--blood needs a version such as 0.0.30" } }
+    for pair in words.values {
+        if pair.0 != "--package" { continue }
+        let parts = pair.1.split("=")
+        let numbers = version_numbers(if parts.len() == 2 { parts[1].clone() } else { "" })
+        let .Some(version) = numbers else { fail blood_scanner_list.Usage { why: "--package needs NAME=VERSION, such as wire=1.3.0" } }
+        let entry: Option<blood_scanner.LockEntry> = .None
+        for e in lock { if e.name == parts[0] { entry = .Some(e.clone()) } }
+        let .Some(e) = entry else { fail Stopped { code: "not-used", about: parts[0].clone() } }
+        let found = false
+        for r in releases_of(e)? {
+            if r.numbers != version || found { continue }
+            plan.packages.push(wanted(e, r))
+            found = true
+        }
+        if !found { fail Stopped { code: "no-tag", about: "${parts[0]} ${parts[1]}" } }
+    }
+    if plan.blood.is_empty() && plan.packages.is_empty() && plan.reason != OTHERS { plan.reason = "notice" }
+    plan
+}
+
+/// Looks the project's versions up in HOL's signed list of known problems, which is downloaded whole.
+priv fn known_plan(mut plan: Plan, blood: str, lock: [blood_scanner.LockEntry], direct: [str], work: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Stopped } {
+    if blood_scanner.affected_compiler(blood) {
+        plan.blood = blood_scanner.compiler_fix()
+        blood_scanner_list.say("Blood $blood has a published security notice. It is solved in ${plan.blood}.")
+    }
+    let index = try { blood_scanner_online.problem_index(work)? } catch { t => fail Stopped { code: "no-answer", about: t.message } }
+    for e in lock {
+        let .Some(about) = is_known(index, e)? else { continue }
+        blood_scanner_list.say("${e.name} is on HOL's list of known problems: $about")
+        if !one_of(direct, e.name) {
+            blood_scanner_list.say("  It comes with ${holders(lock, e.name)}. Update that one with --package NAME=VERSION once it has a release with a repaired ${e.name}.")
+            continue
+        }
+        match nearest(e, releases_of(e)?, index)? {
+            .Some(r) => plan.packages.push(wanted(e, r)),
+            .None => blood_scanner_list.say("  It has no release without a known problem yet."),
+        }
+    }
+}
+
+priv fn show(c: Changed, plan: Plan) needs { std.sys.Stdio } {
+    if c.old_blood != c.new_blood { blood_scanner_list.say("  Blood ${c.old_blood} -> ${c.new_blood}") }
+    for p in plan.packages { blood_scanner_list.say("  ${p.name} -> ${if p.tag.is_empty() { p.commit } else { p.tag }}") }
+    for m in c.moved { blood_scanner_list.say("  ${m.name} moves too, to commit ${blood_scanner_list.first_chars(m.to, 12)}") }
+    for f in c.files { blood_scanner_list.say("  changes ${f.0}") }
+}
+
+/// Writes the files back, unless the project has changed since it was copied.
+priv fn write_back(c: Copy, before: Copy, changed: Changed) needs { std.sys.Fs } fails { Stopped } {
+    for f in changed.files {
+        let now: Option<str> = try std.sys.Fs.read_text("${c.top}/${f.0}")
+        let then: Option<str> = try std.sys.Fs.read_text("${before.dir}/${f.0}")
+        if now != then { fail Stopped { code: "base-moved", about: f.0.clone() } }
+    }
+    for f in changed.files { try { std.sys.write_text("${c.top}/${f.0}", f.1)? } catch { _ => fail Stopped { code: "no-copy", about: "${f.0} could not be written" } } }
+}
+
+pub fn verdict_words(p: Proof) -> str {
+    match p.verdict {
+        "passed" => "The tests pass.",
+        "no-tests" => "The project has no tests. The type check passes.",
+        "failed-before-too" => "Tests that failed before still fail, and no others: ${std.text.join(p.names, ", ")}",
+        _ => "",
+    }
+}
+
+pub fn repair_here(words: blood_scanner_list.Options, work: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Stopped, blood_scanner_list.Usage } {
+    let target = if words.operands.is_empty() { "." } else { words.operands[0].clone() }
+    let .Some(whole) = blood_scanner_list.alone("git", ["-C", if target.starts_with("/") { target } else { "${blood_scanner_list.env_text("PWD")}/$target" }, "rev-parse", "--show-toplevel", "--show-prefix"], TAG_LIMIT_NS, [0]) else { fail Stopped { code: "no-repository" } }
+    let lines = whole.lines()
+    let folder = if lines.len() > 1 { inside(lines[0], lines[1]) } else { lines[0].clone() }
+    let before = copy_project(folder, "$work/before")?
+    let after = copy_project(folder, "$work/after")?
+    let (l, texts) = read_project(before)?
+    let lock = if !before.paths.contains(l.lock) { [] } else { read_lock(l.lock, try { std.sys.Fs.read_text("${before.dir}/${l.lock}")? } catch { _ => fail Stopped { code: "unreadable", about: l.lock } })? }
+    let plan = asked_plan(words, lock)?
+    need_lock(before.paths, l, texts, plan)?
+    if plan.reason == "notice" {
+        known_plan(mut plan, stated_blood(l, texts)?, lock, direct_names(l, texts)?, work)?
+        if plan.blood.is_empty() && plan.packages.is_empty() {
+            blood_scanner_list.say("Nothing to change. A package that is not on HOL's list can still be unchecked.")
+            return 0
+        }
+    }
+    let changed = make_change(after, plan, work)?
+    blood_scanner_list.say("The change:")
+    show(changed, plan)
+    if words.has("--dry-run") {
+        blood_scanner_list.say("The type check passes. Nothing was written, because of --dry-run.")
+        return 0
+    }
+    blood_scanner_list.say("The type check passes. Now the tests run, with the project's own code.")
+    let proof = prove_change(before, after, l.root, changed, work, words.value("--test") ?? "", minutes_of(words)? * 60)?
+    if proof.verdict == "late" { fail Stopped { code: "tests-late" } }
+    if !is_enough(proof.verdict) { fail Stopped { code: "tests-failed", about: std.text.join(proof.names, "\n") } }
+    write_back(after, before, changed)?
+    blood_scanner_list.say(verdict_words(proof))
+    blood_scanner_list.say("Written. Look at the change with `git diff`, and undo it with `git restore .` if you had committed your own work first.")
+    0
+}

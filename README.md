@@ -408,7 +408,7 @@ Grades: A from 90, B from 80, C from 70, D from 60, F below 60. The maintenance 
 `blood-scanner` cannot reach a network or start a program; its manifest does not allow either. Checks that need to are a second command:
 
 ```sh
-blood build blood_scanner_online.main --release -o ./blood-scanner-online
+blood build blood_programs.online.main --release -o ./blood-scanner-online
 ```
 
 | Command | What it does |
@@ -420,6 +420,10 @@ blood build blood_scanner_online.main --release -o ./blood-scanner-online
 | `doctor DIR` | Names what stops a project from being checked on your machine, with a fix for each |
 
 It starts `git`, `gh`, `blood`, `curl` and `openssl` directly, without a shell. Tag checks use https only and none of your Git settings or sign-ins. `verify-release` and `submit --open-pr` use your `gh` sign-in. Exit code 1 means a check failed, 2 a wrong argument, and 3 that something could not be checked.
+
+## Change versions
+
+`blood-fixes` is a separate program that moves a project to another version of Blood or of a package, checks the types and runs the tests before it keeps the change. Unlike the scanner, it downloads packages and runs your project's tests. [How it works, on your computer or in a workflow](docs/repair-a-project.md).
 
 ## Powers
 
@@ -516,7 +520,7 @@ A report also has `json()`, `markdown()`, `sarif()`, `cyclonedx()` and `text()`.
 
 ## Development
 
-The `blood_scanner` library is at the root and has no system service but files. The command is in `cli/`, the commands that go online are in `online/`, and the library example is in `example/`. `list/` holds the commands that check and update the [Awesome Blood](https://github.com/hashgraph-online/awesome-blood) list. `repo_rules/` checks workflow files for it. Neither the library nor the command asks for the network or for starting programs, and CI checks that adding either one stops the build.
+The `blood_scanner` library is at the root and has no system service but files. The command is in `cli/`, the commands that go online are in `online/`, and the library example is in `example/`. `list/` holds the commands that check and update the [Awesome Blood](https://github.com/hashgraph-online/awesome-blood) list. `fixes/` holds the program that [changes versions](docs/repair-a-project.md). `programs/` holds only the start of the programs whose code other packages use. `repo_rules/` checks workflow files for it. Neither the library nor the command asks for the network or for starting programs, and CI checks that adding either one stops the build.
 
 ```sh
 blood pkg fetch

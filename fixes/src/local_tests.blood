@@ -1,0 +1,43 @@
+namespace blood_fixes
+
+const TAGS: str = "1111111111111111111111111111111111111111\trefs/tags/v1.10.0
+2222222222222222222222222222222222222222\trefs/tags/v1.2.0
+3333333333333333333333333333333333333333\trefs/tags/v1.2.0^{}
+4444444444444444444444444444444444444444\trefs/tags/wire-v1.1.0
+5555555555555555555555555555555555555555\trefs/tags/wire/v1.3.0
+6666666666666666666666666666666666666666\trefs/tags/other-v9.0.0
+7777777777777777777777777777777777777777\trefs/tags/nightly
+"
+
+priv fn listed(bad: [str]) -> std.json.Value {
+    let rows: Vec<str> = []
+    for c in bad { rows.push("[\"$c\",\"\",1,0]") }
+    try { std.json.Value.parse("{\"problems\":{\"o/wire\":{\"\":[${std.text.join(rows, ",")}]}},\"reasons\":[[\"x\",\"stop\",\"A known problem.\"]]}")? } catch { _ => std.json.Value.Null }
+}
+
+priv fn pick(bad: [str]) -> str {
+    let e = blood_scanner.LockEntry { name: "wire", url: "https://github.com/o/wire.git", at: "refs/tags/v1.2.0", commit: "3333333333333333333333333333333333333333", hash: "", path: "", deps: [], line: 1 }
+    try { match nearest(e, releases_in(TAGS, "wire"), listed(bad))? { .Some(r) => r.tag.clone(), .None => "none" } } catch { _ => "stopped" }
+}
+
+test "releases in the order of their versions" {
+    let tags: Vec<str> = []
+    for r in releases_in(TAGS, "wire") { tags.push(r.tag.clone()) }
+    assert tags == ["wire-v1.1.0", "v1.2.0", "wire/v1.3.0", "v1.10.0"]
+    assert releases_in(TAGS, "wire")[1].commit == "3333333333333333333333333333333333333333"
+}
+
+test "the nearest release without a known problem" {
+    let (mine, three, ten, one) = ("3333333333333333333333333333333333333333", "5555555555555555555555555555555555555555", "1111111111111111111111111111111111111111", "4444444444444444444444444444444444444444")
+    assert pick([mine.clone()]) == "wire/v1.3.0"
+    assert pick([mine.clone(), three.clone()]) == "v1.10.0"
+    assert pick([mine.clone(), three.clone(), ten.clone()]) == "wire-v1.1.0"
+    assert pick([mine.clone(), three.clone(), ten.clone(), one.clone()]) == "none"
+}
+
+test "every stop has a sentence of its own" {
+    for code in ["plan-refused", "no-lock", "needs-access", "needs-work", "tests-failed", "branch-in-use", "base-moved", "not-saved"] {
+        let said = sentence(Stopped { code: code.clone(), about: "x" })
+        assert !said.starts_with("The change stopped")
+    }
+}

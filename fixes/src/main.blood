@@ -1,0 +1,288 @@
+/// The command line of `blood-fixes`.
+namespace blood_fixes
+
+const TOOL_VERSION: str = "0.21.0"
+const USAGE: str = "usage: blood-fixes [FOLDER] [--blood VERSION] [--package NAME=VERSION]... [--for-others] [--test COMMAND] [--minutes N] [--dry-run]
+
+Without versions it looks for known problems and picks the nearest release without one.
+It changes package.blood, workspace.blood, package.lock and .blood files, and only after the type check and the tests.
+
+In a workflow:
+  blood-fixes plan   [--folder F]
+  blood-fixes change [--folder F]
+  blood-fixes test   [--folder F] [--minutes N]
+  blood-fixes save   [--folder F]
+  blood-fixes try
+  blood-fixes report"
+
+pub fn one_of(words: [str], word: str) -> bool {
+    for w in words { if w == word { return true } }
+    false
+}
+
+pub fn minutes_of(words: blood_scanner_list.Options) -> u64 fails { blood_scanner_list.Usage } {
+    let n = try { (words.value("--minutes") ?? "15").parse_u64()? } catch { _ => 0u64 }
+    if n == 0 || n > 120 { fail blood_scanner_list.Usage { why: "--minutes takes 1 to 120" } }
+    n
+}
+
+/// The change, and for a package others add also the proof that it compiles in an empty project.
+pub fn make_change(c: Copy, plan: Plan, work: str) -> Changed needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Stopped } {
+    let changed = change_project(c, plan, work)?
+    if plan.reason == OTHERS { works_for_others(c, changed, work)? }
+    changed
+}
+
+/// Adds the changed copy to an empty project, as somebody else would.
+priv fn works_for_others(c: Copy, changed: Changed, work: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Stopped } {
+    let failed = Stopped { code: "no-copy", about: "the change could not be tried" }
+    if git(c.dir, ["-c", "user.name=trial", "-c", "user.email=trial@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "--all", "--no-verify", "--message", "trial"]) is .None { fail failed }
+    let commit = std.text.trim(git(c.dir, ["rev-parse", "HEAD"]) ?? "").clone()
+    let path = inside(c.folder, "package.blood")
+    let text = try { std.sys.Fs.read_text("${c.dir}/$path")? } catch { _ => fail Stopped { code: "no-project", about: path } }
+    let name = read_manifest(path, text)?.name
+    let o = try_saved(blood_at(changed.new_blood, work)?, "file://${c.dir}", "https:file", commit, c.folder, name, work)?
+    if o.state == "works" || o.state == "access" { return }
+    let about = std.text.join(o.messages, "\n")
+    if o.state == "not-tried" { fail Stopped { code: "not-fetched", about } }
+    let way = way_on(about)
+    fail Stopped { code: "needs-work", about: if way.is_empty() { about } else { "$about\n$way" } }
+}
+
+priv fn try_saved(binary: str, source: str, protocol: str, commit: str, folder: str, name: str, work: str) -> blood_scanner_list.TrialOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Stopped } {
+    let project = "p${blood_scanner_list.sha256_text("$commit ${blood_scanner_list.now_text()}")[..16]}"
+    try { blood_scanner_list.try_source(binary, source, protocol, commit, folder, name, project, "$work/trial")? } catch { _ => fail Stopped { code: "no-copy", about: "the trial folder could not be used" } }
+}
+
+/// Values for later steps of the same job. Every value is one line.
+priv fn give(name: str, value: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stopped } {
+    let file = blood_scanner_list.env_text("GITHUB_OUTPUT")
+    let line = value.replace("\r", " ").replace("\n", " ")
+    if file.is_empty() { blood_scanner_list.say("$name=$line"); return }
+    let old = try { std.sys.Fs.read_text(file)? } catch { _ => "" }
+    try { std.sys.write_text(file, "$old$name=$line\n")? } catch { _ => fail Stopped { code: "no-copy", about: "the output file could not be written" } }
+}
+
+priv fn write(path: str, body: blood_scanner_list.Json) needs { std.sys.Fs } fails { Stopped } {
+    try { blood_scanner_list.write_report(path, blood_scanner_list.packed(body))? } catch { _ => fail Stopped { code: "no-copy", about: "a result could not be written" } }
+}
+
+priv fn read(path: str) -> std.json.Value needs { std.sys.Fs } fails { Stopped } {
+    let size = try { std.sys.Fs.stat(path)?.len } catch { _ => fail Stopped { code: "refused-file", about: "it is missing" } }
+    if size > 4 * MAX_BYTES { fail Stopped { code: "refused-file", about: "it is too large" } }
+    try { std.json.Value.parse(std.sys.Fs.read_text(path)?)? } catch { _ => fail Stopped { code: "refused-file", about: "it is not JSON" } }
+}
+
+/// The plan as an earlier job gave it. It is checked again in every job.
+priv fn given_plan() -> Plan needs { std.sys.Env } fails { Stopped } {
+    let doc = try { std.json.Value.parse(blood_scanner_list.env_text("BLOOD_FIX_PLAN"))? } catch { _ => fail Stopped { code: "plan-refused", about: "it is not JSON" } }
+    read_plan(doc)?
+}
+
+/// A plan that came with the workflow's own start form. Nothing about it goes to hol.org.
+pub fn is_by_hand(plan: Plan) -> bool { plan.id == "0" }
+
+priv fn folder_of(words: blood_scanner_list.Options) -> str fails { blood_scanner_list.Usage } {
+    let folder = words.value("--folder") ?? ""
+    if folder == "." { return "" }
+    if !folder.is_empty() && !is_plain_path(folder) { fail blood_scanner_list.Usage { why: "--folder needs a path inside the repository, such as tools/parser" } }
+    folder
+}
+
+pub fn title_of(plan: Plan, c: Changed) -> str {
+    let parts: Vec<str> = []
+    if c.old_blood != c.new_blood { parts.push("Blood from ${c.old_blood} to ${c.new_blood}") }
+    if plan.packages.len() == 1 { parts.push("${plan.packages[0].name} to ${if plan.packages[0].tag.is_empty() { plan.packages[0].commit[..12].clone() } else { plan.packages[0].tag.clone() }}") }
+    if plan.packages.len() > 1 { parts.push("${plan.packages.len()} packages") }
+    if parts.is_empty() { "Make the package compile when other projects add it" } else { "Update ${std.text.join(parts, " and ")}" }
+}
+
+priv fn plan_part(words: blood_scanner_list.Options, work: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stopped, blood_scanner_list.Usage } {
+    let folder = folder_of(words)?
+    let own = blood_scanner_list.env_text("BLOOD_FIX_PLAN")
+    if !own.is_empty() {
+        let plan = given_plan()?
+        plan.id = "0"
+        give("plan", blood_scanner_list.packed(plan_json(plan)))?
+        give("reason", plan.reason)?
+        give("found", "true")?
+        blood_scanner_list.say("The plan comes from this run's own form. Nothing is sent to hol.org.")
+        return 0
+    }
+    let body = request_body(folder, blood_scanner_list.env_text("GITHUB_SHA"), blood_scanner_list.env_text("GITHUB_RUN_ID"))
+    blood_scanner_list.say("Sent to hol.org, with GitHub's proof of which repository this is: $body")
+    let answer = ask_hol("plan", body, work)?
+    let doc = blood_scanner_list.value_at(answer, "plan")
+    if doc is std.json.Value.Null {
+        blood_scanner_list.say("Nothing to change now.")
+        give("found", "false")?
+        return 0
+    }
+    let plan = read_plan(doc)?
+    give("plan", blood_scanner_list.packed(plan_json(plan)))?
+    give("reason", plan.reason)?
+    give("found", "true")?
+    0
+}
+
+priv fn copies(work: str, folder: str) -> (Copy, Copy) {
+    let empty: Set<str> = Set.new()
+    (Copy { top: "", folder: folder.clone(), dir: "$work/before", paths: empty.clone() }, Copy { top: "", folder: folder.clone(), dir: "$work/after", paths: empty })
+}
+
+priv fn change_part(words: blood_scanner_list.Options, work: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Stopped, blood_scanner_list.Usage } {
+    let folder = folder_of(words)?
+    let plan = given_plan()?
+    let target = inside(blood_scanner_list.env_text("GITHUB_WORKSPACE"), folder)
+    let file = "$work/change/change.json"
+    try {
+        let before = copy_project(target, "$work/before")?
+        let after = copy_project(target, "$work/after")?
+        let (l, _texts) = read_project(before)?
+        let changed = make_change(after, plan, work)?
+        show(changed, plan)
+        give("root", l.root)?
+        write(file, handover_json(Handover { plan: plan.id.clone(), base: blood_scanner_list.env_text("GITHUB_SHA"), folder, change: changed }))?
+        give("changed", "true")?
+    } catch {
+        Stopped { code, about } => {
+            let s = Stopped { code, about }
+            blood_scanner_list.say(sentence(s))
+            write(file, stopped_json(plan.id, s))?
+            give("changed", "false")?
+        },
+    }
+    0
+}
+
+priv fn test_part(words: blood_scanner_list.Options, work: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stopped, blood_scanner_list.Usage } {
+    let h = read_handover(read("$work/change/change.json")?)?
+    let (before, after) = copies(work, h.folder)
+    let root = blood_scanner_list.env_text("BLOOD_FIX_ROOT")
+    if !root.is_empty() && !is_plain_path(root) { fail blood_scanner_list.Usage { why: "BLOOD_FIX_ROOT needs a path inside the repository" } }
+    let proof = prove_change(before, after, root, h.change, work, blood_scanner_list.env_text("BLOOD_FIX_TEST"), minutes_of(words)? * 60)?
+    write("$work/tests/tests.json", proof_json(proof))?
+    blood_scanner_list.say("tests: ${proof.verdict}")
+    0
+}
+
+priv fn save_part(words: blood_scanner_list.Options, work: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stopped, blood_scanner_list.Usage } {
+    let folder = folder_of(words)?
+    let plan = given_plan()?
+    let base = blood_scanner_list.env_text("GITHUB_SHA")
+    let changed = Changed { old_blood: "", new_blood: "", files: [] }
+    let proof = Proof { verdict: "late" }
+    let commit = ""
+    let stop: Option<Stopped> = .None
+    try {
+        changed = checked_handover(blood_scanner_list.env_text("GITHUB_WORKSPACE"), base, folder, plan, read_handover(read("$work/change/change.json")?)?)?
+        proof = read_proof(read_tests(work)?)?
+        if proof.verdict == "late" { fail Stopped { code: "tests-late" } }
+        if !is_enough(proof.verdict) && !plan.draft { fail Stopped { code: "tests-failed", about: std.text.join(proof.names, "\n") } }
+        let place = Place { repository: blood_scanner_list.env_text("GITHUB_REPOSITORY"), base: base.clone(), run: blood_scanner_list.env_text("GITHUB_RUN_ID"), branch: blood_scanner_list.env_text("GITHUB_REF_NAME") }
+        commit = save_change(place, changed, title_of(plan, changed), work)?
+    } catch { Stopped { code, about } => stop = .Some(Stopped { code, about }) }
+    match stop {
+        .Some(s) => blood_scanner_list.say(sentence(s)),
+        .None => blood_scanner_list.say("Saved as $commit on $BRANCH."),
+    }
+    give("commit", commit)?
+    give("saved", if commit.is_empty() { "false" } else { "true" })?
+    give("blood", changed.new_blood)?
+    if is_by_hand(plan) { return if commit.is_empty() && !is_quiet(stop) { 1 } else { 0 } }
+    let body = result_body(plan, base, folder, commit, changed, proof, stop)
+    blood_scanner_list.say("Sent to hol.org: $body")
+    let _answer = ask_hol("result", body, work)?
+    0
+}
+
+/// The job that changes the project can end without a result of its tests.
+priv fn read_tests(work: str) -> std.json.Value needs { std.sys.Fs } fails { Stopped } {
+    try { read("$work/tests/tests.json")? } catch { _ => fail Stopped { code: "no-test-result" } }
+}
+
+priv fn is_quiet(stop: Option<Stopped>) -> bool { if stop is .Some(s) { s.code == "nothing-to-do" } else { true } }
+
+/// Adds the saved commit to an empty project, as somebody else would. Without any sign-in.
+priv fn try_part(words: blood_scanner_list.Options, work: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Stopped, blood_scanner_list.Usage } {
+    let folder = folder_of(words)?
+    let (repository, commit, version) = (blood_scanner_list.env_text("GITHUB_REPOSITORY"), blood_scanner_list.env_text("BLOOD_FIX_COMMIT"), blood_scanner_list.env_text("BLOOD_FIX_BLOOD"))
+    if !blood_scanner_list.is_repository(repository) || !is_commit(commit) || !is_blood_version(version) { fail blood_scanner_list.Usage { why: "try needs a saved commit and a version of Blood" } }
+    let path = inside(blood_scanner_list.env_text("GITHUB_WORKSPACE"), inside(folder, "package.blood"))
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail Stopped { code: "no-project", about: inside(folder, "package.blood") } }
+    let o = try_saved(blood_at(version, work)?, "github:$repository", "https", commit, folder, read_manifest("package.blood", text)?.name, work)?
+    blood_scanner_list.say("In an empty project with Blood $version: ${o.state}")
+    for m in o.messages { blood_scanner_list.say("  $m") }
+    write("$work/trial/trial.json", blood_scanner_list.outcome_json("saved", o))?
+    0
+}
+
+priv fn report_part(work: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stopped } {
+    let plan = given_plan()?
+    let o = read_trial(read("$work/trial/trial.json")?)?
+    if is_by_hand(plan) { return if o.state == "works" || o.state == "access" { 0 } else { 1 } }
+    let body = trial_body(plan, blood_scanner_list.env_text("BLOOD_FIX_COMMIT"), blood_scanner_list.env_text("BLOOD_FIX_BLOOD"), o)
+    blood_scanner_list.say("Sent to hol.org: $body")
+    let _answer = ask_hol("trial", body, work)?
+    0
+}
+
+/// The trial ran the project's types through Blood, so its file is read like anything from outside.
+pub fn read_trial(doc: std.json.Value) -> blood_scanner_list.TrialOutcome fails { Stopped } {
+    let failed = Stopped { code: "refused-file", about: "the result of the trial" }
+    if !only_keys(doc, ["id", "state", "step", "code", "errors", "messages", "flags", "grants"]) { fail failed }
+    let o = blood_scanner_list.TrialOutcome { state: blood_scanner_list.text_at(doc, "state") ?? "", step: blood_scanner_list.text_at(doc, "step") ?? "", code: blood_scanner_list.text_at(doc, "code") ?? "", errors: blood_scanner_list.number_at(doc, "errors") ?? 0 }
+    if !one_of(["works", "fails", "access", "not-tried"], o.state) || !one_of(["", "add", "check"], o.step) || !all_of(o.code, 0, 60, "abcdefghijklmnopqrstuvwxyz_-") { fail failed }
+    for m in blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "messages")) ?? [] { add_name(mut o.messages, m.as_str() ?? "", []) }
+    let words: Vec<str> = []
+    for f in blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "flags")) ?? [] { words.push(f.as_str() ?? "") }
+    if !words.is_empty() {
+        let .Some(flags) = blood_scanner_list.permission_words(std.text.join(words, " ")) else { fail failed }
+        o.flags = flags
+    }
+    o
+}
+
+priv fn answer(words: [str], work: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Stopped, blood_scanner_list.Usage } {
+    let part = if words.is_empty() { "" } else { words[0].clone() }
+    if !one_of(["plan", "change", "test", "save", "try", "report"], part) || words.len() > 1 && !words[1].starts_with("--") {
+        let here = blood_scanner_list.Options.parse(words, ["--blood", "--package", "--test", "--minutes"], ["--for-others", "--dry-run"])?
+        if here.operands.len() > 1 { fail blood_scanner_list.Usage { why: "one folder at a time" } }
+        return repair_here(here, work)?
+    }
+    let rest = blood_scanner_list.Options.parse(words[1..], ["--folder", "--minutes"], [])?
+    if !rest.operands.is_empty() || blood_scanner_list.env_text("GITHUB_WORKSPACE").is_empty() { fail blood_scanner_list.Usage { why: "`$part` is a step of the workflow" } }
+    // The steps of one job share their working folder.
+    let shared = blood_scanner_list.env_text("BLOOD_FIX_WORK")
+    if !shared.starts_with("/") { fail blood_scanner_list.Usage { why: "BLOOD_FIX_WORK needs an absolute path" } }
+    try { std.sys.Fs.make_dir_all(shared)? } catch { _ => fail Stopped { code: "no-copy", about: "the working folder could not be made" } }
+    match part {
+        "plan" => plan_part(rest, shared)?,
+        "change" => change_part(rest, shared)?,
+        "test" => test_part(rest, shared)?,
+        "save" => save_part(rest, shared)?,
+        "try" => try_part(rest, shared)?,
+        _ => report_part(shared)?,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let words = std.os.args()
+    if words.contains("--help") || words.contains("-h") { blood_scanner_list.say(USAGE); return 0 }
+    if words.len() == 1 && words[0] == "--version" { blood_scanner_list.say(TOOL_VERSION); return 0 }
+    let work = "${std.sys.temp_dir()}/blood-fixes-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    try { std.sys.Fs.create_dir_mode(work, 448)? } catch { _ => { blood_scanner_list.say_error("ERROR: no working folder could be made"); return 1 } }
+    let code = try { answer(words, work)? } catch {
+        Stopped { code, about } => {
+            let s = Stopped { code, about }
+            blood_scanner_list.say_error(sentence(s))
+            1
+        },
+        blood_scanner_list.Usage { why } => {
+            blood_scanner_list.say_error("ERROR: $why\n$USAGE")
+            2
+        },
+    }
+    let _gone = try std.sys.Fs.remove_tree(work)
+    code
+}

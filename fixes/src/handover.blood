@@ -1,0 +1,85 @@
+/// The file that carries a change from the job that makes it to the job that saves it. The first
+/// job has read the project, so the second one trusts nothing in the file: it knows the plan from
+/// elsewhere and compares every manifest with what the plan makes of the files on GitHub.
+namespace blood_fixes
+
+pub const HANDOVER_SCHEMA: str = "blood-fix-handover.v1"
+
+pub struct Handover {
+    pub plan: str,
+    pub base: str,
+    pub folder: str,
+    pub change: Changed,
+}
+
+pub fn handover_json(h: Handover) -> blood_scanner_list.Json {
+    let files: Vec<blood_scanner_list.Json> = []
+    for f in h.change.files { files.push(.Object([("path", word(f.0)), ("text", word(f.1))])) }
+    .Object([
+        ("schema", word(HANDOVER_SCHEMA)), ("plan", word(h.plan)), ("base", word(h.base)), ("folder", word(h.folder)),
+        ("old_blood", word(h.change.old_blood)), ("new_blood", word(h.change.new_blood)), ("files", .List(files)), ("messages", words_json(h.change.messages)),
+    ])
+}
+
+pub fn stopped_json(plan: str, s: Stopped) -> blood_scanner_list.Json {
+    .Object([("schema", word(HANDOVER_SCHEMA)), ("plan", word(plan)), ("stopped", word(s.code)), ("about", word(s.about))])
+}
+
+priv fn bad(about: str) -> Stopped { Stopped { code: "refused-file", about: about.clone() } }
+
+/// A code of this program and some lines that are safe to show.
+pub fn clean_stop(code: str, about: str) -> Stopped {
+    let lines: Vec<str> = []
+    for line in about.lines() { if lines.len() < 20 { lines.push(blood_scanner_list.first_chars(blood_scanner_list.clean_message(line, []), 300)) } }
+    Stopped { code: if all_of(code, 1, 30, "abcdefghijklmnopqrstuvwxyz-") { code.clone() } else { "refused-file" }, about: std.text.join(lines, "\n") }
+}
+
+/// Reads the file. A change that stopped comes out as the same stop.
+pub fn read_handover(doc: std.json.Value) -> Handover fails { Stopped } {
+    if blood_scanner_list.text_at(doc, "schema") != .Some(HANDOVER_SCHEMA) { fail bad("the format") }
+    if blood_scanner_list.text_at(doc, "stopped") is .Some(code) { fail clean_stop(code, blood_scanner_list.text_at(doc, "about") ?? "") }
+    if !only_keys(doc, ["schema", "plan", "base", "folder", "old_blood", "new_blood", "files", "messages"]) { fail bad("the fields") }
+    let change = Changed { old_blood: blood_scanner_list.text_at(doc, "old_blood") ?? "", new_blood: blood_scanner_list.text_at(doc, "new_blood") ?? "", files: [] }
+    if !is_blood_version(change.old_blood) || !is_blood_version(change.new_blood) { fail bad("the version of Blood") }
+    let .Some(items) = blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "files")) else { fail bad("the files") }
+    let size = 0u64
+    for item in items {
+        let (path, text) = (blood_scanner_list.text_at(item, "path") ?? "", blood_scanner_list.text_at(item, "text") ?? "")
+        if !only_keys(item, ["path", "text"]) || !is_plain_path(path) || !is_ours(path) || text.is_empty() { fail bad(blood_scanner_list.clean_message(path, [])) }
+        for f in change.files { if f.0 == path { fail bad(path) } }
+        size += text.len()
+        change.files.push((path, text))
+    }
+    if change.files.is_empty() || change.files.len() > MAX_FILES || size > MAX_BYTES { fail bad("the number or size of the files") }
+    for m in blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "messages")) ?? [] { add_name(mut change.messages, m.as_str() ?? "", []) }
+    Handover { plan: blood_scanner_list.text_at(doc, "plan") ?? "", base: blood_scanner_list.text_at(doc, "base") ?? "", folder: blood_scanner_list.text_at(doc, "folder") ?? "", change }
+}
+
+/// Compares the change with the plan and with the files at the base commit. `paths` names the
+/// plain files there, and `before` holds the text of the project's manifests and lock file.
+pub fn check_handover(h: Handover, asked_for: Plan, l: Layout, paths: Set<str>, before: Texts) -> Changed fails { Stopped } {
+    let plan = asked_for.clone()
+    let old = version_before(mut plan, stated_blood(l, before)?)
+    let new = if plan.blood.is_empty() { old.clone() } else { plan.blood.clone() }
+    if h.plan != plan.id || h.change.old_blood != old || h.change.new_blood != new { fail bad("the plan") }
+    let sent = Texts {}
+    for f in h.change.files {
+        if !paths.contains(f.0) { fail bad(f.0) }
+        if below(l.root, f.0) is .None { fail bad(f.0) }
+        sent.put(f.0, f.1)
+    }
+    let lock_before = before.get(l.lock) ?? ""
+    let after = read_lock(l.lock, sent.get(l.lock) ?? lock_before)?
+    let wanted = planned_texts(l, before, plan, after)?
+    for r in wanted.rows { if (sent.get(r.0) ?? before.get(r.0) ?? "") != r.1 { fail bad(r.0) } }
+    let out = Changed { old_blood: old.clone(), new_blood: new.clone(), files: h.change.files.clone(), messages: h.change.messages.clone() }
+    for f in h.change.files {
+        if wanted.get(f.0) is .Some(_) || f.0 == l.lock { continue }
+        let name = blood_scanner.base_name(f.0)
+        // Code changes for another version of Blood, or so that other projects can add the package.
+        if name == "package.blood" || name == "workspace.blood" || name == "package.lock" || new == old && plan.reason != "others" { fail bad(f.0) }
+        out.rewritten += 1
+    }
+    out.moved = check_lock(read_lock(l.lock, lock_before)?, after, plan, new, direct_names(l, before)?)?
+    out
+}

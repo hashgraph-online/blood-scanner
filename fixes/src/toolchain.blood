@@ -1,0 +1,66 @@
+/// Gets a release of Blood from its own repository and compares it with the release's list of checksums.
+namespace blood_fixes
+
+const RELEASES: str = "https://github.com/anomalyco/blood/releases/download"
+const DOWNLOAD_LIMIT_NS: u64 = 300_000_000_000
+
+/// The archive for this computer, such as `linux-x86_64`.
+priv fn platform() -> str needs { std.sys.Process, std.sys.Env } fails { Stopped } {
+    let said = blood_scanner_list.alone("uname", ["-sm"], DOWNLOAD_LIMIT_NS, [0]) ?? ""
+    match std.text.trim(said) {
+        "Linux x86_64" => "linux-x86_64",
+        "Linux aarch64" => "linux-arm64",
+        "Darwin arm64" => "macos-arm64",
+        _ => fail Stopped { code: "no-blood", about: "there is no release of Blood for this computer" },
+    }
+}
+
+priv fn download(url: str, file: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    let args: Vec<str> = ["--disable", "--silent", "--globoff", "--fail", "--location", "--proto", "=https", "--retry", "2", "--max-time", "280", "--max-filesize", "500000000", "--output", file.clone(), "--url", url.clone()]
+    blood_scanner_list.alone("curl", args, DOWNLOAD_LIMIT_NS, [0]) is .Some(_)
+}
+
+/// The checksum that a list gives for exactly this file name, when it gives one and only one.
+pub fn checksum_for(list: str, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for line in list.lines() {
+        let words: Vec<str> = []
+        for w in std.text.trim(line).split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+        if words.len() != 2 { continue }
+        let file = if words[1].starts_with("*") { words[1][1..].clone() } else { words[1].clone() }
+        if file != name { continue }
+        if found is .Some(_) || !all_of(words[0], 64, 64, "0123456789abcdef") { return .None }
+        found = .Some(words[0].clone())
+    }
+    found
+}
+
+priv fn checksum_of(file: str) -> str needs { std.sys.Fs } fails { Stopped } {
+    let bytes = try { std.sys.Fs.read(file)? } catch { _ => fail Stopped { code: "no-blood", about: "the download could not be read" } }
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in std.crypto.sha256(bytes.view_of()) {
+        let (high, low) = ((b >> 4).to_u64(), (b & 15).to_u64())
+        out.push("${digits[high..high + 1]}${digits[low..low + 1]}")
+    }
+    out
+}
+
+/// The path of this version's `blood`. Downloads it once per working folder.
+pub fn blood_at(version: str, work: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stopped } {
+    let dir = "$work/blood-$version"
+    let binary = "$dir/blood"
+    if (try std.sys.Fs.exists(binary)) is .Ok(true) { return binary }
+    let name = "blood-$version-${platform()?}.tar.gz"
+    let (list, archive) = ("$work/$version.txt", "$work/$version.tar.gz")
+    try { std.sys.Fs.make_dir_all(dir)? } catch { _ => fail Stopped { code: "no-blood", about: "the working folder could not be made" } }
+    if !download("$RELEASES/v$version/SHA256SUMS.txt", list) { fail Stopped { code: "no-blood", about: "the release of Blood $version could not be downloaded" } }
+    let sums = try { std.sys.Fs.read_text(list)? } catch { _ => fail Stopped { code: "no-blood", about: "the checksums could not be read" } }
+    let .Some(wanted) = checksum_for(sums, name) else { fail Stopped { code: "no-blood", about: "the release of Blood $version has no checksum for this computer" } }
+    if !download("$RELEASES/v$version/$name", archive) { fail Stopped { code: "no-blood", about: "the release of Blood $version could not be downloaded" } }
+    if checksum_of(archive)? != wanted { fail Stopped { code: "no-blood", about: "the download of Blood $version does not match its checksum" } }
+    if blood_scanner_list.alone("tar", ["-xzf", archive.clone(), "-C", dir.clone()], DOWNLOAD_LIMIT_NS, [0]) is .None { fail Stopped { code: "no-blood", about: "the download could not be unpacked" } }
+    let _gone = try std.sys.Fs.remove(archive)
+    if blood_scanner_list.blood_version(binary) != .Some(version.clone()) { fail Stopped { code: "no-blood", about: "the download does not say that it is Blood $version" } }
+    binary
+}

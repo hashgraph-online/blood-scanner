@@ -115,13 +115,14 @@ fn projects(names: [str]) -> Vec<Target> {
 
 test "the notice links the project and speaks to its owner" {
     let mine = claim_body("Acme", projects(["acme/tool"]), [], "")
-    assert mine.starts_with("$CLAIM_MARKER\n🎉 **[`acme/tool`](") && mine.contains("is on the list**") && mine.contains("@Acme!")
-    assert mine.contains("**[Claim `acme/tool`](https://hol.org/guard/blood?repository=acme/tool&utm_source=github&utm_medium=pr_comment")
+    assert mine.starts_with("$CLAIM_MARKER\n🎉 Congrats @Acme, your Blood project has been merged") && mine.contains("It appears in the")
+    assert mine.contains("- [Verify ownership of `acme/tool`](https://hol.org/guard/blood?repository=acme/tool&utm_source=github&utm_medium=pr_comment")
     assert mine.contains("https://hol.org/registry/blood-lang/repository/acme/tool?utm_source=github&utm_medium=pr_comment")
-    assert mine.contains("30 seconds") && !mine.contains("claim is active") && !mine.contains("@acme: this")
+    assert mine.contains("**Owner-verified badge**") && mine.contains("**Your own listing page**") && mine.contains("**Pull requests from HOL**") && mine.contains("**Launches and posts**")
+    assert mine.contains("### How to claim") && mine.contains("A claim is free.") && !mine.contains("claim is active") && !mine.contains("@acme: this")
     let both = claim_body("Person", projects(["acme/tool", "acme/two"]), [], "")
-    assert both.contains("are on the list**") && both.contains("@acme: this pull request listed your repository")
-    assert both.contains("**[Claim `acme/two`](")
+    assert both.contains("They appear in the") && both.contains("@acme: this pull request listed your repository")
+    assert both.contains("- [Verify ownership of `acme/two`](")
 }
 
 /// What one answer says: `open`, `refused`, or the page of the claimed project.
@@ -134,11 +135,12 @@ test "a claimed project is not asked for again" {
     assert status_of(status_json("Acme/Tool", "true", "\"/registry/blood-lang/tool\""), two[0]) == "https://hol.org/registry/blood-lang/tool"
     let done = ClaimedProject { target: two[0].clone(), page: "https://hol.org/registry/blood-lang/tool" }
     let quiet = claim_body("Acme", [], [done.clone()], "**Event:** join us")
-    assert quiet.contains("**`acme/tool` is live**, and your claim is active. [See the listing](https://hol.org/registry/blood-lang/tool)")
-    assert !quiet.contains("## Claim") && !quiet.contains("Event") && !quiet.contains("@")
-    assert claim_body("Person", [], [done.clone()], "").contains("and its claim is active")
+    assert quiet.contains("- [Open the page of `acme/tool`](https://hol.org/registry/blood-lang/tool): your claim is active")
+    assert quiet.contains("## Set up your project") && quiet.contains("**Launches and posts**") && quiet.contains("- [Set up `acme/tool`](") && quiet.contains("**Event:** join us")
+    assert !quiet.contains("## Claim") && !quiet.contains("Verify ownership") && !quiet.contains("@acme:")
+    assert claim_body("Person", [], [done.clone()], "").contains(": its claim is active")
     let mixed = claim_body("Acme", [two[1].clone()], [done], "")
-    assert mixed.contains("claim is active") && mixed.contains("**[Claim `acme/two`](") && !mixed.contains("**[Claim `acme/tool`](")
+    assert mixed.contains("claim is active") && mixed.contains("[Verify ownership of `acme/two`](") && !mixed.contains("[Verify ownership of `acme/tool`](") && mixed.contains("- [Set up `acme/tool`](")
     let (code, said) = noticed("claimed", ["--pr-number", "7"])
     assert code == 0 && said.contains("Created claim comment for PR #7")
 }
@@ -173,7 +175,7 @@ test "an announcement follows the claim link until it ends" {
     }
     let told = claim_body("Acme", projects(["acme/tool"]), [], "**Event:** join us")
     let claim_at = try { told.find("/guard/blood?")? } catch { _ => 0 }
-    let event_at = try { told.find("\n---\n\n**Event:** join us\n")? } catch { _ => 0 }
+    let event_at = try { told.find("\n---\n\n**Event:** join us\n\n---\n")? } catch { _ => 0 }
     assert claim_at > 0 && event_at > claim_at
     assert !claim_body("Acme", projects(["acme/tool"]), [], "").contains("---")
 }

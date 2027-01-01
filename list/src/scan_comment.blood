@@ -152,10 +152,10 @@ priv fn next_steps(p: PullScan) -> str {
     for row in p.projects {
         if links.len() == MAX_LINKS { break }
         let name = "${row.target.owner}/${row.target.repo}"
-        links.push("[claim `$name`]($CLAIM_PAGE?repository=$name&$HANDOFF)")
+        links.push("[verify ownership of `$name`]($CLAIM_PAGE?repository=$name&$HANDOFF)")
     }
-    out.push("1. **The maintainer can claim the project now or later**: ${std.text.join(links, ", ")}. It is free and uses a GitHub sign-in without write access.\n")
-    out.push("2. **After the merge**, the project gets a page on [hol.org](https://hol.org/blood-lang?$HANDOFF) within a few minutes. An early claim becomes active then.\n")
+    out.push("1. **The maintainer can get a head start on the owner badge and the project page**: ${std.text.join(links, ", ")}. It is free and uses a GitHub sign-in without write access.\n")
+    out.push("2. **After the merge**, the project gets a page on [hol.org](https://hol.org/blood-lang?$HANDOFF) within a few minutes. The owner badge shows from the start for someone who verified early.\n")
     out.push("3. **The owner page** has a badge for the README that shows the latest scan, and tools for launches and posts.\n\n")
     out
 }

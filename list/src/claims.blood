@@ -157,20 +157,18 @@ priv fn ask_claimed(t: Target) -> Option<ClaimedProject> needs { std.sys.Process
     claimed_in(ran.stdout, t)?
 }
 
-/// The words of the comment. `targets` still need an owner, `claimed` have one. The order is:
-/// the project is live, the claim, the announcement. Without anything to claim, one line is enough.
+/// The words of the comment. `targets` still need an owner, `claimed` have one. Both kinds read what
+/// an owner gets, because someone who claimed before the merge has not set anything up yet.
 pub fn claim_body(author: str, targets: Vec<Target>, claimed: Vec<ClaimedProject>, announcement: str) -> str {
     let out = "$CLAIM_MARKER\n"
+    let what = if targets.len() + claimed.len() == 1 { "your Blood project has been merged and is now on awesome-blood! It appears" } else { "your Blood projects have been merged and are now on awesome-blood! They appear" }
+    out.push("🎉 Congrats @$author, $what in the [HOL Blood registry]($REGISTRY_PAGE) within a few minutes.\n\n")
+    for t in targets { out.push("- [Open the page of `${t.owner}/${t.repo}`](${listing_link(t)})\n") }
     for c in claimed {
         let whose = if std.text.lower(c.target.owner) == std.text.lower(author) { "your" } else { "its" }
-        out.push("🎉 **`${c.target.owner}/${c.target.repo}` is live**, and $whose claim is active. [See the listing](${c.page}) · [Open your project page](${claim_link(c.target)})\n\n")
+        out.push("- [Open the page of `${c.target.owner}/${c.target.repo}`](${c.page}): $whose claim is active\n")
     }
-    if targets.is_empty() { return out }
-    let names: Vec<str> = []
-    for t in targets { names.push("[`${t.owner}/${t.repo}`](${listing_link(t)})") }
-    let are = if targets.len() == 1 { "is" } else { "are" }
-    let them = if targets.len() == 1 { "it" } else { "them" }
-    out.push("🎉 **${std.text.join(names, ", ")} $are on the list**, and on [HOL]($REGISTRY_PAGE) within a few minutes. Thank you for adding $them, @$author!\n\n")
+    out.push("\n")
     let named: Vec<str> = [std.text.lower(author)]
     for t in targets {
         let owner = std.text.lower(t.owner)
@@ -178,10 +176,28 @@ pub fn claim_body(author: str, targets: Vec<Target>, claimed: Vec<ClaimedProject
         named.push(owner)
         out.push("@${t.owner}: this pull request listed your repository. If you maintain it, you can claim it with the link below.\n\n")
     }
-    out.push("## Claim your project\n\n")
-    out.push("You get the verified owner badge, the page for your project, and a badge for your README that shows the latest scan. It is free, takes about 30 seconds with GitHub, and needs no write access.\n\n")
-    for t in targets { out.push("**[Claim `${t.owner}/${t.repo}`](${claim_link(t)})**\n\n") }
-    if !announcement.is_empty() { out.push("---\n\n$announcement\n") }
+    if targets.is_empty() {
+        out.push("## Set up your project\n\nOwnership is verified. The verified owner can now use:\n\n")
+    } else {
+        out.push("## Claim your project\n\nAs the maintainer, you can verify ownership to unlock:\n\n")
+    }
+    out.push("- **Owner-verified badge** on the HOL listing and for your README\n")
+    out.push("- **Your own listing page**: add images and editors, and see visitor numbers\n")
+    out.push("- **Pull requests from HOL**: ask for one that adds the scan badge to your README, or one that adds Blood Scanner to your GitHub Actions. You review and merge them\n")
+    out.push("- **Launches and posts**: launch the project on HOL and write about it in the blog studio\n\n")
+    if !claimed.is_empty() {
+        if !targets.is_empty() { out.push("### Already claimed\n\n") }
+        for c in claimed { out.push("- [Set up `${c.target.owner}/${c.target.repo}`](${claim_link(c.target)})\n") }
+        out.push("\n")
+    }
+    if !targets.is_empty() {
+        out.push("### How to claim\n\n")
+        for t in targets { out.push("- [Verify ownership of `${t.owner}/${t.repo}`](${claim_link(t)})\n") }
+        out.push("\nOpen your link and choose **\"Sign in with GitHub\"**, using the GitHub account that maintains the repository. HOL requests only `read:user` and `user:email`. It does not request write access to your repositories.\n\n")
+    }
+    if !announcement.is_empty() { out.push("---\n\n$announcement\n\n---\n\n") }
+    if !targets.is_empty() { out.push("A claim is free. It says who maintains the project and does not change its scan result. Already claimed it? The same link shows what you can set up next.\n\n") }
+    out.push("If you have any questions, feel free to ask here or reach out at support@hol.org.\n")
     out
 }
 

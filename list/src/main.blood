@@ -3,7 +3,7 @@
 namespace blood_scanner_list
 
 /// The release workflow refuses a build whose programs do not all name the version of `package.blood`.
-pub const TOOL_VERSION: str = "0.20.2"
+pub const TOOL_VERSION: str = "0.21.0"
 
 const USAGE: str = "usage: blood-scanner-list <command> [options]
 
@@ -44,6 +44,11 @@ const USAGE: str = "usage: blood-scanner-list <command> [options]
   recorded plan --output-json FILE            fetch the package list for this run
   recorded scan [--guard PATH --guard-version VERSION] --plan FILE --scanner PATH --tool-commit SHA --work-dir DIR --output-json FILE
   recorded report --plan FILE --results FILE --work-dir DIR [--dry-run]
+  trials plan --output-json FILE              fetch the packages to try in this run
+  trials scan --plan FILE --blood FILE --work-dir DIR --output-json FILE [--minutes N]
+                                              add each package to an empty project and type-check it
+  trials report --plan FILE --results FILE --work-dir DIR [--dry-run]
+                                              send those results to hol.org
   versions scan --plan FILE --work-dir DIR --output-dir DIR --scanner FILE --tool-commit SHA --blood FILE [--index FILE]
   versions report --plan FILE --reports DIR --work-dir DIR [--index FILE] [--dry-run]
   versions list --output-json FILE [--index FILE] [--state FILE] [--rules ID]
@@ -76,6 +81,9 @@ priv fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pr
         "recorded plan" => recorded_list(rest)?,
         "recorded scan" => recorded_scan(rest)?,
         "recorded report" => recorded_report(rest)?,
+        "trials plan" => trials_list(rest)?,
+        "trials scan" => trials_scan(rest)?,
+        "trials report" => trials_report(rest)?,
         "versions scan" => versions_scan(rest)?,
         "versions report" => versions_report(rest)?,
         "versions list" => versions_list(rest)?,
@@ -111,4 +119,4 @@ pub fn answer(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } { answer(std.os.args()) }
+pub fn start() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } { answer(std.os.args()) }

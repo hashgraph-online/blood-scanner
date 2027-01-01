@@ -1,0 +1,98 @@
+namespace blood_fixes
+
+const EXPORTS: str = "namespace vad
+
+/// Scores a chunk.
+@export(\"vad_run\")
+@overflow(wrap)
+pub fn run(model: [f32], mut stream: Map<str, u8>) -> u32 {
+    model.len().to_u32()
+}
+
+@overflow(trap)
+@export(\"vad_all\")
+pub fn all(model: [f32]) -> u32 { run(model, mut []) + other.run(1) + vad.run(model, mut []) } // run(x)
+
+test \"a run\" {
+    assert run([], mut []) == 0
+}
+"
+
+test "an exported function that ordinary code calls is split" {
+    let out = split_exports([("vad.blood", EXPORTS), ("more.blood", "namespace vad.more\n\nfn f() -> u32 { vad.run([], mut []) + p.run() }\n"), ("vad_tests.blood", "namespace vad\n\ntest \"t\" { assert run([], mut []) == 0 }\n")])
+    assert out.len() == 2
+    assert out[0].1 == "namespace vad
+
+/// Scores a chunk.
+@export(\"vad_run\")
+@overflow(wrap)
+pub fn run(model: [f32], mut stream: Map<str, u8>) -> u32 { run_inner(model, mut stream) }
+
+@overflow(wrap)
+fn run_inner(model: [f32], mut stream: Map<str, u8>) -> u32 {
+    model.len().to_u32()
+}
+
+@overflow(trap)
+@export(\"vad_all\")
+pub fn all(model: [f32]) -> u32 { run_inner(model, mut []) + other.run(1) + vad.run_inner(model, mut []) } // run(x)
+
+test \"a run\" {
+    assert run([], mut []) == 0
+}
+"
+    assert out[1].1.contains("vad.run_inner([], mut []) + p.run()")
+}
+
+test "nothing to split" {
+    assert split_exports([("a.blood", "namespace a\n\n@export(\"a_run\")\npub fn run() -> u32 { 1 }\n\ntest \"t\" {\n    assert run() == 1\n}\n")]).is_empty()
+    assert split_exports([("a.blood", "namespace a\n\n@export(\"a_run\")\npub fn run() -> u32 needs { std.sys.Env } { 1 }\n\nfn b() -> u32 { run() }\n")]).is_empty()
+    assert split_exports([("a.blood", "namespace a\n\nfn run() -> u32 { 1 }\n\nfn b() -> u32 { run() }\n")]).is_empty()
+}
+
+test "arguments that are passed on" {
+    assert passed_on("fn f() {") == .Some("")
+    assert passed_on("fn f(a: fn(u8, u8) -> u8, mut b: Map<str, [u8]>, move c: u8) -> u32 {") == .Some("a, mut b, move c")
+}
+
+test "a way on for the usual causes" {
+    assert way_on("external package dependencies must use locked names, not paths: a in b").contains("neighbour")
+    assert way_on("anything else") == ""
+}
+
+test "a mark above the export goes with the body" {
+    let file = "namespace qr\n\n@overflow(wrap)\n@export(\"crc\")\npub fn crc(a: u32) -> u32 {\n    a + 1\n}\n\npub fn twice(a: u32) -> u32 { crc(crc(a)) }\n"
+    let out = split_exports([("src/qr.blood", file)])
+    assert out.len() == 1
+    assert out[0].1 == "namespace qr\n\n@overflow(wrap)\n@export(\"crc\")\npub fn crc(a: u32) -> u32 { crc_inner(a) }\n\n@overflow(wrap)\nfn crc_inner(a: u32) -> u32 {\n    a + 1\n}\n\npub fn twice(a: u32) -> u32 { crc_inner(crc_inner(a)) }\n"
+}
+
+priv fn split_with(body: str) -> bool {
+    !split_exports([("a.blood", "namespace a\n\n@export(\"a_run\")\npub fn run(x: u32) -> u32 {\n    x\n}\n\n$body\n")]).is_empty()
+}
+
+test "a function whose name has another meaning is left alone" {
+    assert split_with("fn b() -> u32 { run(1) }")
+    assert !split_with("fn b(run: fn(u32) -> u32) -> u32 { run(1) }")
+    assert !split_with("fn b() -> u32 {\n    let run = c\n    run(1)\n}")
+    assert !split_with("fn b(a: T) -> u32 { a.run(1) + run(1) + a }")
+    assert !split_with("fn b() -> u32 { run(1) }\n\nnamespace c\n\nfn d() -> u32 { run(1) }")
+    assert !split_with("fn b() -> u32 { run(1) }\n\nfn c() -> str { \"open")
+}
+
+test "a function may be named like its namespace" {
+    let file = "namespace run\n\n@export(\"run_it\")\npub fn run(x: u32) -> u32 {\n    x\n}\n\nfn b() -> u32 { run(1) + run.run(2) }\n"
+    let out = split_exports([("run.blood", file.clone())])
+    assert out.len() == 1
+    assert out[0].1.contains("fn b() -> u32 { run_inner(1) + run.run_inner(2) }")
+    let other = "fn c(run: fn(u32) -> u32) -> u32 { run(1) }\n"
+    assert split_exports([("run.blood", "$file$other")]).is_empty()
+}
+
+test "text in strings stays as it is" {
+    let body = "fn b() -> str {\n    let n = run(1)\n    \"run(1) and\n@export(\\\"x\\\")\n pub fn run(1) is $$n\"\n}"
+    let file = "namespace a\n\n@export(\"a_run\")\npub fn run(x: u32) -> u32 {\n    x\n}\n\n$body\n"
+    let out = split_exports([("a.blood", file)])
+    assert out.len() == 1
+    assert out[0].1.contains("let n = run_inner(1)\n    \"run(1) and\n@export(\\\"x\\\")\n pub fn run(1) is $$n\"")
+}

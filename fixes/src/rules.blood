@@ -1,0 +1,226 @@
+/// Fixed repairs for packages that compile on their own and not when another project adds them.
+namespace blood_fixes
+
+/// A function that C or WebAssembly code calls by its exported name.
+pub struct Exported { pub space: str, pub name: str }
+
+priv fn is_word(c: u8) -> bool { c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+pub fn is_test_file(path: str) -> bool {
+    let name = blood_scanner.base_name(path)
+    name == "tests.blood" || name.ends_with("_tests.blood") || name.ends_with("_spec.blood") || path.starts_with("tests/") || path.contains("/tests/")
+}
+
+pub fn namespace_in(text: str) -> str {
+    for line in text.lines() { if line.starts_with("namespace ") { return std.text.trim(line["namespace ".len()..]).clone() } }
+    ""
+}
+
+/// The name in `pub fn name(a: T) -> R {`, for a function without `needs`, `fails` or type parameters.
+priv fn plain_function(line: str) -> Option<str> {
+    let rest = line.clone()
+    for word in ["pub ", "priv ", "fn "] { if rest.starts_with(word) { rest = rest[word.len()..].clone() } else if word == "fn " { return .None } }
+    let at = try { rest.find("(")? } catch { _ => return .None }
+    let name = rest[..at].clone()
+    for i in 0..name.len() { if !is_word(name.byte(i)) { return .None } }
+    let ends = line.contains(" {") || line.ends_with("{")
+    if name.is_empty() || !ends || line.contains(" needs ") || line.contains(" fails ") { .None } else { .Some(name) }
+}
+
+/// The arguments that pass on everything a function takes, such as `a, mut b`.
+pub fn passed_on(line: str) -> Option<str> {
+    let start = try { line.find("(")? } catch { _ => return .None }
+    let depth = 0u64
+    let (at, from) = (start, start + 1)
+    let out: Vec<str> = []
+    while at < line.len() {
+        let c = line.byte(at)
+        if c == '(' || c == '[' || c == '<' { depth += 1 }
+        // The `>` of `->` closes nothing.
+        if c == ')' || c == ']' || c == '>' && line.byte(at - 1) != '-' { depth -= 1 }
+        if depth == 0 || depth == 1 && c == ',' {
+            let piece = std.text.trim(line[from..at]).clone()
+            from = at + 1
+            if !piece.is_empty() {
+                let colon = try { piece.find(":")? } catch { _ => return .None }
+                out.push(std.text.trim(piece[..colon]).clone())
+            }
+        }
+        if depth == 0 { return .Some(std.text.join(out, ", ")) }
+        at += 1
+    }
+    .None
+}
+
+/// A line, and the same line with blanks for comments and for the text in strings.
+priv struct Line { text: str, code: str, testing: bool }
+
+priv fn lines_in(text: str) -> Vec<Line> {
+    let code = blood_scanner.split_layers(text).code
+    let out: Vec<Line> = []
+    let at = 0u64
+    let testing = false
+    for line in text.split("\n") {
+        let plain = std.text.from_utf8_lossy(code[at..at + line.len()])
+        at += line.len() + 1
+        if plain.starts_with("test ") { testing = true }
+        out.push(Line { text: line.clone(), code: plain.clone(), testing })
+        if plain.starts_with("}") || plain.starts_with("test ") && std.text.trim(plain).ends_with("}") { testing = false }
+    }
+    out
+}
+
+/// Exported functions of a file that the rule can split.
+pub fn exported_in(text: str) -> Vec<Exported> {
+    let out: Vec<Exported> = []
+    let space = namespace_in(text)
+    let open = false
+    for l in lines_in(text) {
+        if l.code.starts_with("@export(") { open = true; continue }
+        if !open || l.code.starts_with("@") || l.text.starts_with("//") { continue }
+        open = false
+        if plain_function(l.text) is .Some(name) { out.push(Exported { space: space.clone(), name }) }
+    }
+    out
+}
+
+/// True when `name` is a word of its own at `at`, and not a field or method.
+priv fn stands_alone(code: str, at: u64, name: str) -> bool {
+    let end = at + name.len()
+    (at == 0 || !is_word(code.byte(at - 1)) && code.byte(at - 1) != '.') && (end >= code.len() || !is_word(code.byte(end)))
+}
+
+/// True when something other than the function can have its name in this file, such as a parameter `run`.
+/// A call may then mean that, so the rule leaves the function alone.
+pub fn is_named_twice(text: str, e: Exported) -> bool {
+    if blood_scanner.split_layers(text).malformed { return true }
+    let root = e.space.split(".")[0].clone()
+    let mine = namespace_in(text) == e.space
+    let (declared, spaces) = (0u64, 0u64)
+    for l in lines_in(text) {
+        if l.code.starts_with("namespace ") {
+            spaces += 1
+            // `led` knows one namespace for each file.
+            if spaces > 1 { return true }
+        }
+        if l.testing || l.code.starts_with("namespace ") { continue }
+        for which in 0u64..2 {
+            if which == 0 && !mine { continue }
+            let word = if which == 0 { e.name.clone() } else { root.clone() }
+            let next: u8 = if which == 0 { '(' } else { '.' }
+            let from = 0u64
+            while (try l.code[from..].find(word)) is .Ok(found) {
+                let at = from + found
+                from = at + word.len()
+                if !stands_alone(l.code, at, word) { continue }
+                let after: u8 = if from < l.code.len() { l.code.byte(from) } else { ' ' }
+                // In `namespace run` with `fn run`, the word may be either one, and both forms are known.
+                let both = mine && root == e.name && (after == '(' || after == '.')
+                if after != next && !both { return true }
+                if which == 0 && l.code[..at].ends_with("fn ") { declared += 1 }
+            }
+        }
+    }
+    declared > 1
+}
+
+/// One line with the calls of `e` led to its inner function. Comments, strings and methods stay as they are.
+priv fn led(l: Line, space: str, e: Exported) -> str {
+    let out = ""
+    let from = 0u64
+    let call = "${e.name}("
+    while (try l.code[from..].find(call)) is .Ok(found) {
+        let at = from + found
+        let head = l.code[..at]
+        let full = "${e.space}."
+        let mine = if head.ends_with(full) { stands_alone(l.code, at - full.len(), e.space) } else { space == e.space && stands_alone(l.code, at, e.name) }
+        out.push(l.text[from..at])
+        out.push(if mine && !head.ends_with("fn ") { "${e.name}_inner(" } else { call.clone() })
+        from = at + call.len()
+    }
+    out.push(l.text[from..])
+    out
+}
+
+/// The file with calls of `e` outside tests led to its inner function.
+pub fn with_calls(text: str, e: Exported) -> str {
+    let space = namespace_in(text)
+    let out: Vec<str> = []
+    for l in lines_in(text) { out.push(if l.testing { l.text.clone() } else { led(l, space, e) }) }
+    std.text.join(out, "\n")
+}
+
+/// The file with `e` split: the exported function keeps its name and passes everything to an inner one.
+pub fn with_inner(text: str, e: Exported) -> Option<str> {
+    let out: Vec<str> = []
+    let held: Vec<str> = []
+    let above: Vec<str> = []
+    let open = false
+    let done = false
+    for l in lines_in(text) {
+        let line = l.text
+        if l.code.starts_with("@export(") && !done { open = true }
+        if !open || done {
+            // What is said above the export, such as `@overflow(wrap)`, holds for the body too.
+            if line.starts_with("@") && !done { above.push(line.clone()) } else { above = [] }
+            out.push(line.clone())
+            continue
+        }
+        if line.starts_with("@") && !line.starts_with("@export(") { held.push(line.clone()); continue }
+        if plain_function(line) is .Some(name) {
+            open = false
+            if name == e.name {
+                let args = passed_on(line) ?? return .None
+                let brace = try { line.find(" {")? } catch { _ => return .None }
+                let start = try { line.find("fn ")? } catch { _ => return .None }
+                for h in held { out.push(h.clone()) }
+                out.push("${line[..brace]} { ${name}_inner($args) }")
+                out.push("")
+                for a in above { out.push(a.clone()) }
+                for h in held { out.push(h.clone()) }
+                out.push("fn ${name}_inner${line[start + 3 + name.len()..]}")
+                done = true
+                held = []
+                continue
+            }
+        } else if !line.starts_with("@") && !line.starts_with("//") { open = false }
+        for h in held { out.push(h.clone()) }
+        held = []
+        if !open { above = [] }
+        out.push(line.clone())
+    }
+    if done { .Some(std.text.join(out, "\n")) } else { .None }
+}
+
+/// Blood refuses a call to an exported function from ordinary code once another project adds the package.
+/// Only files of the package itself change, and no name that C code or a build command uses.
+pub fn split_exports(files: Vec<(str, str)>) -> Vec<(str, str)> {
+    let all: Vec<Exported> = []
+    for f in files { if !is_test_file(f.0) { for e in exported_in(f.1) { all.push(Exported { space: e.space.clone(), name: e.name.clone() }) } } }
+    let now: Vec<(str, str)> = []
+    for f in files { now.push((f.0.clone(), f.1.clone())) }
+    for e in all {
+        let next: Vec<(str, str)> = []
+        let (called, split, taken) = (false, false, false)
+        for f in now {
+            if f.1.contains("${e.name}_inner") || !is_test_file(f.0) && is_named_twice(f.1, e) { taken = true }
+            if is_test_file(f.0) { next.push((f.0.clone(), f.1.clone())); continue }
+            let text = with_calls(f.1, e)
+            if text != f.1 { called = true }
+            if namespace_in(text) == e.space && with_inner(text, e) is .Some(made) { text = made; split = true }
+            next.push((f.0.clone(), text))
+        }
+        if called && split && !taken { now = next }
+    }
+    let out: Vec<(str, str)> = []
+    for i in 0..files.len() { if files[i].1 != now[i].1 { out.push((now[i].0.clone(), now[i].1.clone())) } }
+    out
+}
+
+/// What somebody can do about a cause that no fixed repair covers.
+pub fn way_on(said: str) -> str {
+    if said.contains("must use locked names, not paths") { return "A package that others add cannot name a neighbour folder. Give the neighbour a repository or a tag of its own and name it with a .Git source. Both packages cannot be members of one workspace then." }
+    if said.contains("cannot declare anything in namespace") { return "Every namespace of a package has to start with the package's own name. Rename the namespace, and its name in your build commands, or move the file into a package of its own." }
+    if said.contains("can be called from Blood only in its own package") { return "Move the body of the exported function into an ordinary one and call that one from Blood." }
+    ""
+}

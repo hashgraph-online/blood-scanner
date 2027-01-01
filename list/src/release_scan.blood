@@ -10,7 +10,7 @@ priv struct PlannedTag {
     scoped: str,
 }
 
-priv fn read_json_file(path: str) -> std.json.Value needs { std.sys.Fs } fails { Unread } {
+pub fn read_json_file(path: str) -> std.json.Value needs { std.sys.Fs } fails { Unread } {
     let source = read_file(path)?
     try { std.json.Value.parse(source)? } catch { _ => fail Unread { why: "invalid JSON in $path" } }
 }

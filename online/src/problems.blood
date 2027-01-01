@@ -138,3 +138,9 @@ pub fn compare_with_list(entries: [blood_scanner.LockEntry], key: str) -> u8 nee
     say("$hits of ${entries.len()} locked packages are on HOL's list of known problems from $day. A package that is not on it can still be unchecked.\n")?
     if hits > 0 { CHECK_FAILED } else { PASSED }
 }
+
+/// The checked list itself, for a program that looks up more than one package.
+pub fn problem_index(work: str) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Trouble } {
+    let l = trusted_list(work, LIST_KEY, (std.sys.Clock.wall().ns / 1000000000).to_u64())?
+    try { l.payload.get("index")? } catch { _ => fail refused("it has no content") }
+}

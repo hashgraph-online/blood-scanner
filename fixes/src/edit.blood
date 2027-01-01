@@ -1,0 +1,147 @@
+/// Changes a version where the project states it, and nothing around it. The same functions say
+/// what a manifest should look like, so the job that saves can compare letter by letter.
+namespace blood_fixes
+
+/// Every version of the manifest in which one `key: "old"` reads `key: "new"`.
+priv fn candidates(source: str, key: str, old: str, new: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from = 0u64
+    while (try source[from..].find(key)) is .Ok(found) {
+        let start = from + found
+        let at = start + key.len()
+        from = at
+        while at < source.len() && is_gap(source.byte(at)) { at += 1 }
+        if at >= source.len() || source.byte(at) != ':' { continue }
+        at += 1
+        while at < source.len() && is_gap(source.byte(at)) { at += 1 }
+        if source[at..].starts_with("\"$old\"") { out.push("${source[..at + 1]}$new${source[at + 1 + old.len()..]}") }
+    }
+    out
+}
+
+priv fn is_gap(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 13 }
+
+/// What a manifest says about its versions. Two manifests are compared by these lines.
+priv fn versions_of(m: blood_scanner.Manifest) -> Vec<str> {
+    let out = ["blood ${m.toolchain}"]
+    for d in m.deps { out.push("${d.name} ${d.only_tests} ${d.ref_kind} ${d.ref_value} ${d.hash} ${d.url} ${d.path}") }
+    out
+}
+
+/// The one candidate that changes line `row` of `versions_of` and no other.
+priv fn only_change(path: str, source: str, options: Vec<str>, row: u64) -> Option<str> {
+    let was = versions_of(try { blood_scanner.read_manifest(path, source)? } catch { _ => return .None })
+    for text in options {
+        let now = versions_of(try { blood_scanner.read_manifest(path, text)? } catch { _ => continue })
+        if now.len() != was.len() { continue }
+        let others = false
+        for i in 0..was.len() { if (i == row) == (was[i] == now[i]) { others = true } }
+        if !others { return .Some(text.clone()) }
+    }
+    .None
+}
+
+/// `package.blood` with another version of Blood. A manifest without one stays as it is.
+pub fn with_blood(path: str, source: str, new: str) -> str fails { Stopped } {
+    let m = read_manifest(path, source)?
+    if m.toolchain.is_empty() || m.toolchain == new { return source.clone() }
+    let .Some(text) = only_change(path, source, candidates(source, "toolchain", m.toolchain, new), 0) else { fail Stopped { code: "version-not-found", about: path.clone() } }
+    text
+}
+
+/// `workspace.blood` with another version of Blood.
+pub fn workspace_with_blood(path: str, source: str, new: str) -> str fails { Stopped } {
+    let w = read_workspace(path, source)?
+    if w.toolchain.is_empty() || w.toolchain == new { return source.clone() }
+    for text in candidates(source, "toolchain", w.toolchain, new) {
+        let changed = read_workspace(path, text)?
+        if changed.toolchain == new { return text.clone() }
+    }
+    fail Stopped { code: "version-not-found", about: path.clone() }
+}
+
+/// `package.blood` with the packages of the plan at their planned tag or commit. `lock` gives the
+/// hash where the manifest states one; without a lock file the hash is left empty.
+pub fn with_packages(path: str, source: str, plan: Plan, lock: [blood_scanner.LockEntry]) -> str fails { Stopped } {
+    let text = source.clone()
+    for p in plan.packages {
+        let m = read_manifest(path, text)?
+        for i in 0..m.deps.len() {
+            let d = m.deps[i]
+            if d.name != p.name { continue }
+            if !(d.source is .Git) || blood_scanner.plain_url(d.url) != p.source { fail Stopped { code: "other-source", about: p.name.clone() } }
+            let new = match d.ref_kind { "tag" => p.tag.clone(), "rev" => p.commit.clone(), _ => d.ref_value.clone() }
+            if new.is_empty() { fail Stopped { code: "no-tag", about: p.name.clone() } }
+            if new == d.ref_value { continue }
+            let .Some(moved) = only_change(path, text, candidates(text, d.ref_kind, d.ref_value, new), i + 1) else { fail Stopped { code: "version-not-found", about: path.clone() } }
+            text = moved
+            if d.hash.is_empty() { continue }
+            let hash = ""
+            for e in lock { if e.name == p.name { hash = e.hash.clone() } }
+            if hash == d.hash { continue }
+            if !hash.is_empty() && !is_hash(hash) { fail Stopped { code: "unreadable", about: "the hash of ${p.name}" } }
+            let .Some(hashed) = only_change(path, text, candidates(text, "hash", d.hash, hash), i + 1) else { fail Stopped { code: "version-not-found", about: path.clone() } }
+            text = hashed
+        }
+    }
+    text
+}
+
+/// The hash goes between quotes in the manifest, so nothing else may be in it.
+priv fn is_hash(hash: str) -> bool { hash.len() == 71 && hash.starts_with("blake3:") && all_of(hash[7..], 64, 64, "0123456789abcdef") }
+
+pub fn read_manifest(path: str, source: str) -> blood_scanner.Manifest fails { Stopped } {
+    try { blood_scanner.read_manifest(path, source)? } catch { _ => fail Stopped { code: "unreadable", about: path.clone() } }
+}
+
+pub fn read_workspace(path: str, source: str) -> blood_scanner.Workspace fails { Stopped } {
+    try { blood_scanner.read_workspace(source)? } catch { _ => fail Stopped { code: "unreadable", about: path.clone() } }
+}
+
+pub fn read_lock(path: str, source: str) -> Vec<blood_scanner.LockEntry> fails { Stopped } {
+    if source.is_empty() { return [] }
+    try { blood_scanner.read_lock(source)? } catch { _ => fail Stopped { code: "unreadable", about: path.clone() } }
+}
+
+const OFFICIAL: str = "github.com/anomalyco/blood"
+
+pub struct Moved { pub name: str, pub from: str, pub to: str }
+
+/// Compares two lock files with the plan. Gives back what moved without being in the plan.
+pub fn check_lock(before: [blood_scanner.LockEntry], after: [blood_scanner.LockEntry], plan: Plan, blood: str, direct: [str]) -> Vec<Moved> fails { Stopped } {
+    let moved: Vec<Moved> = []
+    for e in after {
+        let source = blood_scanner.plain_url(e.url)
+        let planned = false
+        for p in plan.packages {
+            if p.name != e.name { continue }
+            planned = true
+            if source != p.source { fail Stopped { code: "other-source", about: e.name.clone() } }
+            if e.commit != p.commit { fail Stopped { code: "other-version", about: e.name.clone() } }
+        }
+        if !planned && e.url.is_empty() { continue }
+        if !planned && source == OFFICIAL && e.at.starts_with("refs/tags/v") {
+            if e.at != "refs/tags/v$blood" { fail Stopped { code: "other-version", about: e.name.clone() } }
+            continue
+        }
+        let (had, same_path) = ("", true)
+        for old in before {
+            if old.name != e.name || old.url.is_empty() { continue }
+            if blood_scanner.plain_url(old.url) != source { fail Stopped { code: "other-source", about: e.name.clone() } }
+            had = old.commit.clone()
+            same_path = old.path == e.path
+        }
+        let named = one_of(direct, e.name)
+        // No change moves a package to another folder of its repository.
+        if !same_path && (planned || named || had == e.commit) { fail Stopped { code: "other-source", about: e.name.clone() } }
+        if planned || had == e.commit && same_path { continue }
+        if named { fail Stopped { code: "other-version", about: e.name.clone() } }
+        moved.push(Moved { name: e.name.clone(), from: had, to: e.commit.clone() })
+    }
+    for p in plan.packages {
+        let found = false
+        for e in after { if e.name == p.name { found = true } }
+        if !found { fail Stopped { code: "not-used", about: p.name.clone() } }
+    }
+    moved
+}

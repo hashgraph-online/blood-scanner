@@ -1,0 +1,142 @@
+/// Saves a checked change as one commit on a branch of its own. Nothing of the project is run
+/// here: the files at the base commit are read through Git, and GitHub makes and signs the commit.
+namespace blood_fixes
+
+pub const BRANCH: str = "hol-guard/blood-fix"
+const SAVE_LIMIT_NS: u64 = 120_000_000_000
+const ZERO: str = "0000000000000000000000000000000000000000"
+const LOOK: str = "query($$owner:String!,$$name:String!){repository(owner:$$owner,name:$$name){id defaultBranchRef{name target{oid}} ref(qualifiedName:\"refs/heads/hol-guard/blood-fix\"){target{oid}}}}"
+/// Only for a branch that exists: GitHub answers a comparison with a missing branch with an error.
+const COMPARE: str = "query($$owner:String!,$$name:String!){repository(owner:$$owner,name:$$name){defaultBranchRef{compare(headRef:\"refs/heads/hol-guard/blood-fix\"){aheadBy commits(first:2){nodes{oid author{name} signature{isValid wasSignedByGitHub}}}}} ref(qualifiedName:\"refs/heads/hol-guard/blood-fix\"){target{oid}}}}"
+const CREATE: str = "mutation($$i:CreateRefInput!){createRef(input:$$i){ref{name}}}"
+const COMMIT: str = "mutation($$i:CreateCommitOnBranchInput!){createCommitOnBranch(input:$$i){commit{oid}}}"
+const MOVE: str = "mutation($$i:UpdateRefsInput!){updateRefs(input:$$i){clientMutationId}}"
+
+/// The plain files of a commit: paths of files that are neither links nor other repositories.
+pub fn plain_paths(listing: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for row in names_in(listing) {
+        let parts = row.split("\t")
+        if parts.len() != 2 || !(parts[0].starts_with("100644 blob ") || parts[0].starts_with("100755 blob ")) || !is_plain_path(parts[1]) { continue }
+        out.insert(parts[1].clone())
+    }
+    out
+}
+
+priv fn base_text(dir: str, base: str, path: str) -> str needs { std.sys.Process, std.sys.Env } fails { Stopped } {
+    let .Some(text) = git(dir, ["cat-file", "blob", "$base:$path"]) else { fail Stopped { code: "no-copy", about: "$path is missing in the base commit" } }
+    text
+}
+
+/// Reads the handed over file against the base commit in `dir`.
+pub fn checked_handover(dir: str, base: str, folder: str, plan: Plan, h: Handover) -> Changed needs { std.sys.Process, std.sys.Env } fails { Stopped } {
+    let failed = Stopped { code: "no-copy", about: "the base commit could not be read" }
+    if h.base != base || h.folder != folder { fail Stopped { code: "refused-file", about: "it belongs to another commit or folder" } }
+    let .Some(listing) = git(dir, ["ls-tree", "-r", "-z", base.clone()]) else { fail failed }
+    let paths = plain_paths(listing)
+    let texts = Texts {}
+    for w in workspaces_over(paths, folder) { texts.put(w, base_text(dir, base, w)?) }
+    let l = layout_of(paths, folder, texts)?
+    let wanted = l.manifests.clone()
+    if paths.contains(l.lock) { wanted.push(l.lock.clone()) }
+    for p in wanted { texts.put(p, base_text(dir, base, p)?) }
+    need_lock(paths, l, texts, plan)?
+    check_handover(h, plan, l, paths, texts)?
+}
+
+priv fn refusal(about: str) -> Stopped { Stopped { code: "not-saved", about: about.clone() } }
+
+/// Asks GitHub's GraphQL interface. The question goes through a file, since it can hold whole files.
+priv fn graph(query: str, variables: blood_scanner_list.Json, work: str, what: str) -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stopped } {
+    let body = blood_scanner_list.packed(.Object([("query", word(query)), ("variables", variables.clone())]))
+    try { std.sys.write_text("$work/question.json", body)? } catch { _ => fail refusal("a working file could not be written") }
+    let cmd = std.sys.command("gh")
+    cmd.args = ["api", "graphql", "--input", "$work/question.json"]
+    cmd.cwd = "/"
+    cmd.env = .Some(["GH_TOKEN=${blood_scanner_list.github_token()}", "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_CONFIG_DIR=/nonexistent", "NO_COLOR=1", "PATH=${blood_scanner_list.env_text("PATH")}"])
+    cmd.timeout_ns = SAVE_LIMIT_NS
+    let ran = try { std.sys.Process.run_status(cmd)? } catch { _ => fail refusal("$what, no answer") }
+    let answer = try { std.json.Value.parse(ran.stdout)? } catch { _ => std.json.Value.Null }
+    if ran.timed_out || !(ran.status is .Code { code: 0 }) {
+        let said = ""
+        for e in blood_scanner_list.items_of(blood_scanner_list.value_at(answer, "errors")) ?? [] { if said.is_empty() { said = blood_scanner_list.text_at(e, "message") ?? "" } }
+        fail refusal("$what, ${blood_scanner_list.first_chars(blood_scanner_list.clean_message(said, []), 200)}")
+    }
+    blood_scanner_list.value_at(answer, "data")
+}
+
+pub fn encoded(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    for _ in 0..std.enc.base64_encoded_len(bytes.len(), .Standard) { out.push(0u8) }
+    let _n = std.enc.base64_encode_into(bytes, .Standard, mut out)
+    std.text.from_utf8(out) ?? ""
+}
+
+/// The last commit of our branch: "" without the branch. Fails when it is not this program's own.
+pub fn own_branch(repository: std.json.Value) -> str fails { Stopped } {
+    let there = blood_scanner_list.text_at(blood_scanner_list.value_at(blood_scanner_list.value_at(repository, "ref"), "target"), "oid") ?? ""
+    if there.is_empty() { return "" }
+    let used = Stopped { code: "branch-in-use" }
+    let compared = blood_scanner_list.value_at(blood_scanner_list.value_at(repository, "defaultBranchRef"), "compare")
+    let ahead = blood_scanner_list.number_at(compared, "aheadBy") ?? 99
+    // Merged already, or never written to.
+    if ahead == 0 { return there }
+    let .Some(commits) = blood_scanner_list.items_of(blood_scanner_list.value_at(blood_scanner_list.value_at(compared, "commits"), "nodes")) else { fail used }
+    if ahead != 1 || commits.len() != 1 { fail used }
+    let signature = blood_scanner_list.value_at(commits[0], "signature")
+    let signed = blood_scanner_list.value_at(signature, "isValid").as_bool() == .Some(true) && blood_scanner_list.value_at(signature, "wasSignedByGitHub").as_bool() == .Some(true)
+    let by = blood_scanner_list.text_at(blood_scanner_list.value_at(commits[0], "author"), "name") ?? ""
+    if blood_scanner_list.text_at(commits[0], "oid") != .Some(there.clone()) || !signed || by != "github-actions[bot]" { fail used }
+    there
+}
+
+/// The number of a run and of the attempt, such as `123-1`. Each attempt has a branch of its own.
+pub fn is_run(run: str) -> bool {
+    let parts = run.split("-")
+    parts.len() == 2 && all_of(parts[0], 1, 20, "0123456789") && all_of(parts[1], 1, 6, "0123456789")
+}
+
+pub struct Place { pub repository: str, pub base: str, pub run: str, pub branch: str }
+
+/// Gives the saved commit. Between the two reads somebody can write to the branch; then GitHub refuses the move.
+pub fn save_change(p: Place, c: Changed, title: str, work: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stopped } {
+    let names = p.repository.split("/")
+    if !blood_scanner_list.is_repository(p.repository) || !is_commit(p.base) || !is_run(p.run) { fail refusal("the run does not name its repository") }
+    let which = blood_scanner_list.Json.Object([("owner", word(names[0])), ("name", word(names[1]))])
+    let found = blood_scanner_list.value_at(graph(LOOK, which.clone(), work, "reading the branch")?, "repository")
+    let main = blood_scanner_list.value_at(found, "defaultBranchRef")
+    if blood_scanner_list.text_at(main, "name") != .Some(p.branch.clone()) { fail Stopped { code: "other-branch" } }
+    if blood_scanner_list.text_at(blood_scanner_list.value_at(main, "target"), "oid") != .Some(p.base.clone()) { fail Stopped { code: "base-moved" } }
+    let id = blood_scanner_list.text_at(found, "id") ?? ""
+    let there = blood_scanner_list.value_at(found, "ref") is .Object
+    let last = if there { own_branch(blood_scanner_list.value_at(graph(COMPARE, which, work, "comparing the branch")?, "repository"))? } else { "" }
+    // The new commit is made beside the old one, so that an open pull request never points at half a change.
+    let part = "$BRANCH-run-${p.run}"
+    let _made = graph(CREATE, .Object([("i", .Object([("repositoryId", word(id)), ("name", word("refs/heads/$part")), ("oid", word(p.base))]))]), work, "making the branch")?
+    let additions: Vec<blood_scanner_list.Json> = []
+    for f in c.files { additions.push(.Object([("path", word(f.0)), ("contents", word(encoded(f.1)))])) }
+    let input = blood_scanner_list.Json.Object([
+        ("branch", .Object([("repositoryNameWithOwner", word(p.repository)), ("branchName", word(part))])),
+        ("message", .Object([("headline", word(title))])), ("expectedHeadOid", word(p.base)),
+        ("fileChanges", .Object([("additions", .List(additions))])),
+    ])
+    let gone = blood_scanner_list.Json.Object([("name", word("refs/heads/$part")), ("afterOid", word(ZERO))])
+    let drop = blood_scanner_list.Json.Object([("i", .Object([("repositoryId", word(id)), ("refUpdates", .List([gone.clone()]))]))])
+    let made = try { graph(COMMIT, .Object([("i", input)]), work, "saving the files")? } catch {
+        e => {
+            let _dropped = try graph(MOVE, drop, work, "removing the part")
+            fail e
+        },
+    }
+    let commit = blood_scanner_list.text_at(blood_scanner_list.value_at(blood_scanner_list.value_at(made, "createCommitOnBranch"), "commit"), "oid") ?? ""
+    if !is_commit(commit) { fail refusal("no commit was named") }
+    let moved = blood_scanner_list.Json.Object([("name", word("refs/heads/$BRANCH")), ("beforeOid", word(if last.is_empty() { ZERO } else { last })), ("afterOid", word(commit)), ("force", .Bool(true))])
+    try { let _done = graph(MOVE, .Object([("i", .Object([("repositoryId", word(id)), ("refUpdates", .List([moved, gone]))]))]), work, "moving the branch")? } catch {
+        e => {
+            let _dropped = try graph(MOVE, drop, work, "removing the part")
+            fail e
+        },
+    }
+    commit
+}

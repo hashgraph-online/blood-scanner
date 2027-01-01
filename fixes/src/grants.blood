@@ -1,0 +1,127 @@
+/// Since Blood 0.0.28 every `Grant` names the source of the package it is for. This adds the
+/// source the lock file already has, and changes no access.
+namespace blood_fixes
+
+const NAMED_SINCE: [u64; 3] = [0, 0, 28]
+
+/// Where the `[…]` of `via` ends in every `Grant { … }` without a `source`.
+priv fn unnamed(source: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let (at, depth, grant, via, named) = (0u64, 0u64, 0u64, 0u64, false)
+    while at < source.len() {
+        let b = source.byte(at)
+        if source[at..].starts_with("//") {
+            while at < source.len() && source.byte(at) != 10 { at += 1 }
+            continue
+        }
+        if b == 34 {
+            at += 1
+            while at < source.len() && source.byte(at) != 34 { at += if source.byte(at) == 92 { 2 } else { 1 } }
+            at += 1
+            continue
+        }
+        if is_word(b) {
+            let from = at
+            while at < source.len() && is_word(source.byte(at)) { at += 1 }
+            let word = source[from..at]
+            let next = at
+            while next < source.len() && is_gap(source.byte(next)) { next += 1 }
+            if next >= source.len() { continue }
+            if word == "Grant" && source.byte(next) == '{' { grant = depth + 1; via = 0; named = false }
+            if grant > 0 && depth == grant && source.byte(next) == ':' {
+                if word == "source" { named = true }
+                if word == "via" { via = list_end(source, next + 1) }
+            }
+            continue
+        }
+        if b == '{' { depth += 1 }
+        if b == '}' {
+            if grant > 0 && depth == grant {
+                if !named && via > 0 { out.push(via) }
+                grant = 0
+            }
+            if depth > 0 { depth -= 1 }
+        }
+        at += 1
+    }
+    out
+}
+
+/// The position after the `]` of a list of plain words, or 0.
+priv fn list_end(source: str, from: u64) -> u64 {
+    let at = from
+    while at < source.len() && source.byte(at) != ']' {
+        if source.byte(at) == '/' || source.byte(at) == '{' { return 0 }
+        at += 1
+    }
+    if at < source.len() { at + 1 } else { 0 }
+}
+
+priv fn grants_of(path: str, source: str, is_workspace: bool) -> Vec<str> fails { Stopped } {
+    let out: Vec<str> = []
+    if is_workspace { for g in read_workspace(path, source)?.grants { out.push(grant_line(g)) } } else { for g in read_manifest(path, source)?.grants { out.push(grant_line(g)) } }
+    out
+}
+
+priv fn grant_line(g: blood_scanner.Grant) -> str { "${std.text.join(g.via, "/")} ${std.text.join(g.caps, ",")} ${g.allow_ffi}" }
+
+priv fn source_words(name: str, lock: [blood_scanner.LockEntry]) -> Option<str> {
+    for e in lock {
+        if e.name != name || e.url.is_empty() { continue }
+        if blood_scanner.plain_url(e.url) == OFFICIAL { return .Some(".Blood") }
+        for s in [e.url.clone(), e.path.clone()] { if s.contains("\"") || s.contains("\\") || s.contains("$$") || s.contains("\n") { return .None } }
+        return .Some(if e.path.is_empty() { ".Git { url: \"${e.url}\" }" } else { ".Git { url: \"${e.url}\", path: \"${e.path}\" }" })
+    }
+    .None
+}
+
+/// A manifest whose grants name their sources. It stays as it is for a Blood that does not know
+/// the field, and where the lock file before the change does not name the package.
+pub fn with_sources(path: str, source: str, blood: str, lock: [blood_scanner.LockEntry], is_workspace: bool) -> str fails { Stopped } {
+    let .Some(numbers) = version_numbers(blood) else { return source.clone() }
+    if is_earlier(numbers, NAMED_SINCE) || !source.contains("Grant") { return source.clone() }
+    let text = source.clone()
+    let ends = unnamed(source)
+    let left = ends.len()
+    while left > 0 {
+        left -= 1
+        let end = ends[left]
+        let via = source[..end]
+        let .Some(close) = last_of(via, '"') else { continue }
+        let .Some(open) = last_of(via[..close], '"') else { continue }
+        let .Some(words) = source_words(via[open + 1..close], lock) else { continue }
+        text = "${text[..end]}, source: $words${text[end..]}"
+    }
+    if text == source { return text }
+    let (was, now) = (grants_of(path, source, is_workspace)?, grants_of(path, text, is_workspace)?)
+    if was.len() != now.len() { return source.clone() }
+    for i in 0..was.len() { if was[i] != now[i] { return source.clone() } }
+    text
+}
+
+priv fn last_of(text: str, b: u8) -> Option<u64> {
+    let at = text.len()
+    while at > 0 { at -= 1; if text.byte(at) == b { return .Some(at) } }
+    .None
+}
+
+/// The access in Blood's refusal of a package that wants more than it is granted.
+pub fn refused_access(said: str) -> Option<str> {
+    for (word, native) in [("CapEscalation: ", false), ("FfiEscalation through ", true)] {
+        let .Ok(at) = (try said.find(word)) else { continue }
+        let rest = said[at + word.len()..]
+        let .Ok(middle) = (try rest.find(" in ")) else { continue }
+        let name = rest[middle + 4..]
+        let end = 0u64
+        while end < name.len() && (is_word(name.byte(end)) || name.byte(end) == '.') { end += 1 }
+        if end == 0 { continue }
+        return .Some(if native { "${name[..end]} uses native code (allow_ffi)" } else { "${name[..end]} uses ${rest[..middle]}" })
+    }
+    // The same refusal while the lock file is written: `name` exceeds its package.blood edge: capability Word beyond its root Grant
+    let .Ok(at) = (try said.find("` exceeds its package.blood edge: capability ")) else { return .None }
+    let rest = said[at + "` exceeds its package.blood edge: capability ".len()..]
+    let .Ok(end) = (try rest.find(" beyond its root Grant")) else { return .None }
+    let begin = at
+    while begin > 0 && (is_word(said.byte(begin - 1)) || said.byte(begin - 1) == '.') { begin -= 1 }
+    if begin == at { .None } else { .Some("${said[begin..at]} uses ${rest[..end]}") }
+}

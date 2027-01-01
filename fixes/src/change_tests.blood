@@ -1,0 +1,20 @@
+namespace blood_fixes
+
+test "a link on the way is removed and what it points to stays" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.Fs.make_dir_all("/copy/kept")?
+        std.sys.write_text("/outside/entry.txt", "mine")?
+        std.sys.write_text("/copy/kept/a.txt", "a")?
+        std.sys.write_text("/copy/kept/b.txt", "b")?
+        std.sys.Fs.symlink("/outside", "/copy/alias")?
+        make_room("/copy", "alias/entry.txt")?
+        make_room("/copy", "alias")?
+        make_room("/copy", "kept/a.txt")?
+        make_room("/copy", "not/there.txt")?
+        assert std.sys.Fs.read_text("/outside/entry.txt")? == "mine"
+        assert std.sys.Fs.read_text("/copy/kept/b.txt")? == "b"
+        assert (try std.sys.Fs.stat("/copy/alias")) is .Err(_)
+        assert (try std.sys.Fs.stat("/copy/kept/a.txt")) is .Err(_)
+    }
+}

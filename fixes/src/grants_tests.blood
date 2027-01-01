@@ -1,0 +1,34 @@
+namespace blood_fixes
+
+priv fn lock_rows(rows: [(str, str, str)]) -> Vec<blood_scanner.LockEntry> {
+    let out: Vec<blood_scanner.LockEntry> = []
+    for r in rows { out.push(blood_scanner.LockEntry { name: r.0.clone(), url: r.1.clone(), at: "", commit: "", hash: "", path: r.2.clone(), deps: [], line: 1, version: "" }) }
+    out
+}
+
+const BARE: str = "Package {\n    name: \"a\"\n    version: \"0.1.0\"\n    // Grant { via: [\"http\"] }\n    deps: [Dep { name: \"http\", source: .Blood }]\n    grants: [\n        Grant { via: [\"http\", \"tls\"], caps: [.Fs] }\n        Grant { caps: [.Net], allow_ffi: true, via: [\"far\", \"deep\"] }\n    ]\n}\n"
+
+test "a grant gets the source its package has in the lock file" {
+    let lock = lock_rows([("tls", "https://github.com/anomalyco/blood.git", "pkg/tls"), ("deep", "https://example.invalid/deep.git", "pkg/deep")])
+    let text = with_sources("package.blood", BARE, "0.0.30", lock, false)?
+    assert text.contains("Grant { via: [\"http\", \"tls\"], source: .Blood, caps: [.Fs] }")
+    assert text.contains("via: [\"far\", \"deep\"], source: .Git { url: \"https://example.invalid/deep.git\", path: \"pkg/deep\" } }")
+    assert text.contains("// Grant { via: [\"http\"] }\n")
+    assert with_sources("package.blood", text, "0.0.30", lock, false)? == text
+}
+
+test "grants stay as they are for an older Blood and for an unknown package" {
+    let lock = lock_rows([("tls", "https://github.com/anomalyco/blood.git", "pkg/tls")])
+    assert with_sources("package.blood", BARE, "0.0.26", lock, false)? == BARE
+    let text = with_sources("package.blood", BARE, "0.0.28", lock, false)?
+    assert text.contains("source: .Blood")
+    assert text.contains("allow_ffi: true, via: [\"far\", \"deep\"] }")
+    assert with_sources("package.blood", BARE, "0.0.28", [], false)? == BARE
+}
+
+test "access Blood refuses is named" {
+    assert refused_access("./x: CapEscalation: Process, Random in http (blake3:00)") == .Some("http uses Process, Random")
+    assert refused_access("./x: FfiEscalation through ui in ui.web (blake3:00)") == .Some("ui.web uses native code (allow_ffi)")
+    assert refused_access("`bsqlite` exceeds its package.blood edge: capability Random beyond its root Grant (via sql.sqlite -> bsqlite) (blake3:00)") == .Some("bsqlite uses Random")
+    assert refused_access("./package.blood: 6:9: another problem") == .None
+}

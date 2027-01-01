@@ -1,0 +1,160 @@
+/// Runs the project's own tests, once after the change and, only when they fail, once before it.
+/// These are the only steps that run code of the project.
+namespace blood_fixes
+
+const MAX_NAMES: u64 = 20
+const MAX_COMPARED: u64 = 20_000
+const MAX_NAME: u64 = 200
+const MAX_TEST_OUTPUT: u64 = 67_108_864
+
+/// Starts the tests as a group of their own, so that a program they leave behind ends with them.
+const RUNNER: str = "set -m; out=\"$$1\"; limit=\"$$2\"; shift 2; \"$$@\" >\"$$out\" 2>/dev/null </dev/null & p=$$!; ( sleep \"$$limit\"; : >\"$$out.late\"; kill -KILL -- \"-$$p\" ) >/dev/null 2>&1 & w=$$!; wait \"$$p\"; c=$$?; kill -KILL -- \"-$$w\" \"-$$p\" 2>/dev/null; exit $$c"
+
+pub struct Tested {
+    /// `passed`, `failed`, `none` or `late`.
+    pub state: str,
+    /// Names of the tests that failed, or what Blood said when none could start. All of them, to compare two runs.
+    pub names: Vec<str> = [],
+    /// Why Blood refused the test at the same place in `names`, or "". It can hold paths that differ in each run.
+    pub why: Vec<str> = [],
+    /// What was said at the same place in `names`, in full. Shortened names of two tests can be equal.
+    pub keys: Vec<str> = [],
+    /// True when there were more failures than are kept.
+    pub cut: bool = false,
+}
+
+pub struct Proof {
+    /// `passed`, `no-tests`, `failed-before-too`, `failed-now` or `late`.
+    pub verdict: str,
+    pub names: Vec<str> = [],
+}
+
+/// The owner's command as a program and its words. No shell reads it, so quotes and `&&` mean nothing in it.
+pub fn command_words(command: str) -> Vec<str> { [w.clone() for w in command.split(" ") if !w.is_empty()] }
+
+/// A change may be saved with these results. `blood check` has passed in all of them.
+pub fn is_enough(verdict: str) -> bool { verdict == "passed" || verdict == "no-tests" || verdict == "failed-before-too" }
+
+/// Reads the answer of `blood --json test`. Only names of tests and short messages are kept.
+pub fn read_tested(answer: str, code: u8, own: [str]) -> Tested {
+    let doc = try { std.json.Value.parse(answer)? } catch { _ => std.json.Value.Null }
+    let .Some(choices) = blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "choices")) else {
+        let out = Tested { state: "failed" }
+        for d in blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "diagnostics")) ?? [] { add_failure(mut out, d.as_str() ?? "", "", own) }
+        if out.names.is_empty() { add_failure(mut out, blood_scanner_list.text_at(doc, "error") ?? "", "", own) }
+        return out
+    }
+    let out = Tested { state: if choices.is_empty() { "none" } else { "passed" } }
+    for c in choices {
+        if blood_scanner_list.text_at(blood_scanner_list.value_at(c, "observation"), "stop") == .Some("Complete") { continue }
+        out.state = "failed"
+        add_failure(mut out, blood_scanner_list.text_at(c, "name") ?? "", "", own)
+    }
+    // Blood also refuses a project without tests, and says so here.
+    let reasons = blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "refusals")) ?? []
+    if choices.is_empty() && reasons.len() == 1 && blood_scanner_list.text_at(reasons[0], "why") == .Some("no matching tests") { return out }
+    for r in reasons {
+        let why = blood_scanner_list.text_at(r, "why") ?? ""
+        let name = blood_scanner_list.text_at(r, "name") ?? ""
+        if name.is_empty() { add_failure(mut out, why, "", own) } else { add_failure(mut out, name, why, own) }
+    }
+    if code != 0 || !reasons.is_empty() { out.state = "failed" }
+    out
+}
+
+priv fn add_failure(mut to: Tested, raw: str, why: str, own: [str]) {
+    let name = blood_scanner_list.clean_message(raw, own)
+    if name.is_empty() { return }
+    if to.names.len() >= MAX_COMPARED { to.cut = true; return }
+    to.names.push(name)
+    to.keys.push(blood_scanner_list.without_folders(raw, own))
+    to.why.push(blood_scanner_list.clean_message(why, own))
+}
+
+pub fn add_name(mut names: Vec<str>, raw: str, own: [str]) {
+    let said = blood_scanner_list.first_chars(blood_scanner_list.clean_message(raw, own), MAX_NAME)
+    if !said.is_empty() && names.len() < MAX_NAMES && !names.contains(said) { names.push(said) }
+}
+
+/// `command` is the owner's own test command, or "" for `blood test`.
+pub fn run_tests(binary: str, dir: str, work: str, command: str, seconds: u64) -> Tested needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let out = "$work/tests.out"
+    for old in [out.clone(), "$out.late"] { let _gone = try std.sys.Fs.remove(old) }
+    let folder = blood_scanner.dir_name(binary)
+    let env: Vec<str> = ["PATH=$folder:${blood_scanner_list.env_text("PATH")}", "HOME=$work/home", "TMPDIR=$work/tmp", "XDG_CACHE_HOME=$work/home/objects", "BLOOD_PKG_CACHE=$work/home/cache",
+        "LC_ALL=C.UTF-8", "CI=true", "BLOOD_TOOLCHAIN=local", "BLOOD_TOOLCHAIN_AUTO=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"]
+    // Without it the linker on a Mac does not find the system's own libraries.
+    if std.sys.Env.var("SDKROOT") is .Some(sdk) { env.push("SDKROOT=$sdk") }
+    let _made = try std.sys.Fs.make_dir_all("$work/tmp")
+    let cmd = std.sys.command("bash")
+    cmd.args = ["--noprofile", "--norc", "-c", RUNNER, "tests", out.clone(), "$seconds"]
+    let words: Vec<str> = if command.trim().is_empty() { [binary.clone(), "--json", "test"] } else { command_words(command) }
+    for w in words { cmd.args.push(w.clone()) }
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(env)
+    cmd.timeout_ns = (seconds + 60) * 1_000_000_000
+    let ran = try { std.sys.Process.run_status(cmd)? } catch { _ => return Tested { state: "late" } }
+    if ran.timed_out || (try std.sys.Fs.exists("$out.late")) is .Ok(true) { return Tested { state: "late" } }
+    let code: u8 = if ran.status is .Code { code: found } { found } else { 255 }
+    if !command.trim().is_empty() { return Tested { state: if code == 0 { "passed" } else { "failed" } } }
+    let size = try { std.sys.Fs.stat(out)?.len } catch { _ => 0u64 }
+    let answer = if size > MAX_TEST_OUTPUT { "" } else { try { std.sys.Fs.read_text(out)? } catch { _ => "" } }
+    read_tested(answer, code, [dir.clone(), work.clone()])
+}
+
+/// What both runs say together. A test that failed before the change is not the change's fault.
+pub fn prove(after: Tested, before: Tested) -> Proof {
+    if after.state == "passed" { return Proof { verdict: "passed" } }
+    if after.state == "none" { return Proof { verdict: "no-tests" } }
+    if after.state == "late" { return Proof { verdict: "late" } }
+    if before.state != "failed" { return Proof { verdict: "failed-now", names: failures(after, Set.new()) } }
+    // Without a name nothing shows that it is the same failure.
+    if after.names.is_empty() && !before.names.is_empty() { return Proof { verdict: "failed-now" } }
+    let known: Set<str> = Set.new()
+    for i in 0..before.names.len() { known.insert(key_at(before, i)) }
+    // With failures left out, nothing shows that all of them are old.
+    let worse = after.cut
+    for i in 0..after.names.len() { if !known.contains(key_at(after, i)) { worse = true } }
+    if worse { Proof { verdict: "failed-now", names: failures(after, known) } } else { Proof { verdict: "failed-before-too", names: failures(after, Set.new()) } }
+}
+
+priv fn key_at(t: Tested, i: u64) -> str { if i < t.keys.len() { t.keys[i].clone() } else { t.names[i].clone() } }
+
+/// The first failures as short text, without the ones in `known`.
+priv fn failures(t: Tested, known: Set<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..t.names.len() {
+        if known.contains(key_at(t, i)) { continue }
+        let why = if i < t.why.len() { t.why[i].clone() } else { "" }
+        add_name(mut out, if why.is_empty() { t.names[i].clone() } else { "${t.names[i]}: $why" }, [])
+    }
+    out
+}
+
+/// Tests the changed copy, and the copy as it was when that fails.
+pub fn prove_change(before: Copy, after: Copy, root: str, c: Changed, work: str, command: str, seconds: u64) -> Proof needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stopped } {
+    let now = run_tests(blood_at(c.new_blood, work)?, inside(after.dir, root), work, command, seconds)
+    if now.state != "failed" { return prove(now, now) }
+    prove(now, run_tests(blood_at(c.old_blood, work)?, inside(before.dir, root), work, command, seconds))
+}
+
+pub fn proof_json(p: Proof) -> blood_scanner_list.Json {
+    .Object([("schema", word("blood-fix-tests.v1")), ("verdict", word(p.verdict)), ("names", words_json(p.names))])
+}
+
+pub fn words_json(words: [str]) -> blood_scanner_list.Json {
+    let out: Vec<blood_scanner_list.Json> = []
+    for w in words { out.push(word(w)) }
+    .List(out)
+}
+
+/// The project's tests can write this file too, so it is read as strictly as anything from outside.
+pub fn read_proof(doc: std.json.Value) -> Proof fails { Stopped } {
+    let failed = Stopped { code: "no-test-result" }
+    if !only_keys(doc, ["schema", "verdict", "names"]) || blood_scanner_list.text_at(doc, "schema") != .Some("blood-fix-tests.v1") { fail failed }
+    let verdict = blood_scanner_list.text_at(doc, "verdict") ?? ""
+    if !is_enough(verdict) && verdict != "failed-now" && verdict != "late" { fail failed }
+    let out = Proof { verdict }
+    for n in blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "names")) ?? [] { add_name(mut out.names, n.as_str() ?? "", []) }
+    out
+}

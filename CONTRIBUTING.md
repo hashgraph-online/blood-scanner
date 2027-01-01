@@ -37,6 +37,8 @@ On macOS with the 27.x SDK, linking can fail. Set `SDKROOT` to an older SDK, `BL
 | `cli/` | The `blood-scanner` command |
 | `online/` | `blood-scanner-online`, the commands that ask a Git host |
 | `list/` | The commands that check and update the Awesome Blood list |
+| `fixes/` | `blood-fixes`, the program that changes versions in a project |
+| `programs/` | The start of `blood-scanner-online` and of the list's commands, because Blood builds a program only from a package that no other one uses |
 | `repo_rules/` | Checks for the workflow files of this repository |
 | `example/` | A small program that uses the library |
 | `docs/` | The rule guide, how often the rules are right, and release notes |
@@ -68,7 +70,7 @@ If the change touches what users see, also run the self-scan:
 
 ```sh
 blood build blood_scanner_cli.main --release -o ./blood-scanner
-blood build blood_scanner_online.main --release -o ./blood-scanner-online
+blood build blood_programs.online.main --release -o ./blood-scanner-online
 ./blood-scanner scan .
 ```
 
@@ -106,7 +108,7 @@ The job never takes a prerelease. To use one, download its two `hol-guard-core` 
 
 ## Releasing
 
-1. In one pull request, raise the version in `package.blood`, `blood-resource.json`, `src/model.blood`, and the `package.blood` and `src/main.blood` files of `cli/`, `online/` and `list/`. Write `docs/releases/vX.Y.Z.md`.
+1. In one pull request, raise the version in `package.blood`, `blood-resource.json`, `src/model.blood`, and the `package.blood` and `src/main.blood` files of `cli/`, `online/`, `list/` and `fixes/`, and `programs/package.blood`. Write `docs/releases/vX.Y.Z.md`.
 2. Merge it. [`release.yml`](.github/workflows/release.yml) builds and publishes the files, tries the Action, makes it the latest release and pins it in the README and the workflow template.
 
 Do not change the pin in the examples or `scanner-release.json` by hand. If a job fails, fix the cause and re-run the failed jobs.

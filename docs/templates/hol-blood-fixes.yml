@@ -36,7 +36,7 @@ jobs:
       reason: ${{ steps.fix.outputs.reason }}
     steps:
       - id: fix
-        uses: hashgraph-online/blood-scanner/fixes@0000000000000000000000000000000000000000 # action-v0.21.0
+        uses: hashgraph-online/blood-scanner/fixes@157bd46e01f85fc4b200f6770858afaaf4d26784 # action-v0.21.0
         with:
           part: plan
           plan: ${{ inputs.plan }}
@@ -58,7 +58,7 @@ jobs:
         with:
           persist-credentials: false
       - id: fix
-        uses: hashgraph-online/blood-scanner/fixes@0000000000000000000000000000000000000000 # action-v0.21.0
+        uses: hashgraph-online/blood-scanner/fixes@157bd46e01f85fc4b200f6770858afaaf4d26784 # action-v0.21.0
         with:
           part: change
           plan: ${{ needs.plan.outputs.plan }}
@@ -83,7 +83,7 @@ jobs:
         with:
           persist-credentials: false
       - id: fix
-        uses: hashgraph-online/blood-scanner/fixes@0000000000000000000000000000000000000000 # action-v0.21.0
+        uses: hashgraph-online/blood-scanner/fixes@157bd46e01f85fc4b200f6770858afaaf4d26784 # action-v0.21.0
         with:
           part: save
           plan: ${{ needs.plan.outputs.plan }}
@@ -107,7 +107,7 @@ jobs:
         with:
           persist-credentials: false
       - id: fix
-        uses: hashgraph-online/blood-scanner/fixes@0000000000000000000000000000000000000000 # action-v0.21.0
+        uses: hashgraph-online/blood-scanner/fixes@157bd46e01f85fc4b200f6770858afaaf4d26784 # action-v0.21.0
         with:
           part: try
           folder: ${{ env.PROJECT_FOLDER }}
@@ -121,7 +121,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: hashgraph-online/blood-scanner/fixes@0000000000000000000000000000000000000000 # action-v0.21.0
+      - uses: hashgraph-online/blood-scanner/fixes@157bd46e01f85fc4b200f6770858afaaf4d26784 # action-v0.21.0
         with:
           part: report
           plan: ${{ needs.plan.outputs.plan }}

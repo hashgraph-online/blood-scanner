@@ -259,9 +259,9 @@ jobs:
     name: Make the Action the latest release
     needs: [version, try]
     runs-on: ubuntu-24.04
+    environment: automation
     permissions:
       contents: write
-      pull-requests: write
     env:
       BRANCH: automation/action-${{ needs.version.outputs.version }}
       GH_TOKEN: ${{ github.token }}
@@ -302,9 +302,19 @@ jobs:
           sed -i -E "s#(blood-scanner@v|release download v|--branch v)[0-9]+\.[0-9]+\.[0-9]+#\1$VERSION#" README.md
           grep -qF "$PIN" README.md && grep -qF "$PIN" docs/templates/blood-scan.yml
 
+      - name: Sign in as the release app
+        id: app
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.HOL_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOL_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       # A run that stopped halfway leaves its branch behind. Start it again from main.
       - name: Commit the examples to a branch
         env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           QUERY: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }"
         run: |
           set -euo pipefail
@@ -319,6 +329,7 @@ jobs:
       # The files it changes have no owner in .github/CODEOWNERS, so it needs no approval.
       - name: Merge them
         env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail

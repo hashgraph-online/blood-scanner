@@ -11,10 +11,9 @@ jobs:
   review:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    environment: automation
     permissions:
-      actions: write
-      contents: write
-      pull-requests: write
+      contents: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -46,10 +45,20 @@ jobs:
           jq -r '.[] | .affected+"|"+.fixed' blood-advisories.json >> "$RUNNER_TEMP/ranges"
           echo '"' >> "$RUNNER_TEMP/ranges"
           cp "$RUNNER_TEMP/ranges" src/advisory_ranges.blood
-      - name: Propose the list and run checks
+      - name: Sign in as the release app
+        id: app
+        if: steps.notices.outputs.changed == 'true'
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.HOL_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOL_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Propose the list
         if: steps.notices.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
           BASE: ${{ github.event.repository.default_branch }}
         run: |
@@ -64,4 +73,3 @@ jobs:
             [ "$old" = "$(git hash-object "$file")" ] || gh api -X PUT "repos/$GH_REPO/contents/$file" -f branch="$branch" -f message="$title" -f sha="$old" -f content="$(base64 -w0 "$file")" >/dev/null
           done
           gh pr view "$branch" >/dev/null 2>&1 || gh pr create --base "$BASE" --head "$branch" --title "$title" --body 'Updates the affected versions and fixes from the [published notices](https://github.com/anomalyco/blood/security/advisories).'
-          gh workflow run ci.yml --ref "$branch"

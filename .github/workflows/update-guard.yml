@@ -95,14 +95,11 @@ jobs:
     if: needs.try.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      actions: write
-      contents: write
-      pull-requests: write
+    environment: automation
+    permissions: {}
     env:
       BRANCH: automation/guard-${{ needs.try.outputs.version }}
       GH_REPO: ${{ github.repository }}
-      GH_TOKEN: ${{ github.token }}
       TITLE: "feat: use HOL Guard ${{ needs.try.outputs.version }}"
       VERSION: ${{ needs.try.outputs.version }}
     steps:
@@ -111,9 +108,19 @@ jobs:
         with:
           name: changes
 
+      - name: Sign in as the release app
+        id: app
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.HOL_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOL_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       # A run that stopped halfway leaves its branch behind. Start it again from main.
       - name: Commit them to a branch
         env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           QUERY: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }"
         run: |
           set -euo pipefail
@@ -127,13 +134,12 @@ jobs:
             '{query: $query, variables: {input: {branch: {repositoryNameWithOwner: $repo, branchName: $branch}, expectedHeadOid: $head, message: {headline: $title}, fileChanges: {additions: .}}}}' |
             gh api graphql --input - --jq '.data.createCommitOnBranch.commit.oid | strings'
 
-      # A pull request opened with this token starts no workflow, so the checks are asked for.
       - name: Open the pull request
         env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           scanner=$(sed -n 's/^    version: "\([^"]*\)"$/\1/p' new/package.blood)
           notes="https://github.com/$GUARD/releases/tag/v$VERSION"
           gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "The Action checks agent files with [HOL Guard $VERSION]($notes). [This run]($RUN) verified the digests and attestations of both files; the checks here run it on a skill. Merging this releases blood-scanner $scanner, so add anything else that changed to \`docs/releases/v$scanner.md\` first."
-          gh workflow run ci.yml --ref "$BRANCH"

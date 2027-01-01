@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The jobs that follow new Blood and HOL Guard versions ask for it, since their pull requests start nothing.
   workflow_dispatch:
 
 permissions:

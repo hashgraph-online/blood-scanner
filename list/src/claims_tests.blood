@@ -15,7 +15,7 @@ layer FakeMerges(how: str): std.sys.Process {
         let bad = std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "gh: Not Found (HTTP 404)" }
         if cmd.program == "curl" {
             // The claim status of the one project here.
-            if has(how, "silent") || cmd.args[cmd.args.len() - 1] != "https://hol.org/api/claims/status?catalog=blood&repository=Example/Alpha" { return bad }
+            if has(how, "silent") || cmd.args[cmd.args.len() - 1] != "https://hol.org/api/v1/blood/claim-status?repository=Example/Alpha" { return bad }
             let claimed = if has(how, "claimed") { "true" } else if has(how, "unclear") { "null" } else { "false" }
             return std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: status_json("Example/Alpha", claimed, "\"/registry/blood-lang/alpha\""), stderr: "" }
         }

@@ -125,7 +125,7 @@ The report names private file reads and full environment snapshots that may reac
 
 The scanner lists editor tasks, hooks, skills, plugins, instructions and tool server settings. The Action checks those files and literal shell commands with [HOL Guard](https://github.com/hashgraph-online/hol-guard). It verifies the runtime against [the pinned hashes](hol-guard-release.json) on Linux x86-64, Linux arm64 and macOS arm64. The additional skill and plugin scan is available on Linux x86-64 and macOS arm64.
 
-The Action downloads a runtime wheel for the runner. For the extra skill and plugin check it uses Guard Core. It downloads one published file, about 120 MB on Linux and 100 MB on macOS, and checks it against the pinned digest. The HOL Guard version there is 3.64.0a49, an alpha preview. A project without agent files or literal shell commands skips both downloads by default.
+The Action downloads a runtime wheel for the runner. For the extra skill and plugin check it uses Guard Core. It downloads one published file, about 120 MB on Linux and 100 MB on macOS, and checks it against the pinned digest. The HOL Guard version there is 3.64.0a80, an alpha preview. A project without agent files or literal shell commands skips both downloads by default.
 
 Guard receives command text as data. It runs locally with an empty environment and a separate working directory. The report gives its version and coverage. At most 200 literal commands are checked per project. Computed commands can be missed. Guard findings never change the score, gate or job outcome. Set `agent_check: off` to skip Guard.
 

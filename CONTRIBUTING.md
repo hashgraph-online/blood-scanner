@@ -13,10 +13,10 @@ By taking part you agree to the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Development setup
 
-Blood is still early, so the scanner is built and tested with one exact version: `0.0.28`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.28), then check that the download matches the signed release record:
+Blood is still early, so the scanner is built and tested with one exact version: `0.0.30`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.30), then check that the download matches the signed release record:
 
 ```sh
-gh release verify-asset v0.0.28 <downloaded-file> --repo anomalyco/blood
+gh release verify-asset v0.0.30 <downloaded-file> --repo anomalyco/blood
 ```
 
 Fork the repository, make a branch from `main`, then:

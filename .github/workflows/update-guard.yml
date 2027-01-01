@@ -56,7 +56,7 @@ jobs:
           gh api "repos/$GUARD/releases/latest" > "$RUNNER_TEMP/latest.json"
           new=$("$RUNNER_TEMP/guard-pin" "$RUNNER_TEMP/latest.json")
           if [ -z "$new" ]; then echo "No newer stable version with all required files"; exit 0; fi
-          seen=$(gh pr list --repo "$GITHUB_REPOSITORY" --state "$STATE" --head "automation/guard-$new" --json number --jq length)
+          seen=$(gh pr list --repo "$GITHUB_REPOSITORY" --state "$STATE" --app hol-guard-release --head "automation/guard-$new" --json number --jq length)
           if [ "$seen" != 0 ]; then echo "HOL Guard $new already has a pull request"; exit 0; fi
           echo "version=$new" >> "$GITHUB_OUTPUT"
 
@@ -95,14 +95,12 @@ jobs:
     if: needs.try.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    environment: automation
     permissions:
-      actions: write
-      contents: write
-      pull-requests: write
+      id-token: write
     env:
       BRANCH: automation/guard-${{ needs.try.outputs.version }}
       GH_REPO: ${{ github.repository }}
-      GH_TOKEN: ${{ github.token }}
       TITLE: "feat: use HOL Guard ${{ needs.try.outputs.version }}"
       VERSION: ${{ needs.try.outputs.version }}
     steps:
@@ -111,9 +109,18 @@ jobs:
         with:
           name: changes
 
+      - name: Sign in as the release app
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.HOL_RELEASE_APP_CLIENT_ID }}
+          permission-contents: write
+          permission-pull-requests: write
+
       # A run that stopped halfway leaves its branch behind. Start it again from main.
       - name: Commit them to a branch
         env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           QUERY: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }"
         run: |
           set -euo pipefail
@@ -127,13 +134,12 @@ jobs:
             '{query: $query, variables: {input: {branch: {repositoryNameWithOwner: $repo, branchName: $branch}, expectedHeadOid: $head, message: {headline: $title}, fileChanges: {additions: .}}}}' |
             gh api graphql --input - --jq '.data.createCommitOnBranch.commit.oid | strings'
 
-      # A pull request opened with this token starts no workflow, so the checks are asked for.
       - name: Open the pull request
         env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           scanner=$(sed -n 's/^    version: "\([^"]*\)"$/\1/p' new/package.blood)
           notes="https://github.com/$GUARD/releases/tag/v$VERSION"
           gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "The Action checks agent files with [HOL Guard $VERSION]($notes). [This run]($RUN) verified the digests and attestations of both files; the checks here run it on a skill. Merging this releases blood-scanner $scanner, so add anything else that changed to \`docs/releases/v$scanner.md\` first."
-          gh workflow run ci.yml --ref "$BRANCH"

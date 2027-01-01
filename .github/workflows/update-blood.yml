@@ -39,7 +39,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      # A version that already had its pull request, open or closed, is not offered again.
+      # A version that already had its pull request from the release app, open or closed, is not offered again.
       - name: Look for a newer release
         id: newest
         env:
@@ -50,7 +50,7 @@ jobs:
           old=$(sed -n -E 's/^ *toolchain: "([0-9.]+)"$/\1/p' workspace.blood)
           echo "pinned $old, newest ${new:?}"
           if [ "$new" = "$old" ] || [ "$(printf '%s\n' "$old" "$new" | sort -V | tail -n 1)" = "$old" ]; then exit 0; fi
-          seen=$(gh pr list --repo "$GITHUB_REPOSITORY" --state all --head "automation/blood-$new" --json number --jq length)
+          seen=$(gh pr list --repo "$GITHUB_REPOSITORY" --state all --app hol-guard-release --head "automation/blood-$new" --json number --jq length)
           if [ "$seen" != 0 ]; then echo "Blood $new already has a pull request"; exit 0; fi
           echo "OLD=$old" >> "$GITHUB_ENV"
           echo "version=$new" >> "$GITHUB_OUTPUT"
@@ -121,14 +121,12 @@ jobs:
     if: needs.try.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    environment: automation
     permissions:
-      actions: write
-      contents: write
-      pull-requests: write
+      id-token: write
     env:
       BRANCH: automation/blood-${{ needs.try.outputs.version }}
       GH_REPO: ${{ github.repository }}
-      GH_TOKEN: ${{ github.token }}
       TITLE: "chore: use Blood ${{ needs.try.outputs.version }}"
       VERSION: ${{ needs.try.outputs.version }}
     steps:
@@ -137,7 +135,17 @@ jobs:
         with:
           name: changes
 
+      - name: Sign in as the release app
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.HOL_RELEASE_APP_CLIENT_ID }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Commit them to a branch
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           set -euo pipefail
           mkdir new
@@ -151,9 +159,9 @@ jobs:
               gh api -X PUT "repos/$GH_REPO/contents/$file" --input - --jq .commit.sha
           done
 
-      # A pull request opened with this token starts no workflow, so the checks are asked for.
       - name: Open the pull request
         env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           TESTS: ${{ needs.try.outputs.tests }}
         run: |
@@ -163,4 +171,3 @@ jobs:
           if [ "$TESTS" != success ]; then draft=(--draft); result="The scanner does not build or pass its tests with it yet: [see the run]($RUN)."; fi
           notes="https://github.com/anomalyco/blood/releases/tag/v$VERSION"
           gh pr create --base main --head "$BRANCH" --title "$TITLE" "${draft[@]}" --body "Moves this repository to [Blood $VERSION]($notes) and measures what its official packages ask for. $result Read the release's changes for anything the scan rules should follow."
-          gh workflow run ci.yml --ref "$BRANCH"

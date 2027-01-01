@@ -312,7 +312,7 @@ jobs:
           git show "refs/tags/action-v$VERSION:scanner-release.json" > scanner-release.json
           sed -i -E "s|hashgraph-online/blood-scanner@[0-9a-f]{40} # action-v[0-9.]+|$PIN|" README.md docs/templates/blood-scan.yml
           sed -i -E "s|hashgraph-online/blood-scanner/fixes@[0-9a-f]{40} # action-v[0-9.]+|${PIN/scanner@/scanner/fixes@}|" docs/templates/hol-blood-fixes.yml
-          sed -i -E "s#(blood-scanner@v|release download v|--branch v)[0-9]+\.[0-9]+\.[0-9]+#\1$VERSION#" README.md
+          sed -i -E "s#(blood-scanner@v|release download v|--branch v)[0-9]+\.[0-9]+\.[0-9]+#\1$VERSION#" README.md docs/repair-a-project.md
           grep -qF "$PIN" README.md && grep -qF "$PIN" docs/templates/blood-scan.yml && grep -qF "${PIN/scanner@/scanner/fixes@}" docs/templates/hol-blood-fixes.yml
 
       # A run that stopped halfway leaves its branch behind. Start it again from main.
@@ -325,9 +325,9 @@ jobs:
           gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$BRANCH" 2>/dev/null || true
           gh api "repos/$GH_REPO/git/refs" -f "ref=refs/heads/$BRANCH" -f "sha=$(git rev-parse HEAD)" --jq .ref
           jq -n --arg query "$QUERY" --arg repo "$GH_REPO" --arg head "$(git rev-parse HEAD)" --arg branch "$BRANCH" --arg title "$TITLE" \
-            --rawfile a scanner-release.json --rawfile b README.md --rawfile c docs/templates/blood-scan.yml --rawfile d docs/templates/hol-blood-fixes.yml \
+            --rawfile a scanner-release.json --rawfile b README.md --rawfile c docs/templates/blood-scan.yml --rawfile d docs/templates/hol-blood-fixes.yml --rawfile e docs/repair-a-project.md \
             '{query: $query, variables: {input: {branch: {repositoryNameWithOwner: $repo, branchName: $branch}, expectedHeadOid: $head, message: {headline: $title},
-              fileChanges: {additions: [{path: "scanner-release.json", contents: ($a | @base64)}, {path: "README.md", contents: ($b | @base64)}, {path: "docs/templates/blood-scan.yml", contents: ($c | @base64)}, {path: "docs/templates/hol-blood-fixes.yml", contents: ($d | @base64)}]}}}}' |
+              fileChanges: {additions: [{path: "scanner-release.json", contents: ($a | @base64)}, {path: "README.md", contents: ($b | @base64)}, {path: "docs/templates/blood-scan.yml", contents: ($c | @base64)}, {path: "docs/templates/hol-blood-fixes.yml", contents: ($d | @base64)}, {path: "docs/repair-a-project.md", contents: ($e | @base64)}]}}}}' |
             gh api graphql --input - --jq '"HEAD_SHA=" + .data.createCommitOnBranch.commit.oid' >> "$GITHUB_ENV"
 
       # The files it changes have no owner in .github/CODEOWNERS, so it needs no approval.

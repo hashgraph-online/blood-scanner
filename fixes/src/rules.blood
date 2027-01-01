@@ -52,36 +52,90 @@ pub fn passed_on(line: str) -> Option<str> {
     .None
 }
 
+/// A line, and the same line with blanks for comments and for the text in strings.
+priv struct Line { text: str, code: str, testing: bool }
+
+priv fn lines_in(text: str) -> Vec<Line> {
+    let code = blood_scanner.split_layers(text).code
+    let out: Vec<Line> = []
+    let at = 0u64
+    let testing = false
+    for line in text.split("\n") {
+        let plain = std.text.from_utf8_lossy(code[at..at + line.len()])
+        at += line.len() + 1
+        if plain.starts_with("test ") { testing = true }
+        out.push(Line { text: line.clone(), code: plain.clone(), testing })
+        if plain.starts_with("}") || plain.starts_with("test ") && std.text.trim(plain).ends_with("}") { testing = false }
+    }
+    out
+}
+
 /// Exported functions of a file that the rule can split.
 pub fn exported_in(text: str) -> Vec<Exported> {
     let out: Vec<Exported> = []
     let space = namespace_in(text)
     let open = false
-    for line in text.lines() {
-        if line.starts_with("@export(") { open = true; continue }
-        if !open || line.starts_with("@") || line.starts_with("//") { continue }
+    for l in lines_in(text) {
+        if l.code.starts_with("@export(") { open = true; continue }
+        if !open || l.code.starts_with("@") || l.text.starts_with("//") { continue }
         open = false
-        if plain_function(line) is .Some(name) { out.push(Exported { space: space.clone(), name }) }
+        if plain_function(l.text) is .Some(name) { out.push(Exported { space: space.clone(), name }) }
     }
     out
 }
 
-/// One line with the calls of `e` led to its inner function. Comments and methods stay as they are.
-priv fn led(line: str, space: str, e: Exported) -> str {
-    let end = try { line.find("//")? } catch { _ => line.len() }
+/// True when `name` is a word of its own at `at`, and not a field or method.
+priv fn stands_alone(code: str, at: u64, name: str) -> bool {
+    let end = at + name.len()
+    (at == 0 || !is_word(code.byte(at - 1)) && code.byte(at - 1) != '.') && (end >= code.len() || !is_word(code.byte(end)))
+}
+
+/// True when something other than the function can have its name in this file, such as a parameter `run`.
+/// A call may then mean that, so the rule leaves the function alone.
+pub fn is_named_twice(text: str, e: Exported) -> bool {
+    if blood_scanner.split_layers(text).malformed { return true }
+    let root = e.space.split(".")[0].clone()
+    let mine = namespace_in(text) == e.space
+    let (declared, spaces) = (0u64, 0u64)
+    for l in lines_in(text) {
+        if l.code.starts_with("namespace ") {
+            spaces += 1
+            // `led` knows one namespace for each file.
+            if spaces > 1 { return true }
+        }
+        if l.testing || l.code.starts_with("namespace ") { continue }
+        for which in 0u64..2 {
+            if which == 0 && !mine { continue }
+            let word = if which == 0 { e.name.clone() } else { root.clone() }
+            let next: u8 = if which == 0 { '(' } else { '.' }
+            let from = 0u64
+            while (try l.code[from..].find(word)) is .Ok(found) {
+                let at = from + found
+                from = at + word.len()
+                if !stands_alone(l.code, at, word) { continue }
+                if from >= l.code.len() || l.code.byte(from) != next { return true }
+                if which == 0 && l.code[..at].ends_with("fn ") { declared += 1 }
+            }
+        }
+    }
+    declared > 1
+}
+
+/// One line with the calls of `e` led to its inner function. Comments, strings and methods stay as they are.
+priv fn led(l: Line, space: str, e: Exported) -> str {
     let out = ""
     let from = 0u64
     let call = "${e.name}("
-    while (try line[from..end].find(call)) is .Ok(found) {
+    while (try l.code[from..].find(call)) is .Ok(found) {
         let at = from + found
-        let head = line[..at]
+        let head = l.code[..at]
         let full = "${e.space}."
-        let mine = if head.ends_with(full) { at == full.len() || !is_word(line.byte(at - full.len() - 1)) && line.byte(at - full.len() - 1) != '.' } else { space == e.space && (at == 0 || !is_word(line.byte(at - 1)) && line.byte(at - 1) != '.') }
-        out.push(line[from..at])
+        let mine = if head.ends_with(full) { stands_alone(l.code, at - full.len(), e.space) } else { space == e.space && stands_alone(l.code, at, e.name) }
+        out.push(l.text[from..at])
         out.push(if mine && !head.ends_with("fn ") { "${e.name}_inner(" } else { call.clone() })
         from = at + call.len()
     }
-    out.push(line[from..])
+    out.push(l.text[from..])
     out
 }
 
@@ -89,12 +143,7 @@ priv fn led(line: str, space: str, e: Exported) -> str {
 pub fn with_calls(text: str, e: Exported) -> str {
     let space = namespace_in(text)
     let out: Vec<str> = []
-    let testing = false
-    for line in text.split("\n") {
-        if line.starts_with("test ") { testing = true }
-        out.push(if testing { line.clone() } else { led(line, space, e) })
-        if line.starts_with("}") || line.starts_with("test ") && line.ends_with("}") { testing = false }
-    }
+    for l in lines_in(text) { out.push(if l.testing { l.text.clone() } else { led(l, space, e) }) }
     std.text.join(out, "\n")
 }
 
@@ -105,8 +154,9 @@ pub fn with_inner(text: str, e: Exported) -> Option<str> {
     let above: Vec<str> = []
     let open = false
     let done = false
-    for line in text.split("\n") {
-        if line.starts_with("@export(") && !done { open = true }
+    for l in lines_in(text) {
+        let line = l.text
+        if l.code.starts_with("@export(") && !done { open = true }
         if !open || done {
             // What is said above the export, such as `@overflow(wrap)`, holds for the body too.
             if line.starts_with("@") && !done { above.push(line.clone()) } else { above = [] }
@@ -150,7 +200,7 @@ pub fn split_exports(files: Vec<(str, str)>) -> Vec<(str, str)> {
         let next: Vec<(str, str)> = []
         let (called, split, taken) = (false, false, false)
         for f in now {
-            if f.1.contains("${e.name}_inner") { taken = true }
+            if f.1.contains("${e.name}_inner") || !is_test_file(f.0) && is_named_twice(f.1, e) { taken = true }
             if is_test_file(f.0) { next.push((f.0.clone(), f.1.clone())); continue }
             let text = with_calls(f.1, e)
             if text != f.1 { called = true }

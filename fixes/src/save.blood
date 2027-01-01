@@ -91,12 +91,18 @@ pub fn own_branch(repository: std.json.Value) -> str fails { Stopped } {
     there
 }
 
+/// The number of a run and of the attempt, such as `123-1`. Each attempt has a branch of its own.
+pub fn is_run(run: str) -> bool {
+    let parts = run.split("-")
+    parts.len() == 2 && all_of(parts[0], 1, 20, "0123456789") && all_of(parts[1], 1, 6, "0123456789")
+}
+
 pub struct Place { pub repository: str, pub base: str, pub run: str, pub branch: str }
 
 /// Gives the saved commit. Between the two reads somebody can write to the branch; then GitHub refuses the move.
 pub fn save_change(p: Place, c: Changed, title: str, work: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stopped } {
     let names = p.repository.split("/")
-    if !blood_scanner_list.is_repository(p.repository) || !is_commit(p.base) || !all_of(p.run, 1, 20, "0123456789") { fail refusal("the run does not name its repository") }
+    if !blood_scanner_list.is_repository(p.repository) || !is_commit(p.base) || !is_run(p.run) { fail refusal("the run does not name its repository") }
     let which = blood_scanner_list.Json.Object([("owner", word(names[0])), ("name", word(names[1]))])
     let found = blood_scanner_list.value_at(graph(LOOK, which.clone(), work, "reading the branch")?, "repository")
     let main = blood_scanner_list.value_at(found, "defaultBranchRef")

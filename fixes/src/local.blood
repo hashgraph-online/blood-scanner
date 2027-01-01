@@ -131,21 +131,37 @@ priv fn show(c: Changed, plan: Plan) needs { std.sys.Stdio } {
     for f in c.files { blood_scanner_list.say("  changes ${f.0}") }
 }
 
-/// Writes the files back, unless the project has changed since it was copied.
-priv fn write_back(c: Copy, before: Copy, changed: Changed) needs { std.sys.Fs } fails { Stopped } {
-    for f in changed.files {
-        let now: Option<str> = try std.sys.Fs.read_text("${c.top}/${f.0}")
-        let then: Option<str> = try std.sys.Fs.read_text("${before.dir}/${f.0}")
-        if now != then { fail Stopped { code: "base-moved", about: f.0.clone() } }
+/// The files of the change as they were copied. Tests can write to the copy, so this is read before they run.
+priv fn copied_texts(before: Copy, changed: Changed) -> Vec<str> needs { std.sys.Fs } fails { Stopped } {
+    let out: Vec<str> = []
+    for f in changed.files { out.push(text_of(before.dir, f.0)?) }
+    out
+}
+
+/// Writes the files back, unless the project has changed since it was copied. `then` holds their
+/// texts at that time. When one cannot be written, the ones before it get their old text again.
+pub fn write_back(top: str, files: [(str, str)], then: [str]) needs { std.sys.Fs } fails { Stopped } {
+    for i in 0..files.len() {
+        let now: Option<str> = try std.sys.Fs.read_text("$top/${files[i].0}")
+        if now != .Some(then[i].clone()) { fail Stopped { code: "base-moved", about: files[i].0.clone() } }
     }
-    for f in changed.files { try { std.sys.write_text("${c.top}/${f.0}", f.1)? } catch { _ => fail Stopped { code: "no-copy", about: "${f.0} could not be written" } } }
+    for i in 0..files.len() {
+        if (try std.sys.write_text("$top/${files[i].0}", files[i].1)) is .Ok(_) { continue }
+        let about = "${files[i].0} could not be written"
+        for n in 0..i + 1 {
+            let now: Option<str> = try std.sys.Fs.read_text("$top/${files[n].0}")
+            if now == .Some(then[n].clone()) { continue }
+            if (try std.sys.write_text("$top/${files[n].0}", then[n])) is .Err(_) { about.push(", and ${files[n].0} could not be put back") }
+        }
+        fail Stopped { code: "no-copy", about }
+    }
 }
 
 pub fn verdict_words(p: Proof) -> str {
     match p.verdict {
         "passed" => "The tests pass.",
         "no-tests" => "The project has no tests. The type check passes.",
-        "failed-before-too" => "Tests that failed before still fail, and no others: ${std.text.join(p.names, ", ")}",
+        "failed-before-too" => if p.names.is_empty() { "The tests failed before the change too, and they did not say which ones. The type check passes." } else { "Tests that failed before still fail, and no others: ${std.text.join(p.names, ", ")}" },
         _ => "",
     }
 }
@@ -176,10 +192,11 @@ pub fn repair_here(words: blood_scanner_list.Options, work: str) -> u8 needs { s
         return 0
     }
     blood_scanner_list.say("The type check passes. Now the tests run, with the project's own code.")
+    let then = copied_texts(before, changed)?
     let proof = prove_change(before, after, l.root, changed, work, words.value("--test") ?? "", minutes_of(words)? * 60)?
     if proof.verdict == "late" { fail Stopped { code: "tests-late" } }
     if !is_enough(proof.verdict) { fail Stopped { code: "tests-failed", about: std.text.join(proof.names, "\n") } }
-    write_back(after, before, changed)?
+    write_back(after.top, changed.files, then)?
     blood_scanner_list.say(verdict_words(proof))
     blood_scanner_list.say("Written. Look at the change with `git diff`, and undo it with `git restore .` if you had committed your own work first.")
     0

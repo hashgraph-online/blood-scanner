@@ -145,3 +145,44 @@ test "a test command is a program and its words" {
     assert command_words("make  test") == ["make", "test"]
     assert command_words(" ").is_empty()
 }
+
+priv fn lock_in(hash: str, path: str) -> str {
+    "Lock {\n    deps: [\n        LockedDep { name: \"leaf\", url: \"https://github.com/o/leaf.git\", ref: \"refs/tags/v1.0.0\", commit: \"$LEAF\", path: \"$path\", hash: \"$hash\", deps: [] },\n    ]\n}\n"
+}
+
+test "a package cannot move to another folder of its repository" {
+    let same = lock_with("https://github.com/o/leaf.git", LEAF)
+    assert handed([("package.blood", NEW_MANIFEST), ("package.lock", same.clone())]) == .None
+    let hash = "blake3:${blood_scanner_list.sha256_text(LEAF)}"
+    assert handed([("package.blood", NEW_MANIFEST), ("package.lock", lock_in(hash, "other"))]) != .None
+}
+
+test "failures are compared in full" {
+    let long = std.text.repeat("a", 300)
+    let before = read_tested("{\"choices\":[],\"refusals\":[{\"name\":\"${long}1\",\"why\":\"x\"}]}", 1, [])
+    let after = read_tested("{\"choices\":[],\"refusals\":[{\"name\":\"${long}2\",\"why\":\"x\"}]}", 1, [])
+    assert before.names == after.names
+    assert prove(after, before).verdict == "failed-now"
+    assert prove(before, before).verdict == "failed-before-too"
+}
+
+test "a list of failures that was cut proves nothing" {
+    let before = Tested { state: "failed", names: ["a"] }
+    assert prove(Tested { state: "failed", names: ["a"], cut: true }, before).verdict == "failed-now"
+}
+
+test "each attempt of a run has its own branch" {
+    assert is_run("123-1") && is_run("123-12")
+    for bad in ["123", "123-", "-1", "1-2-3", "1/2-1", "12a-1"] { assert !is_run(bad) }
+}
+
+priv fn trial(fields: str) -> Option<str> {
+    try { .Some("${read_trial(std.json.Value.parse("{\"id\":0,\"step\":\"check\",\"errors\":1,$fields}")?)?.grants.len()}") } catch { _ => .None }
+}
+
+test "a trial keeps its grants and refuses anything else" {
+    let grant = "Grant { via: [\\\"a\\\", \\\"b\\\"], caps: [.Fs, .Net] }"
+    assert trial("\"state\":\"access\",\"code\":\"caps\",\"messages\":[],\"flags\":[],\"grants\":[\"$grant\"]") == .Some("1")
+    assert trial("\"state\":\"access\",\"code\":\"caps\",\"messages\":[],\"flags\":[],\"grants\":[\"$grant, x\"]") == .None
+    assert trial("\"state\":\"access\",\"code\":\"a b\",\"messages\":[],\"flags\":[],\"grants\":[]") == .None
+}

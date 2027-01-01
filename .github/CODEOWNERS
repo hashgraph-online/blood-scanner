@@ -3,6 +3,7 @@
 
 # The release workflow writes these after it has published and tried a version. No owner: no approval needed.
 /README.md
+/docs/repair-a-project.md
 /docs/templates/blood-scan.yml
 /docs/templates/hol-blood-fixes.yml
 /scanner-release.json

@@ -41,3 +41,19 @@ test "every stop has a sentence of its own" {
         assert !said.starts_with("The change stopped")
     }
 }
+
+test "a change is written only over the files it was made from" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/a", "1")?
+        std.sys.write_text("/p/b", "1")?
+        write_back("/p", [("a", "2"), ("b", "2")], ["1", "1"])?
+        assert std.sys.Fs.read_text("/p/b")? == "2"
+        assert (try write_back("/p", [("a", "3"), ("b", "3")], ["2", "1"])) is .Err(_)
+        assert std.sys.Fs.read_text("/p/a")? == "2"
+    }
+}
+
+test "a test command that names no test is not said to be harmless" {
+    assert verdict_words(Proof { verdict: "failed-before-too" }).contains("did not say which")
+}

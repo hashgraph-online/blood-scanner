@@ -67,8 +67,15 @@ pub fn copy_project(target: str, into: str) -> Copy needs { std.sys.Process, std
         paths.remove(p)
         if is_plain_path(p) { let _gone = try std.sys.Fs.remove("$into/$p") }
     }
+    // Git may have put a link there, and a copy would write through it.
+    for p in names_in(modified) {
+        if paths.contains(p) { try { std.sys.Fs.remove_tree("$into/$p")? } catch { _ => fail failed } }
+    }
     for p in names_in(modified) {
         if !paths.contains(p) { continue }
+        let there = try { std.sys.Fs.stat("$top/$p")? } catch { _ => fail failed }
+        // A repository inside this one is not copied. A folder in place of a link has its own files in the list.
+        if there.kind is .Dir { paths.remove(p); continue }
         // Work that is not committed yet is part of the project on the owner's computer.
         let _made = try std.sys.Fs.make_dir_all("$into/${blood_scanner.dir_name(p)}")
         if blood_scanner_list.alone("cp", ["-P", "$top/$p", "$into/$p"], GIT_LIMIT_NS, [0]) is .None { fail failed }
@@ -82,7 +89,7 @@ pub fn copy_project(target: str, into: str) -> Copy needs { std.sys.Process, std
     Copy { top, folder, dir: into.clone(), paths }
 }
 
-priv fn text_of(dir: str, path: str) -> str needs { std.sys.Fs } fails { Stopped } {
+pub fn text_of(dir: str, path: str) -> str needs { std.sys.Fs } fails { Stopped } {
     let found = try { std.sys.Fs.stat("$dir/$path")? } catch { _ => fail Stopped { code: "no-lock", about: path.clone() } }
     if !(found.kind is .File) { fail Stopped { code: "link", about: path.clone() } }
     if found.len > 2 * MAX_BYTES { fail Stopped { code: "too-large", about: path.clone() } }

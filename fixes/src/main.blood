@@ -2,6 +2,8 @@
 namespace blood_fixes
 
 const TOOL_VERSION: str = "0.21.0"
+/// For all tries of one package together.
+const TRIAL_LIMIT_NS: u64 = 1_200_000_000_000
 const USAGE: str = "usage: blood-fixes [FOLDER] [--blood VERSION] [--package NAME=VERSION]... [--for-others] [--test COMMAND] [--minutes N] [--dry-run]
 
 Without versions it looks for known problems and picks the nearest release without one.
@@ -42,8 +44,9 @@ priv fn works_for_others(c: Copy, changed: Changed, work: str) needs { std.sys.P
     let text = try { std.sys.Fs.read_text("${c.dir}/$path")? } catch { _ => fail Stopped { code: "no-project", about: path } }
     let name = read_manifest(path, text)?.name
     let o = try_saved(blood_at(changed.new_blood, work)?, "file://${c.dir}", "https:file", commit, c.folder, name, work)?
-    if o.state == "works" || o.state == "access" { return }
+    if o.state == "works" { return }
     let about = std.text.join(o.messages, "\n")
+    if o.state == "access" { fail Stopped { code: "needs-access", about } }
     if o.state == "not-tried" { fail Stopped { code: "not-fetched", about } }
     let way = way_on(about)
     fail Stopped { code: "needs-work", about: if way.is_empty() { about } else { "$about\n$way" } }
@@ -51,7 +54,7 @@ priv fn works_for_others(c: Copy, changed: Changed, work: str) needs { std.sys.P
 
 priv fn try_saved(binary: str, source: str, protocol: str, commit: str, folder: str, name: str, work: str) -> blood_scanner_list.TrialOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Stopped } {
     let project = "p${blood_scanner_list.sha256_text("$commit ${blood_scanner_list.now_text()}")[..16]}"
-    try { blood_scanner_list.try_source(binary, source, protocol, commit, folder, name, project, "$work/trial")? } catch { _ => fail Stopped { code: "no-copy", about: "the trial folder could not be used" } }
+    try { blood_scanner_list.try_source(binary, source, protocol, commit, folder, name, project, "$work/trial", std.sys.Clock.now() + TRIAL_LIMIT_NS)? } catch { _ => fail Stopped { code: "no-copy", about: "the trial folder could not be used" } }
 }
 
 /// Values for later steps of the same job. Every value is one line.
@@ -179,7 +182,7 @@ priv fn save_part(words: blood_scanner_list.Options, work: str) -> u8 needs { st
         proof = read_proof(read_tests(work)?)?
         if proof.verdict == "late" { fail Stopped { code: "tests-late" } }
         if !is_enough(proof.verdict) && !plan.draft { fail Stopped { code: "tests-failed", about: std.text.join(proof.names, "\n") } }
-        let place = Place { repository: blood_scanner_list.env_text("GITHUB_REPOSITORY"), base: base.clone(), run: blood_scanner_list.env_text("GITHUB_RUN_ID"), branch: blood_scanner_list.env_text("GITHUB_REF_NAME") }
+        let place = Place { repository: blood_scanner_list.env_text("GITHUB_REPOSITORY"), base: base.clone(), run: "${blood_scanner_list.env_text("GITHUB_RUN_ID")}-${blood_scanner_list.env_text("GITHUB_RUN_ATTEMPT")}", branch: blood_scanner_list.env_text("GITHUB_REF_NAME") }
         commit = save_change(place, changed, title_of(plan, changed), work)?
     } catch { Stopped { code, about } => stop = .Some(Stopped { code, about }) }
     match stop {
@@ -220,7 +223,7 @@ priv fn try_part(words: blood_scanner_list.Options, work: str) -> u8 needs { std
 priv fn report_part(work: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stopped } {
     let plan = given_plan()?
     let o = read_trial(read("$work/trial/trial.json")?)?
-    if is_by_hand(plan) { return if o.state == "works" || o.state == "access" { 0 } else { 1 } }
+    if is_by_hand(plan) { return if o.state == "works" { 0 } else { 1 } }
     let body = trial_body(plan, blood_scanner_list.env_text("BLOOD_FIX_COMMIT"), blood_scanner_list.env_text("BLOOD_FIX_BLOOD"), o)
     blood_scanner_list.say("Sent to hol.org: $body")
     let _answer = ask_hol("trial", body, work)?
@@ -232,13 +235,20 @@ pub fn read_trial(doc: std.json.Value) -> blood_scanner_list.TrialOutcome fails 
     let failed = Stopped { code: "refused-file", about: "the result of the trial" }
     if !only_keys(doc, ["id", "state", "step", "code", "errors", "messages", "flags", "grants"]) { fail failed }
     let o = blood_scanner_list.TrialOutcome { state: blood_scanner_list.text_at(doc, "state") ?? "", step: blood_scanner_list.text_at(doc, "step") ?? "", code: blood_scanner_list.text_at(doc, "code") ?? "", errors: blood_scanner_list.number_at(doc, "errors") ?? 0 }
-    if !one_of(["works", "fails", "access", "not-tried"], o.state) || !one_of(["", "add", "check"], o.step) || !all_of(o.code, 0, 60, "abcdefghijklmnopqrstuvwxyz_-") { fail failed }
+    if !one_of(["works", "fails", "access", "not-tried"], o.state) || !one_of(["", "add", "check"], o.step) || !all_of(o.code, 0, 40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") { fail failed }
     for m in blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "messages")) ?? [] { add_name(mut o.messages, m.as_str() ?? "", []) }
     let words: Vec<str> = []
     for f in blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "flags")) ?? [] { words.push(f.as_str() ?? "") }
     if !words.is_empty() {
         let .Some(flags) = blood_scanner_list.permission_words(std.text.join(words, " ")) else { fail failed }
         o.flags = flags
+    }
+    let grants = blood_scanner_list.items_of(blood_scanner_list.value_at(doc, "grants")) ?? []
+    if grants.len() > 64 { fail failed }
+    for g in grants {
+        let line = g.as_str() ?? ""
+        if !blood_scanner_list.is_grant(line) { fail failed }
+        o.grants.push(line)
     }
     o
 }

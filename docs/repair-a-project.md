@@ -9,7 +9,7 @@ It is a program of its own. It downloads Blood and packages, and it runs your pr
 Get the file for your system from the [releases page](https://github.com/hashgraph-online/blood-scanner/releases). This is the one for macOS:
 
 ```sh
-gh release download --repo hashgraph-online/blood-scanner --pattern blood-scanner-fixes-macos-arm64
+gh release download v0.21.0 --repo hashgraph-online/blood-scanner --pattern blood-scanner-fixes-macos-arm64
 gh attestation verify blood-scanner-fixes-macos-arm64 --repo hashgraph-online/blood-scanner
 install -m 755 blood-scanner-fixes-macos-arm64 ./blood-fixes
 ```
@@ -29,7 +29,7 @@ Then one command looks up the project's locked versions in HOL's list of known p
 | `--test "COMMAND"` | Runs your command in place of `blood test`. It is one program and its words, such as `make test`; for anything longer, name a script |
 | `--minutes N` | Time limit for the tests, 15 by default |
 
-The project has to be in a Git repository and have a `package.lock`. A project that uses no packages needs no lock file, `--for-others` does without it too, and neither adds one. The work happens in a copy of the files that Git tracks. Your folder changes only at the end, and `git diff` shows how.
+The project has to be in a Git repository and have a `package.lock`. A project that uses no packages needs no lock file, `--for-others` does without it too, and neither adds one. The work happens in a copy of the files that Git tracks, with your changes, and of new files that Git does not ignore. Your folder changes only at the end, and `git diff` shows how.
 
 Nothing about the project is sent to HOL. The list of known problems is downloaded whole. Your Git hosts see the packages you fetch, as they do with `blood pkg lock`.
 
@@ -80,4 +80,4 @@ The token that goes with each message is made by GitHub for that one message. It
 
 ## When it stops
 
-It says why in one sentence and changes nothing. If the tests passed before and fail after the change, it names them. If they failed before too, it says so and goes by the type check. If they take longer than the limit, it stops.
+It says why in one sentence and changes nothing. If the tests passed before and fail after the change, it names them. If they failed before too, it says so and goes by the type check. A test command of your own does not say which tests failed, so then it cannot tell old failures from new ones. If they take longer than the limit, it stops.

@@ -78,12 +78,17 @@ pub fn with_packages(path: str, source: str, plan: Plan, lock: [blood_scanner.Lo
             if d.hash.is_empty() { continue }
             let hash = ""
             for e in lock { if e.name == p.name { hash = e.hash.clone() } }
+            if hash == d.hash { continue }
+            if !hash.is_empty() && !is_hash(hash) { fail Stopped { code: "unreadable", about: "the hash of ${p.name}" } }
             let .Some(hashed) = only_change(path, text, candidates(text, "hash", d.hash, hash), i + 1) else { fail Stopped { code: "version-not-found", about: path.clone() } }
             text = hashed
         }
     }
     text
 }
+
+/// The hash goes between quotes in the manifest, so nothing else may be in it.
+priv fn is_hash(hash: str) -> bool { hash.len() == 71 && hash.starts_with("blake3:") && all_of(hash[7..], 64, 64, "0123456789abcdef") }
 
 pub fn read_manifest(path: str, source: str) -> blood_scanner.Manifest fails { Stopped } {
     try { blood_scanner.read_manifest(path, source)? } catch { _ => fail Stopped { code: "unreadable", about: path.clone() } }
@@ -106,12 +111,7 @@ pub struct Moved { pub name: str, pub from: str, pub to: str }
 pub fn check_lock(before: [blood_scanner.LockEntry], after: [blood_scanner.LockEntry], plan: Plan, blood: str, direct: [str]) -> Vec<Moved> fails { Stopped } {
     let moved: Vec<Moved> = []
     for e in after {
-        if e.url.is_empty() { continue }
         let source = blood_scanner.plain_url(e.url)
-        if source == OFFICIAL && e.at.starts_with("refs/tags/v") {
-            if e.at != "refs/tags/v$blood" { fail Stopped { code: "other-version", about: e.name.clone() } }
-            continue
-        }
         let planned = false
         for p in plan.packages {
             if p.name != e.name { continue }
@@ -119,14 +119,23 @@ pub fn check_lock(before: [blood_scanner.LockEntry], after: [blood_scanner.LockE
             if source != p.source { fail Stopped { code: "other-source", about: e.name.clone() } }
             if e.commit != p.commit { fail Stopped { code: "other-version", about: e.name.clone() } }
         }
-        let had = ""
+        if !planned && e.url.is_empty() { continue }
+        if !planned && source == OFFICIAL && e.at.starts_with("refs/tags/v") {
+            if e.at != "refs/tags/v$blood" { fail Stopped { code: "other-version", about: e.name.clone() } }
+            continue
+        }
+        let (had, same_path) = ("", true)
         for old in before {
             if old.name != e.name || old.url.is_empty() { continue }
             if blood_scanner.plain_url(old.url) != source { fail Stopped { code: "other-source", about: e.name.clone() } }
             had = old.commit.clone()
+            same_path = old.path == e.path
         }
-        if planned || had == e.commit { continue }
-        for d in direct { if d == e.name { fail Stopped { code: "other-version", about: e.name.clone() } } }
+        let named = one_of(direct, e.name)
+        // No change moves a package to another folder of its repository.
+        if !same_path && (planned || named || had == e.commit) { fail Stopped { code: "other-source", about: e.name.clone() } }
+        if planned || had == e.commit && same_path { continue }
+        if named { fail Stopped { code: "other-version", about: e.name.clone() } }
         moved.push(Moved { name: e.name.clone(), from: had, to: e.commit.clone() })
     }
     for p in plan.packages {

@@ -60,10 +60,9 @@ priv fn is_package_name(s: str) -> bool {
     made_of(s, 1, 128, "_.-", false) && is_repo_word(s) && (std.text.is_ascii_alpha(s.byte(0)) || s.byte(0) == '_')
 }
 
-/// One line of printable ASCII without the folders of this computer.
-pub fn clean_message(raw: str, own: [str]) -> str {
-    let end = match try raw.find("\n") { .Ok(at) => at, .Err(_) => raw.len() }
-    let line = raw[..end].clone()
+/// The text without the folders of this computer, whole and otherwise unchanged.
+pub fn without_folders(raw: str, own: [str]) -> str {
+    let line = raw.clone()
     for folder in own { if !folder.is_empty() { line = line.replace(folder, "") } }
     let out = ""
     let rest = line.clone()
@@ -76,8 +75,14 @@ pub fn clean_message(raw: str, own: [str]) -> str {
         rest = rest[stop..].clone()
     }
     out.push(rest)
+    out
+}
+
+/// One line of printable ASCII without the folders of this computer.
+pub fn clean_message(raw: str, own: [str]) -> str {
+    let end = match try raw.find("\n") { .Ok(at) => at, .Err(_) => raw.len() }
     let clean = ""
-    for c in out.chars() {
+    for c in without_folders(raw[..end], own).chars() {
         if clean.len() == MAX_MESSAGE { break }
         if c >= 32 && c < 127 { clean.push_char(c) } else { clean.push("?") }
     }
@@ -145,17 +150,18 @@ pub fn merge_flags(mut flags: Vec<str>, more: Vec<str>) -> bool {
 pub struct TrialRun { pub code: u8, pub out: str, pub late: bool }
 
 pub fn trial_blood(binary: str, dir: str, home: str, args: Vec<str>) -> TrialRun needs { std.sys.Process, std.sys.Env } {
-    blood_over(binary, dir, home, args, "https")
+    blood_over(binary, dir, home, args, "https", SCAN_LIMIT_NS)
 }
 
 /// `protocol` lists what Git may use, such as `https:file` for a copy on the same computer.
-priv fn blood_over(binary: str, dir: str, home: str, args: Vec<str>, protocol: str) -> TrialRun needs { std.sys.Process, std.sys.Env } {
+priv fn blood_over(binary: str, dir: str, home: str, args: Vec<str>, protocol: str, limit_ns: u64) -> TrialRun needs { std.sys.Process, std.sys.Env } {
+    if limit_ns == 0 { return TrialRun { code: 255, out: "", late: true } }
     let cmd = std.sys.command(binary)
     cmd.args = args.clone()
     cmd.cwd = dir.clone()
     cmd.env = .Some(["PATH=${env_text("PATH")}", "HOME=$home", "XDG_CACHE_HOME=$home/objects", "BLOOD_PKG_CACHE=$home/cache", "LC_ALL=C", "BLOOD_TOOLCHAIN=local", "BLOOD_TOOLCHAIN_AUTO=0",
         "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=$protocol", "GIT_LFS_SKIP_SMUDGE=1"])
-    cmd.timeout_ns = SCAN_LIMIT_NS
+    cmd.timeout_ns = limit_ns
     let ran = try { std.sys.Process.run_status(cmd)? } catch { _ => return TrialRun { code: 255, out: "", late: false } }
     let code: u8 = if ran.status is .Code { code: found } { found } else { 255 }
     TrialRun { code, out: if ran.stdout.is_empty() { ran.stderr.clone() } else { ran.stdout.clone() }, late: ran.timed_out }
@@ -206,12 +212,19 @@ priv fn access_size(flags: Vec<str>, grants: Vec<str>) -> u64 {
     size
 }
 
-pub fn try_package(binary: str, repository: str, commit: str, folder: str, name: str, project: str, base: str) -> TrialOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
-    try_source(binary, "github:$repository", "https", commit, folder, name, project, base)?
+/// The time for the next step of a trial that has to end at `until`.
+priv fn time_left(until: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= until { 0 } else if until - now < SCAN_LIMIT_NS { until - now } else { SCAN_LIMIT_NS }
+}
+
+pub fn try_package(binary: str, repository: str, commit: str, folder: str, name: str, project: str, base: str, until: u64) -> TrialOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unread } {
+    try_source(binary, "github:$repository", "https", commit, folder, name, project, base, until)?
 }
 
 /// `source` is what `blood pkg add` takes: `github:owner/name` or the address of a local copy.
-pub fn try_source(binary: str, source: str, protocol: str, commit: str, folder: str, name: str, project: str, base: str) -> TrialOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
+/// No step runs past `until`.
+pub fn try_source(binary: str, source: str, protocol: str, commit: str, folder: str, name: str, project: str, base: str, until: u64) -> TrialOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unread } {
     let home = "$base-home"
     let flags: Vec<str> = []
     let grants: Vec<str> = []
@@ -224,7 +237,7 @@ pub fn try_source(binary: str, source: str, protocol: str, commit: str, folder: 
         let args: Vec<str> = ["--json", "pkg", "add", source.clone(), "--rev", commit.clone(), "--name", name.clone()]
         if !folder.is_empty() { args.push("--path"); args.push(folder.clone()) }
         for f in flags { args.push(f.clone()) }
-        let added = blood_over(binary, dir, home, args, protocol)
+        let added = blood_over(binary, dir, home, args, protocol, time_left(until))
         if added.late { return TrialOutcome { state: "not-tried", code: "out-of-time" } }
         let answer = try { std.json.Value.parse(added.out)? } catch { _ => std.json.Value.Null }
         let said: Vec<str> = [text_at(answer, "error") ?? added.out]
@@ -254,7 +267,7 @@ pub fn try_source(binary: str, source: str, protocol: str, commit: str, folder: 
             last.grants = grants.clone()
             return last
         }
-        let checked = blood_over(binary, dir, home, ["--json", "check", "--all-errors"], protocol)
+        let checked = blood_over(binary, dir, home, ["--json", "check", "--all-errors"], protocol, time_left(until))
         if checked.late { return TrialOutcome { state: "not-tried", code: "out-of-time" } }
         let report = try { std.json.Value.parse(checked.out)? } catch { _ => std.json.Value.Null }
         if checked.code == 0 && value_at(report, "ok").as_bool() == .Some(true) {
@@ -331,7 +344,7 @@ pub fn trials_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.
         if std.sys.Clock.now() < stop {
             let project = "p${sha256_text("${plan.run} ${entry.id} ${now_text()}")[..16]}"
             let base = "$work/trial-${rows.len()}"
-            outcome = try_package(blood, entry.repository, entry.commit, entry.folder, entry.name, project, base)?
+            outcome = try_package(blood, entry.repository, entry.commit, entry.folder, entry.name, project, base, stop)?
             // Each trial starts without the files of the one before.
             for left in ["home", "0", "1", "2", "3", "4"] { let _gone = try std.sys.Fs.remove_tree("$base-$left") }
         }

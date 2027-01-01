@@ -17,6 +17,10 @@ pub struct Tested {
     pub names: Vec<str> = [],
     /// Why Blood refused the test at the same place in `names`, or "". It can hold paths that differ in each run.
     pub why: Vec<str> = [],
+    /// What was said at the same place in `names`, in full. Shortened names of two tests can be equal.
+    pub keys: Vec<str> = [],
+    /// True when there were more failures than are kept.
+    pub cut: bool = false,
 }
 
 pub struct Proof {
@@ -60,8 +64,10 @@ pub fn read_tested(answer: str, code: u8, own: [str]) -> Tested {
 
 priv fn add_failure(mut to: Tested, raw: str, why: str, own: [str]) {
     let name = blood_scanner_list.clean_message(raw, own)
-    if name.is_empty() || to.names.len() >= MAX_COMPARED { return }
+    if name.is_empty() { return }
+    if to.names.len() >= MAX_COMPARED { to.cut = true; return }
     to.names.push(name)
+    to.keys.push(blood_scanner_list.without_folders(raw, own))
     to.why.push(blood_scanner_list.clean_message(why, own))
 }
 
@@ -105,17 +111,20 @@ pub fn prove(after: Tested, before: Tested) -> Proof {
     // Without a name nothing shows that it is the same failure.
     if after.names.is_empty() && !before.names.is_empty() { return Proof { verdict: "failed-now" } }
     let known: Set<str> = Set.new()
-    for n in before.names { known.insert(n.clone()) }
-    let worse = false
-    for n in after.names { if !known.contains(n) { worse = true } }
+    for i in 0..before.names.len() { known.insert(key_at(before, i)) }
+    // With failures left out, nothing shows that all of them are old.
+    let worse = after.cut
+    for i in 0..after.names.len() { if !known.contains(key_at(after, i)) { worse = true } }
     if worse { Proof { verdict: "failed-now", names: failures(after, known) } } else { Proof { verdict: "failed-before-too", names: failures(after, Set.new()) } }
 }
+
+priv fn key_at(t: Tested, i: u64) -> str { if i < t.keys.len() { t.keys[i].clone() } else { t.names[i].clone() } }
 
 /// The first failures as short text, without the ones in `known`.
 priv fn failures(t: Tested, known: Set<str>) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0..t.names.len() {
-        if known.contains(t.names[i]) { continue }
+        if known.contains(key_at(t, i)) { continue }
         let why = if i < t.why.len() { t.why[i].clone() } else { "" }
         add_name(mut out, if why.is_empty() { t.names[i].clone() } else { "${t.names[i]}: $why" }, [])
     }

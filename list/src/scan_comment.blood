@@ -72,23 +72,23 @@ priv fn place(name: str, commit: str, f: Finding) -> str {
 
 priv fn details(p: ProjectScan, r: ScanRecord) -> str {
     let name = "${p.target.owner}/${p.target.repo}"
+    // A list, because a phone cuts off the last columns of a wide table.
     let out = "#### What the scan found in `$name`\n\n"
     let done: Vec<str> = []
     let full = false
     for f in p.findings {
         if done.contains(f.rule) { continue }
-        if done.is_empty() { out.push("| Severity | Check | Where | How to fix it |\n|---|---|---|---|\n") }
         done.push(f.rule.clone())
         let places: Vec<str> = []
         for other in p.findings { if other.rule == f.rule { places.push(place(name, r.commit, other)) } }
         if places.len() == MAX_PLACES { full = true }
-        let shown = if f.rule == KEPT_BACK { "Run the scan to see where." } else { std.text.join(places, "<br>") }
+        let shown = if f.rule == KEPT_BACK { "Run the scan to see where." } else { std.text.join(places, ", ") }
         let fix = if f.fix.is_empty() { "See the check." } else { f.fix.clone() }
-        out.push("| ${f.severity} | ${rule_link(f.rule)} | $shown | $fix |\n")
+        out.push("- **${f.severity}** ${rule_link(f.rule)}: $fix<br>$shown\n")
     }
     if !done.is_empty() { out.push("\n") }
     if full { out.push("Each check shows at most $MAX_PLACES places. Run the scan to see all of them.\n\n") }
-    // Rules whose findings are not in the table.
+    // Rules whose findings are not in the list.
     let names: Vec<str> = []
     let more: u64 = 0
     for id in r.failed {

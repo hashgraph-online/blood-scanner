@@ -56,7 +56,7 @@ jobs:
           gh api "repos/$GUARD/releases/latest" > "$RUNNER_TEMP/latest.json"
           new=$("$RUNNER_TEMP/guard-pin" "$RUNNER_TEMP/latest.json")
           if [ -z "$new" ]; then echo "No newer stable version with all required files"; exit 0; fi
-          seen=$(gh pr list --repo "$GITHUB_REPOSITORY" --state "$STATE" --head "automation/guard-$new" --json number --jq length)
+          seen=$(gh pr list --repo "$GITHUB_REPOSITORY" --state "$STATE" --app hol-guard-release --head "automation/guard-$new" --json number --jq length)
           if [ "$seen" != 0 ]; then echo "HOL Guard $new already has a pull request"; exit 0; fi
           echo "version=$new" >> "$GITHUB_OUTPUT"
 

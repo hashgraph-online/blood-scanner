@@ -72,4 +72,4 @@ jobs:
             old=$(gh api "repos/$GH_REPO/contents/$file?ref=$branch" --jq .sha)
             [ "$old" = "$(git hash-object "$file")" ] || gh api -X PUT "repos/$GH_REPO/contents/$file" -f branch="$branch" -f message="$title" -f sha="$old" -f content="$(base64 -w0 "$file")" >/dev/null
           done
-          gh pr view "$branch" >/dev/null 2>&1 || gh pr create --base "$BASE" --head "$branch" --title "$title" --body 'Updates the affected versions and fixes from the [published notices](https://github.com/anomalyco/blood/security/advisories).'
+          [ "$(gh pr list --state all --app hol-guard-release --head "$branch" --json number --jq length)" != 0 ] || gh pr create --base "$BASE" --head "$branch" --title "$title" --body 'Updates the affected versions and fixes from the [published notices](https://github.com/anomalyco/blood/security/advisories).'

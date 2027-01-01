@@ -39,7 +39,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      # A version that already had its pull request, open or closed, is not offered again.
+      # A version that already had its pull request from the release app, open or closed, is not offered again.
       - name: Look for a newer release
         id: newest
         env:
@@ -50,7 +50,7 @@ jobs:
           old=$(sed -n -E 's/^ *toolchain: "([0-9.]+)"$/\1/p' workspace.blood)
           echo "pinned $old, newest ${new:?}"
           if [ "$new" = "$old" ] || [ "$(printf '%s\n' "$old" "$new" | sort -V | tail -n 1)" = "$old" ]; then exit 0; fi
-          seen=$(gh pr list --repo "$GITHUB_REPOSITORY" --state all --head "automation/blood-$new" --json number --jq length)
+          seen=$(gh pr list --repo "$GITHUB_REPOSITORY" --state all --app hol-guard-release --head "automation/blood-$new" --json number --jq length)
           if [ "$seen" != 0 ]; then echo "Blood $new already has a pull request"; exit 0; fi
           echo "OLD=$old" >> "$GITHUB_ENV"
           echo "version=$new" >> "$GITHUB_OUTPUT"

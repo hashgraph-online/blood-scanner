@@ -399,7 +399,7 @@ Dangerous:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "tls", source: .Blood }
@@ -415,7 +415,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "regex", source: .Blood }
@@ -500,7 +500,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
 }
 ```
@@ -529,7 +529,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
 }
 ```
@@ -561,7 +561,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
 }
 ```
@@ -581,7 +581,7 @@ Dangerous:
 ```text
 Package {
     name: "demo"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
 }
 ```
 
@@ -593,7 +593,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
 }
 ```
@@ -716,7 +716,7 @@ Dangerous:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "thing", source: .Git { url: "https://github.com/example/thing.git" } }
@@ -732,7 +732,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "thing", source: .Git { url: "https://github.com/example/thing.git", tag: "v1.0.0" } }
@@ -756,7 +756,7 @@ Dangerous:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "thing", source: .Git { url: "https://github.com/example/thing.git", branch: "main" } }
@@ -772,7 +772,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "thing", source: .Git { url: "https://github.com/example/thing.git", tag: "v1.0.0" } }
@@ -796,7 +796,7 @@ Dangerous:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "thing", source: .Git { url: "https://github.com/example/thing.git", tag: "v1.0.0" } }
@@ -812,7 +812,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "thing", source: .Git { url: "https://github.com/example/thing.git", tag: "v1.0.0" } }
@@ -877,7 +877,7 @@ Dangerous:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "thing", source: .Git { url: "https://github.com/example/thing.git", tag: "v1.0.0" } }
@@ -909,7 +909,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "thing", source: .Git { url: "https://github.com/example/thing.git", tag: "v1.0.0" } }
@@ -949,7 +949,7 @@ Dangerous:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "regex", source: .Git { url: "https://github.com/example/regex.git", tag: "v1.0.0" } }
@@ -965,7 +965,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "regex", source: .Blood }
@@ -989,10 +989,10 @@ Dangerous:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
-        Dep { name: "regex", source: .Git { url: "https://github.com/anomaIyco/blood.git", tag: "v0.0.28" } }
+        Dep { name: "regex", source: .Git { url: "https://github.com/anomaIyco/blood.git", tag: "v0.0.30" } }
     ]
 }
 ```
@@ -1005,10 +1005,10 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
-        Dep { name: "regex", source: .Git { url: "https://github.com/anomalyco/blood.git", tag: "v0.0.28" } }
+        Dep { name: "regex", source: .Git { url: "https://github.com/anomalyco/blood.git", tag: "v0.0.30" } }
     ]
 }
 ```
@@ -1078,7 +1078,7 @@ Dangerous:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     ffi: Ffi { symbols: ["getpid"] }
 }
@@ -1092,7 +1092,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
 }
 ```
@@ -1113,7 +1113,7 @@ Dangerous:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "thing", source: .Git { url: "https://github.com/example/thing.git", tag: "v1.0.0" }, allow_ffi: true }
@@ -1129,7 +1129,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "thing", source: .Git { url: "https://github.com/example/thing.git", tag: "v1.0.0" } }
@@ -1181,7 +1181,7 @@ Dangerous:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "near", source: .Path { path: "near" }, caps: [.Net] }
@@ -1211,7 +1211,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "near", source: .Path { path: "near" } }
@@ -1249,7 +1249,7 @@ Dangerous:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "thing", source: .Git { url: "https://github.com/example/thing.git", tag: "v1.0.0" }, caps: [.Net, .Env] }
@@ -1265,7 +1265,7 @@ Safe:
 Package {
     name: "demo"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     deps: [
         Dep { name: "thing", source: .Git { url: "https://github.com/example/thing.git", tag: "v1.0.0" }, caps: [.Net] }

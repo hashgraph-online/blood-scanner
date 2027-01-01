@@ -110,8 +110,9 @@ pub fn announcement_text(body: str, now: str) -> Option<str> fails { Unread } {
     current
 }
 
-/// Where HOL says whether a project has a verified owner.
-pub const CLAIM_STATUS: str = "https://hol.org/api/claims/status"
+/// Where HOL says whether a project has a verified owner. It is part of the public Blood API,
+/// because HOL blocks command-line readers such as curl everywhere else.
+pub const CLAIM_STATUS: str = "https://hol.org/api/v1/blood/claim-status"
 const STATUS_SECONDS: u64 = 15
 
 /// A project with a verified owner, and its page on HOL.
@@ -146,7 +147,7 @@ priv fn ask_claimed(t: Target) -> Option<ClaimedProject> needs { std.sys.Process
     let name = "${t.owner}/${t.repo}"
     if !is_repository(name) { return .None }
     let cmd = std.sys.command("curl")
-    cmd.args = ["--disable", "--silent", "--fail", "--globoff", "--proto", "=https", "--max-time", "$STATUS_SECONDS", "--max-filesize", "10000", "--url", "$CLAIM_STATUS?catalog=blood&repository=$name"]
+    cmd.args = ["--disable", "--silent", "--fail", "--globoff", "--proto", "=https", "--max-time", "$STATUS_SECONDS", "--max-filesize", "10000", "--url", "$CLAIM_STATUS?repository=$name"]
     cmd.cwd = "/"
     cmd.env = Option.Some(["PATH=${env_text("PATH")}", "HOME=/nonexistent", "LC_ALL=C"])
     cmd.timeout_ns = (STATUS_SECONDS + 5) * 1_000_000_000

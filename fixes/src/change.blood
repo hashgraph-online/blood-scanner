@@ -51,6 +51,18 @@ pub fn is_plain_path(path: str) -> bool {
     true
 }
 
+/// Clears `path` in the copy. A link on the way goes too: Git's list may name what is behind it before the link,
+/// and removing through the link would reach files outside the copy.
+pub fn make_room(into: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 1..path.len() {
+        if path.byte(i) != '/' { continue }
+        let way = "$into/${path[..i]}"
+        let found = try { std.sys.Fs.stat(way)? } catch { _ => return }
+        if !(found.kind is .Dir) { std.sys.Fs.remove(way)?; return }
+    }
+    std.sys.Fs.remove_tree("$into/$path")?
+}
+
 pub fn copy_project(target: str, into: str) -> Copy needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stopped } {
     let .Some(top_said) = git(target, ["rev-parse", "--show-toplevel"]) else { fail Stopped { code: "no-repository", about: target.clone() } }
     let top = std.text.trim(top_said).clone()
@@ -69,7 +81,8 @@ pub fn copy_project(target: str, into: str) -> Copy needs { std.sys.Process, std
     }
     // Git may have put a link there, and a copy would write through it.
     for p in names_in(modified) {
-        if paths.contains(p) { try { std.sys.Fs.remove_tree("$into/$p")? } catch { _ => fail failed } }
+        if !paths.contains(p) { continue }
+        try { make_room(into, p)? } catch { _ => fail failed }
     }
     for p in names_in(modified) {
         if !paths.contains(p) { continue }

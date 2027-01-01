@@ -113,7 +113,10 @@ pub fn is_named_twice(text: str, e: Exported) -> bool {
                 let at = from + found
                 from = at + word.len()
                 if !stands_alone(l.code, at, word) { continue }
-                if from >= l.code.len() || l.code.byte(from) != next { return true }
+                let after: u8 = if from < l.code.len() { l.code.byte(from) } else { ' ' }
+                // In `namespace run` with `fn run`, the word may be either one, and both forms are known.
+                let both = mine && root == e.name && (after == '(' || after == '.')
+                if after != next && !both { return true }
                 if which == 0 && l.code[..at].ends_with("fn ") { declared += 1 }
             }
         }

@@ -80,6 +80,15 @@ test "a function whose name has another meaning is left alone" {
     assert !split_with("fn b() -> u32 { run(1) }\n\nfn c() -> str { \"open")
 }
 
+test "a function may be named like its namespace" {
+    let file = "namespace run\n\n@export(\"run_it\")\npub fn run(x: u32) -> u32 {\n    x\n}\n\nfn b() -> u32 { run(1) + run.run(2) }\n"
+    let out = split_exports([("run.blood", file.clone())])
+    assert out.len() == 1
+    assert out[0].1.contains("fn b() -> u32 { run_inner(1) + run.run_inner(2) }")
+    let other = "fn c(run: fn(u32) -> u32) -> u32 { run(1) }\n"
+    assert split_exports([("run.blood", "$file$other")]).is_empty()
+}
+
 test "text in strings stays as it is" {
     let body = "fn b() -> str {\n    let n = run(1)\n    \"run(1) and\n@export(\\\"x\\\")\n pub fn run(1) is $$n\"\n}"
     let file = "namespace a\n\n@export(\"a_run\")\npub fn run(x: u32) -> u32 {\n    x\n}\n\n$body\n"

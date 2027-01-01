@@ -83,3 +83,25 @@ test "one cause for every package is a fault of the computer" {
     all.push(TrialOutcome { state: "works" })
     assert(!is_one_cause(all[..]))
 }
+
+priv fn granted(source: str, caps: str) -> Option<str> {
+    let said = "Grant { via: [\\\"middle\\\", \\\"leaf\\\"], ${source}caps: [.Fs] }"
+    let doc = try { std.json.Value.parse("{\"name\":\"leaf\",\"direct\":false,\"test_only\":false,\"via\":[\"middle\",\"leaf\"],\"caps\":[\"$caps\"],\"allow_ffi\":false,\"snippet\":\"$said\"}")? } catch { _ => return .None }
+    grant_line(doc, "middle")
+}
+
+test "a grant keeps the source that Blood names" {
+    for source in ["", "source: .Blood, ", "source: .Git { url: \\\"https://github.com/o/leaf.git\\\" }, ", "source: .Git { url: \\\"https://github.com/o/leaf\\\", path: \\\"in/side\\\" }, "] {
+        let .Some(line) = granted(source, "Fs") else { assert false; continue }
+        assert is_grant(line)
+        assert line.contains("caps: [.Fs] }")
+        assert source.is_empty() == !line.contains("source: ")
+    }
+}
+
+test "a grant with another source is not written" {
+    for source in ["source: .Path { path: \\\"../x\\\" }, ", "source: .Git { url: \\\"http://github.com/o/leaf\\\" }, ", "source: .Git { url: \\\"https://github.com/../leaf\\\" }, ", "source: .Git { url: \\\"https://github.com/o/leaf\\\", path: \\\"../x\\\" }, ", "source: .Git { url: \\\"https://github.com/o/a b\\\" }, ", "allow_ffi: true, "] {
+        assert granted(source, "Fs") is .None
+    }
+    assert granted("source: .Blood, ", "Net") is .None
+}

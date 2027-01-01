@@ -39,26 +39,8 @@ priv fn short_texts(v: std.json.Value, most: u64, longest: u64) -> Vec<str> fail
     out
 }
 
-/// A grant is built again from its names, never passed on as it was written.
-priv fn checked_grant(line: str, name: str) -> bool {
-    let head = "Grant { via: ["
-    if !line.starts_with(head) || !line.ends_with("] }") { return false }
-    let .Ok(at) = try line.find("], caps: [") else { return false }
-    let via: Vec<str> = []
-    let first = true
-    for part in line[head.len()..at].clone().split(", ") {
-        if part.len() < 3 || !part.starts_with("\"") || !part.ends_with("\"") { return false }
-        let bare = part[1..part.len() - 1].clone()
-        if !is_package_name(bare) || (first && bare != name) { return false }
-        first = false
-        via.push(bare)
-    }
-    if via.len() < 2 || via.len() > 16 { return false }
-    for cap in line[at + 10..line.len() - 3].clone().split(", ") {
-        if cap.len() < 2 || cap.byte(0) != '.' || !is_access(cap[1..].clone()) { return false }
-    }
-    true
-}
+/// A grant in the one form we write, for a package that `name` brings.
+priv fn checked_grant(line: str, name: str) -> bool { is_grant(line) && line.starts_with("Grant { via: [\"$name\", ") }
 
 /// Rebuilds one result from the fields we expect, in the order of the plan.
 priv fn checked_trial(item: std.json.Value, entry: TrialEntry) -> Json fails { Unread } {

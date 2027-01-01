@@ -62,11 +62,41 @@ pub fn permission_words(line: str) -> Option<Vec<str>> {
     if value || out.is_empty() { .None } else { .Some(out) }
 }
 
+/// True for a word of an address or a folder in a grant.
+priv fn is_plain_way(way: str) -> bool {
+    if way.is_empty() || way.len() > 300 { return false }
+    for part in way.split("/") { if !is_repo_word(part) { return false } }
+    true
+}
+
+/// True for where a grant says the package comes from: Blood itself, or a repository with or without a folder.
+priv fn is_grant_source(said: str) -> bool {
+    if said == ".Blood" { return true }
+    let head = ".Git { url: \"https://"
+    if !said.starts_with(head) || !said.ends_with("\" }") { return false }
+    let parts = said[head.len()..said.len() - 3].clone().split("\", path: \"")
+    if parts.len() > 2 || !parts[0].contains("/") { return false }
+    for part in parts { if !is_plain_way(part) { return false } }
+    true
+}
+
+/// What a grant says between its packages and its access: nothing for Blood before 0.0.27, else its source.
+priv fn grant_source(line: str) -> Option<str> {
+    let .Ok(from) = try line.find("], ") else { return .None }
+    let .Ok(till) = try line.find("caps: [") else { return .None }
+    if till < from + 3 { return .None }
+    let said = line[from + 3..till].clone()
+    if said.is_empty() { return .Some(said) }
+    if !said.starts_with("source: ") || !said.ends_with(", ") || !is_grant_source(said["source: ".len()..said.len() - 2].clone()) { return .None }
+    .Some(said)
+}
+
 /// True for a line that `grant_line` can have written.
 pub fn is_grant(line: str) -> bool {
     if line.len() > 1024 || !line.starts_with("Grant { via: [\"") || !line.ends_with("] }") { return false }
+    let .Some(source) = grant_source(line) else { return false }
     let inner = line["Grant { via: [".len()..line.len() - "] }".len()].clone()
-    let parts = inner.split("], caps: [")
+    let parts = inner.split("], ${source}caps: [")
     if parts.len() != 2 { return false }
     let names = parts[0].split(", ")
     let caps = parts[1].split(", ")
@@ -81,9 +111,11 @@ pub fn is_grant(line: str) -> bool {
 }
 
 /// Rebuild capability grants from structured fields. Never paste diagnostic text.
+/// Only its source has no field of its own, so that part is checked and the whole has to match.
 pub fn grant_line(issue: std.json.Value, root: str) -> Option<str> {
     let .Some(via) = items_of(value_at(issue, "via")) else { return .None }
     let .Some(caps) = items_of(value_at(issue, "caps")) else { return .None }
+    let .Some(source) = grant_source(text_at(issue, "snippet") ?? "") else { return .None }
     if via.len() < 2 || via.len() > 16 || caps.is_empty() || caps.len() > 10 { return .None }
     if via[0].as_str() != .Some(root.clone()) { return .None }
     let line = "Grant { via: ["
@@ -94,7 +126,7 @@ pub fn grant_line(issue: std.json.Value, root: str) -> Option<str> {
         line.push("$sep\"$name\"")
         sep = ", "
     }
-    line.push("], caps: [")
+    line.push("], ${source}caps: [")
     sep = ""
     for cap in caps {
         let .Some(name) = cap.as_str() else { return .None }

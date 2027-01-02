@@ -48,6 +48,7 @@ priv fn works_for_others(c: Copy, changed: Changed, work: str) needs { std.sys.P
     if o.state == "works" { return }
     let about = std.text.join(o.messages, "\n")
     if o.state == "access" { fail Stopped { code: "needs-access", about } }
+    if o.code == "out-of-time" { fail Stopped { code: "out-of-time", about: "blood pkg add and blood check" } }
     if o.state == "not-tried" { fail Stopped { code: "not-fetched", about } }
     let way = way_on(about)
     fail Stopped { code: "needs-work", about: if way.is_empty() { about } else { "$about\n$way" } }

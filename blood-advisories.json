@@ -36,10 +36,28 @@
     "shape": "Other packages can create private and linear enum variants whose names are lowercase"
   },
   {
+    "id": "GHSA-44pw-pmqq-h9f9",
+    "affected": "<= 0.0.29",
+    "fixed": "0.0.30",
+    "shape": "pkg/grammar tag-dispatch table grows quadratically with exclude and trigger length"
+  },
+  {
     "id": "GHSA-5c84-6vj8-qpg2",
     "affected": "<= 0.0.23",
     "fixed": "0.0.24",
     "shape": "wasm32 @export functions trust upper bits of incoming u8 and u16 parameters"
+  },
+  {
+    "id": "GHSA-6cm7-gxgr-vvg9",
+    "affected": "<= 0.0.28",
+    "fixed": "0.0.29",
+    "shape": "Release scripts interpolate unvalidated manifest fields and use a predictable seed directory"
+  },
+  {
+    "id": "GHSA-6gpg-65jr-9r2f",
+    "affected": "<= 0.0.28",
+    "fixed": "0.0.29",
+    "shape": "Windows installer lacks strict -Version validation and uninstaller -PurgeCache follows junctions"
   },
   {
     "id": "GHSA-6hgx-547f-566m",
@@ -52,6 +70,12 @@
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
     "shape": "With native compile-time code turned on, `blood check` runs code from the checkout"
+  },
+  {
+    "id": "GHSA-7gx4-v2c3-hjjc",
+    "affected": "<= 0.0.28",
+    "fixed": "0.0.29",
+    "shape": "blood rewrite --apply can execute filter commands from a repository's .git/config"
   },
   {
     "id": "GHSA-7v7q-6j9q-867j",
@@ -78,6 +102,12 @@
     "shape": "Fetched package with caps: [] can use consumer capabilities through a transitive derive helper"
   },
   {
+    "id": "GHSA-fh5c-w35h-j4m2",
+    "affected": "<= 0.0.28",
+    "fixed": "0.0.29",
+    "shape": "pkg/http/h2 and pkg/grpc do not bound aggregate retained inbound headers across open streams"
+  },
+  {
     "id": "GHSA-fpr7-g92f-9774",
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
@@ -96,6 +126,18 @@
     "shape": "pkg/tls certificate deny-set can be bypassed via ECDSA signature malleability"
   },
   {
+    "id": "GHSA-g7fm-gc7q-44g5",
+    "affected": "<= 0.0.28",
+    "fixed": "0.0.29",
+    "shape": "pkg/sql boolean clause combinators omit outer parentheses around OR groups"
+  },
+  {
+    "id": "GHSA-g8fj-h9pw-wf75",
+    "affected": "<= 0.0.28",
+    "fixed": "0.0.29",
+    "shape": "pkg/grpc and pkg/jwt index untrusted stream IDs and JSON keys in unseeded Map/Set"
+  },
+  {
     "id": "GHSA-grfh-x6xf-757m",
     "affected": "<= 0.0.23",
     "fixed": "0.0.24",
@@ -106,6 +148,12 @@
     "affected": "<= 0.0.19",
     "fixed": "0.0.20",
     "shape": "Passing an owned value to a view (view T) parameter miscompiles into an invalid dereference"
+  },
+  {
+    "id": "GHSA-hh62-5ghf-rc9x",
+    "affected": "<= 0.0.28",
+    "fixed": "0.0.29",
+    "shape": "Generated Protobuf decoders can overflow the stack on nested messages below max_depth"
   },
   {
     "id": "GHSA-hx98-jqvw-jc2w",
@@ -120,10 +168,40 @@
     "shape": "Building a cloned repo can run its author's code through an `@rpath` linker file"
   },
   {
+    "id": "GHSA-jrgg-cg7q-72fw",
+    "affected": "<= 0.0.29",
+    "fixed": "0.0.30",
+    "shape": "pkg/walk ignore-file glob scanning can stall on crafted brace groups or unclosed classes"
+  },
+  {
+    "id": "GHSA-mq3g-3x9j-x2rh",
+    "affected": "<= 0.0.28",
+    "fixed": "0.0.29",
+    "shape": "pkg/tls/awslc does not enforce signature-digest or minimum RSA key-size checks on peer chains"
+  },
+  {
+    "id": "GHSA-mqvp-pjv7-rg64",
+    "affected": "<= 0.0.28",
+    "fixed": "0.0.29",
+    "shape": "pkg/git parses commit and tag headers with last-wins semantics instead of positional order"
+  },
+  {
     "id": "GHSA-p33w-9c3h-p5cv",
     "affected": "<= 0.0.20",
     "fixed": "0.0.21",
     "shape": "A slice of a compiler-inserted temporary copy can outlive the copy in safe code"
+  },
+  {
+    "id": "GHSA-q227-638j-wvfx",
+    "affected": "<= 0.0.28",
+    "fixed": "0.0.29",
+    "shape": "bsqlite sqlite3_log forwards SQLite format strings directly to libc vsnprintf"
+  },
+  {
+    "id": "GHSA-q6xh-4cr9-gqgc",
+    "affected": "<= 0.0.29",
+    "fixed": "0.0.30",
+    "shape": "Rebinding a borrowed-mode local can leave inline slot borrows active in safe code"
   },
   {
     "id": "GHSA-qr67-7929-7m6v",
@@ -132,10 +210,28 @@
     "shape": "Equality comparison on a generic view K reads 24 bytes from a 16-byte slot when K is str"
   },
   {
+    "id": "GHSA-rc92-4mg4-7277",
+    "affected": "<= 0.0.29",
+    "fixed": "0.0.30",
+    "shape": "Non-Windows AArch64 builds with Clang 16 or 17 lack inline stack-probe support"
+  },
+  {
+    "id": "GHSA-rfwf-qxc5-m37h",
+    "affected": "<= 0.0.28",
+    "fixed": "0.0.29",
+    "shape": "pkg/kv WriteTx overlay uses a fixed-seed linear-probing hash table for caller keys"
+  },
+  {
     "id": "GHSA-rwhq-j9vj-42q8",
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
     "shape": "A package named `objc` can share unsynchronized memory between threads"
+  },
+  {
+    "id": "GHSA-v33x-2cfc-g365",
+    "affected": "<= 0.0.28",
+    "fixed": "0.0.29",
+    "shape": "pkg/quic indexes peer-chosen connection IDs in an unseeded std.Map"
   },
   {
     "id": "GHSA-vxf9-xjvc-7xfx",

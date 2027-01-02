@@ -84,7 +84,7 @@ runs:
       run: |
         set -euo pipefail
         file=$(jq -er --arg p "$PLATFORM" '.files[$p].name | sub("^blood-scanner-"; "blood-scanner-fixes-")' "$RELEASE")
-        curl --proto '=https' -fsSL --retry 3 -o "$RUNNER_TEMP/blood-fixes" "$RELEASES/v$(jq -er .version "$RELEASE")/$file"
+        curl --proto '=https' -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/blood-fixes" "$RELEASES/v$(jq -er .version "$RELEASE")/$file"
         echo "$(jq -er --arg p "$PLATFORM" '.files[$p].fixesSha256' "$RELEASE")  $RUNNER_TEMP/blood-fixes" | shasum -a 256 -c -
         chmod +x "$RUNNER_TEMP/blood-fixes"
 

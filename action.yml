@@ -171,7 +171,7 @@ runs:
       run: |
         set -euo pipefail
         file=$(jq -er --arg p "$PLATFORM" '.files[$p].name' "$RELEASE") || { echo "::error::No scanner file for $PLATFORM"; exit 1; }
-        curl --proto '=https' -fsSL --retry 3 -o "$RUNNER_TEMP/blood-scanner" "$RELEASES/v$(jq -er .version "$RELEASE")/$file"
+        curl --proto '=https' -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/blood-scanner" "$RELEASES/v$(jq -er .version "$RELEASE")/$file"
         echo "$(jq -er --arg p "$PLATFORM" '.files[$p].sha256' "$RELEASE")  $RUNNER_TEMP/blood-scanner" | shasum -a 256 -c -
         chmod +x "$RUNNER_TEMP/blood-scanner"
         echo "commit=$(jq -er .commit "$RELEASE")" >> "$GITHUB_OUTPUT"
@@ -434,7 +434,7 @@ runs:
       run: |
         set -euo pipefail
         file=$(jq -er --arg p "$PLATFORM" '.files[$p].name | sub("^blood-scanner-"; "blood-scanner-online-")' "$RELEASE")
-        curl --proto '=https' -fsSL --retry 3 -o "$RUNNER_TEMP/blood-scanner-list" "$RELEASES/v$(jq -er .version "$RELEASE")/$file"
+        curl --proto '=https' -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/blood-scanner-list" "$RELEASES/v$(jq -er .version "$RELEASE")/$file"
         echo "$(jq -er --arg p "$PLATFORM" '.files[$p].onlineSha256' "$RELEASE")  $RUNNER_TEMP/blood-scanner-list" | shasum -a 256 -c -
         chmod +x "$RUNNER_TEMP/blood-scanner-list"
         "$RUNNER_TEMP/blood-scanner-list" verify "$DIR" --known-problems > "$RUNNER_TEMP/known.txt" 2>&1 || true
@@ -458,7 +458,7 @@ runs:
         [ "$PUBLIC" = true ] && [ "$GATE" != blocked ] || { echo "::error::submit needs a public repository and a gate other than blocked"; exit 1; }
         [ -n "$GH_TOKEN" ] || { echo "::error::submit needs submit_token"; exit 1; }
         file=$(jq -er --arg p "$PLATFORM" '.files[$p].name | sub("^blood-scanner-"; "blood-scanner-online-")' "$RELEASE")
-        curl --proto '=https' -fsSL --retry 3 -o "$RUNNER_TEMP/blood-scanner-online" "$RELEASES/v$(jq -er .version "$RELEASE")/$file"
+        curl --proto '=https' -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/blood-scanner-online" "$RELEASES/v$(jq -er .version "$RELEASE")/$file"
         echo "$(jq -er --arg p "$PLATFORM" '.files[$p].onlineSha256' "$RELEASE")  $RUNNER_TEMP/blood-scanner-online" | shasum -a 256 -c -
         chmod +x "$RUNNER_TEMP/blood-scanner-online"
         "$RUNNER_TEMP/blood-scanner-online" submit "$DIR" --open-pr | tee "$RUNNER_TEMP/submit.txt"

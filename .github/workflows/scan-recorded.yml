@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   fingerprint:
-    if: ((github.event_name == 'workflow_dispatch' && !inputs.scan_only) || github.event.schedule == '17 3 * * *') && github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner' && vars.RECORDED_SCAN == 'on'
+    if: ((github.event_name == 'workflow_dispatch' && !inputs.scan_only) || github.event.schedule == '17 3 * * *') && github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -46,7 +46,7 @@ jobs:
           subject-digest: ${{ steps.record.outputs.digest }}
 
   scan:
-    if: github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner' && vars.RECORDED_SCAN == 'on'
+    if: github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:

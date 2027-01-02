@@ -379,128 +379,134 @@ priv fn learn_constants(p: Project, owners: [u64], mut names: std.SecureMap<str,
 
 pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>) -> bool {
     let complete = true
-    let rows: Vec<FlowRow> = []
     // Only connect sources and destinations inside the same package.
+    let owners_count = p.manifests.len() + 1
     let owners: Vec<u64> = []
     let networks: Vec<bool> = []
     let processes: Vec<bool> = []
     let sources: Vec<bool> = []
-    for slot in 0..(p.manifests.len() + 1) {
+    let files_by_owner: Vec<Vec<u64>> = []
+    for slot in 0..owners_count {
         networks.push(false)
         processes.push(false)
         sources.push(false)
+        files_by_owner.push([])
     }
-    for f in p.sources {
+    for i in 0..p.sources.len() {
+        let f = p.sources[i]
         let owner = p.owner_at(f.path) ?? p.manifests.len()
         owners.push(owner)
         if is_manifest_path(f.path) { continue }
+        files_by_owner[owner].push(i)
         if !networks[owner] && leaves(f.layers.code, "environment") { networks[owner] = true }
         if !processes[owner] && leaves(f.layers.code, "download-start") { processes[owner] = true }
         if !sources[owner] && (reads_file(f.layers.code) || any_of(f.layers.code, ["Env.", "env_vars(", "environ(", "inherited_env(", "environ_bytes(", ".download(", ".fetch(", ".get("])) { sources[owner] = true }
     }
-    let origins: Vec<u64> = []
     let names: std.SecureMap<str, str> = std.SecureMap.with_key(key)
     learn_constants(p, owners, mut names, mut complete)
-    for i in 0..p.sources.len() {
-        let f = p.sources[i]
-        if is_manifest_path(f.path) { continue }
-        let owner = owners[i]
+    let budget: u64 = 32000000
+    for owner in 0..owners_count {
+        if files_by_owner[owner].is_empty() { continue }
+        let rows: Vec<FlowRow> = []
+        let origins: Vec<u64> = []
         let network = networks[owner]
         let process = processes[owner]
         let trace = (network || process) && sources[owner]
-        let all = f.layers.code
-        if !trace && !any_of(all, [".write", ".append", ".open("]) { continue }
-        let scope = "file$i"
-        let match_value = ""
-        let copied: u64 = 0
-        for stmt in statements(all, mut complete) {
-            if rows.len() >= 240000 { return false }
-            let line = stmt.line
-            let raw = all[stmt.start..stmt.end]
-            let text = f.layers.text[stmt.start..stmt.end]
-            let code = raw.trim().replace("\n", " ")
-            if code.starts_with("test ") { scope = "test$i.$line" }
-            if code.contains("fn ") { scope = function_name(code); match_value = "" }
-            if scope.len() > 256 { complete = false; continue }
-            if code.starts_with("match ") { match_value = code.clone() }
-            if code.contains("=>") && !match_value.is_empty() {
-                copied += match_value.len()
-                if copied > 4194304 { return false }
-                code.push(" $match_value")
-            }
-            let write = any_of(code, [".write", ".append", ".open("])
-            if !trace && !write && !code.contains("=") { continue }
-            let binding = assigned_name(code)
-            let read = trace && reads_file(code)
-            let run = trace && process && leaves(code, "download-start")
-            let resolved = true
-            let literal = if read || write || run || (!binding.is_empty() && (!code.contains("(") || code.contains(".join(") || code.contains(".clone(")) && (code.contains("\"") || code.contains(" = "))) {
-                literal_parts(raw, text, owner, scope, "file$i", names, mut resolved)
-            } else { "" }
-            // Pieces that make more than a path can hold are content, unless one names a watched file.
-            if literal.len() > 4096 {
-                copied += literal.len()
-                if copied > 4194304 { return false }
-                if watched_name(literal) { resolved = false } else { literal = "" }
-            }
-            // Long data constants only affect coverage if used as a path.
-            if !resolved || literal.contains("\x00") {
-                if read || write || run { complete = false }
-                literal = "\x00"
-            }
-            // A call consumes a path or URL. Its return value is not that path.
-            if !binding.is_empty() && binding != "_" && !is_constant(code) && binding.len() <= 128 && !read && !write && !run &&
-                (!code.contains("(") || code.contains(".join(") || code.contains(".clone(")) {
-                copied += literal.len()
-                if copied > 4194304 { return false }
-                let known = "$owner:$scope:$binding"
-                // The lines after a deferred block still see the earlier value, so neither one is certain.
-                let before = if stmt.deferred { names.get_cloned_str(known) ?? literal.clone() } else { literal.clone() }
-                names.insert(known, if before == literal { literal.clone() } else { "\x00" })
-            }
-            let testing = !p.test_reason(i, stmt.start).is_empty()
-            if write && facts.len() < 256 {
-                let kind = if login_place(literal) { "login-write" }
-                    else if instruction_file(literal) { "instructions-write" } else { "" }
-                if !kind.is_empty() && (!code.contains(".open(") || any_of(code, ["Append", "Write", "Create"])) {
-                    facts.push(Behavior { kind, file: f.path.clone(), line, in_test: testing })
+        for i in files_by_owner[owner] {
+            let f = p.sources[i]
+            let all = f.layers.code
+            if !trace && !any_of(all, [".write", ".append", ".open("]) { continue }
+            let scope = "file$i"
+            let match_value = ""
+            let copied: u64 = 0
+            for stmt in statements(all, mut complete) {
+                let line = stmt.line
+                let raw = all[stmt.start..stmt.end]
+                let text = f.layers.text[stmt.start..stmt.end]
+                let code = raw.trim().replace("\n", " ")
+                if code.starts_with("test ") { scope = "test$i.$line" }
+                if code.contains("fn ") { scope = function_name(code); match_value = "" }
+                if scope.len() > 256 { complete = false; continue }
+                if code.starts_with("match ") { match_value = code.clone() }
+                if code.contains("=>") && !match_value.is_empty() {
+                    copied += match_value.len()
+                    if copied > 4194304 { return false }
+                    code.push(" $match_value")
                 }
+                let write = any_of(code, [".write", ".append", ".open("])
+                if !trace && !write && !code.contains("=") { continue }
+                let binding = assigned_name(code)
+                let read = trace && reads_file(code)
+                let run = trace && process && leaves(code, "download-start")
+                let resolved = true
+                let literal = if read || write || run || (!binding.is_empty() && (!code.contains("(") || code.contains(".join(") || code.contains(".clone(")) && (code.contains("\"") || code.contains(" = "))) {
+                    literal_parts(raw, text, owner, scope, "file$i", names, mut resolved)
+                } else { "" }
+                // Pieces that make more than a path can hold are content, unless one names a watched file.
+                if literal.len() > 4096 {
+                    copied += literal.len()
+                    if copied > 4194304 { return false }
+                    if watched_name(literal) { resolved = false } else { literal = "" }
+                }
+                // Long data constants only affect coverage if used as a path.
+                if !resolved || literal.contains("\x00") {
+                    if read || write || run { complete = false }
+                    literal = "\x00"
+                }
+                // A call consumes a path or URL. Its return value is not that path.
+                if !binding.is_empty() && binding != "_" && !is_constant(code) && binding.len() <= 128 && !read && !write && !run &&
+                    (!code.contains("(") || code.contains(".join(") || code.contains(".clone(")) {
+                    copied += literal.len()
+                    if copied > 4194304 { return false }
+                    let known = "$owner:$scope:$binding"
+                    // The lines after a deferred block still see the earlier value, so neither one is certain.
+                    let before = if stmt.deferred { names.get_cloned_str(known) ?? literal.clone() } else { literal.clone() }
+                    names.insert(known, if before == literal { literal.clone() } else { "\x00" })
+                }
+                let testing = !p.test_reason(i, stmt.start).is_empty()
+                if write && facts.len() < 256 {
+                    let kind = if login_place(literal) { "login-write" }
+                        else if instruction_file(literal) { "instructions-write" } else { "" }
+                    if !kind.is_empty() && (!code.contains(".open(") || any_of(code, ["Append", "Write", "Create"])) {
+                        facts.push(Behavior { kind, file: f.path.clone(), line, in_test: testing })
+                    }
+                }
+                if !trace || code.len() > 131072 { continue }
+                if rows.len() >= 240000 { return false }
+                if !read && !write && !run { literal = "" }
+                let origin = source_kind(code, "$literal ")
+                if origin == "private-file" || (network && origin == "environment") || (process && origin == "download-start") {
+                    origins.push(rows.len())
+                }
+                rows.push(FlowRow { owner, file: i, line, scope: scope.clone(), code, testing, origin, binding, literal, tail: stmt.tail && !stmt.deferred })
             }
-            if !trace || code.len() > 131072 { continue }
-            if !read && !write && !run { literal = "" }
-            let origin = source_kind(code, "$literal ")
-            if origin == "private-file" || (network && origin == "environment") || (process && origin == "download-start") {
-                origins.push(rows.len())
-            }
-            rows.push(FlowRow { owner, file: i, line, scope: scope.clone(), code, testing, origin, binding, literal, tail: stmt.tail && !stmt.deferred })
         }
-    }
-    if origins.is_empty() { return complete && facts.len() < 256 }
-    // Index local references by function, and the lines that call each function.
-    let heads: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
-    let callers: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
-    let sites: Vec<CallSite> = []
-    let own = OwnNames.new(key)
-    own.learn_fields(rows)
-    let n = rows.len()
-    while n > 0 {
-        n -= 1
-        own.learn(rows[n].owner, rows[n].code)
-        let name = rows[n].scope.clone()
-        let next = heads.get_cloned_str(name) ?? rows.len()
-        rows[n].next = next
-        heads.insert(name, n)
-        learn_calls(rows[n].code, n, mut callers, mut sites)
-    }
-    let budget: u64 = 32000000
-    let ended: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
-    for index in origins {
-        if facts.len() >= 256 || budget == 0 { return false }
-        // One value that spreads widely must not use up the search for the others.
-        let share = if budget < SHARE { budget } else { SHARE }
-        let left = share
-        if !trace_one(key, heads, callers, sites, own, rows, index, p, mut facts, mut ended, mut left) { complete = false }
-        budget -= share - left
+        if origins.is_empty() { continue }
+        // Index local references by function, and the lines that call each function.
+        let heads: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+        let callers: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+        let sites: Vec<CallSite> = []
+        let own = OwnNames.new(key)
+        own.learn_fields(rows)
+        let n = rows.len()
+        while n > 0 {
+            n -= 1
+            own.learn(rows[n].owner, rows[n].code)
+            let name = rows[n].scope.clone()
+            let next = heads.get_cloned_str(name) ?? rows.len()
+            rows[n].next = next
+            heads.insert(name, n)
+            learn_calls(rows[n].code, n, mut callers, mut sites)
+        }
+        let ended: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+        for index in origins {
+            if facts.len() >= 256 || budget == 0 { return false }
+            // One value that spreads widely must not use up the search for the others.
+            let share = if budget < SHARE { budget } else { SHARE }
+            let left = share
+            if !trace_one(key, heads, callers, sites, own, rows, index, p, mut facts, mut ended, mut left) { complete = false }
+            budget -= share - left
+        }
     }
     complete && budget > 0 && facts.len() < 256
 }

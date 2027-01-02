@@ -625,7 +625,7 @@ priv fn read_exported_fn_name(code: str, start_at: u64) -> Option<str> {
 /// same package and no file in that package imports native code or fails lexical scanning.
 pub fn package_ffi_exports_only(p: Project, idx: u64) -> bool {
     let m = p.manifests[idx]
-    if m.ffi_line == 0 || !m.ffi_symbols_only || m.ffi_symbols.is_empty() { return false }
+    if p.has_required_gap || m.ffi_line == 0 || !m.ffi_symbols_only || m.ffi_symbols.is_empty() { return false }
     for sym in m.ffi_symbols {
         if sym.is_empty() { return false }
         if sym.contains("*") {
@@ -647,6 +647,7 @@ pub fn package_ffi_exports_only(p: Project, idx: u64) -> bool {
         while i < code.len() {
             let b = code.byte(i)
             if b == 'e' && match_word_at(code, i, "extern") { return false }
+            if b == 'L' && match_word_at(code, i, "Libc") { return false }
             if b == 's' && match_word_at(code, i, "std") {
                 if skip_dotted_word(code, i + 3, "os") is .Some(after_os) {
                     if skip_dotted_word(code, after_os, "Libc") is .Some(_) { return false }

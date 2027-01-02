@@ -434,9 +434,17 @@ test "export-only ffi accepts raw strings and signal_safe args while blocking ra
         "namespace exp\n@c_fn(\"probe\")\npub fn probe() -> i32 { std.os.r#Libc.puts(\"x\") }\n",
         "namespace exp\n@c_fn(\"probe\")\npub fn probe() -> i32 { std.r#os.Libc.puts(\"x\") }\n",
         "namespace exp\n@c_fn(\"probe\")\npub fn probe() -> i32 { std.r#os.r#Libc.puts(\"x\") }\n",
+        "namespace std.os\n@c_fn(\"probe\")\npub fn probe() -> i32 needs { Libc } { Libc.puts(\"x\") }\n",
+        "namespace std.os\n@c_fn(\"probe\")\npub fn probe() -> i32 { r#Libc.puts(\"x\") }\n",
     ] {
         let r = scan([("package.blood", manifest.clone()), ("src/lib.blood", src.clone())])?
         assert r.inventory.packages[0].native
         assert hits(r, "FFI_SELF", .Medium) == 1
     }
+
+    let snap = demo([("package.blood", manifest.clone()), ("src/lib.blood", "namespace exp\n@c_fn(\"probe\")\npub fn probe() -> i32 { 0 }\n")])
+    snap.gap(.UnreadableFile, "src/hidden.blood")
+    let partial = scan_snapshot(move snap, ScanOptions {})?
+    assert partial.inventory.packages[0].native
+    assert hits(partial, "FFI_SELF", .Medium) == 1
 }

@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   try:
-    if: github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner' && vars.PACKAGE_TRIALS == 'on'
+    if: github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:

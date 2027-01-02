@@ -531,8 +531,55 @@ priv fn skip_dotted_word(s: str, at: u64, part: str) -> Option<u64> {
     let p = skip_ascii_ws(s, at)
     if p >= s.len() || s.byte(p) != '.' { return .None }
     let w = skip_ascii_ws(s, p + 1)
+    if w + 2 <= s.len() && s.byte(w) == 'r' && s.byte(w + 1) == '#' { w += 2 }
     if !match_word_at(s, w, part) { return .None }
     .Some(w + part.len())
+}
+
+/// Reads an ordinary (`"..."`) or raw (`r"..."`, `r#"..."#`) string literal from masked `code`,
+/// returning `(content_start, content_end, index_after_literal)`.
+priv fn read_attr_string(code: str, start: u64) -> Option<(u64, u64, u64)> {
+    if start >= code.len() { return .None }
+    if code.byte(start) == '"' {
+        let q_end = start + 1
+        while q_end < code.len() && code.byte(q_end) != '"' { q_end += 1 }
+        if q_end >= code.len() || q_end <= start + 1 { return .None }
+        return .Some((start + 1, q_end, q_end + 1))
+    }
+    if code.byte(start) != 'r' { return .None }
+    let p = start + 1
+    let hashes: u64 = 0
+    while p < code.len() && code.byte(p) == '#' { hashes += 1; p += 1 }
+    if p >= code.len() || code.byte(p) != '"' { return .None }
+    let body_start = p + 1
+    let cur = body_start
+    while cur < code.len() {
+        if code.byte(cur) == '"' {
+            let matched: u64 = 0
+            while matched < hashes && cur + 1 + matched < code.len() && code.byte(cur + 1 + matched) == '#' {
+                matched += 1
+            }
+            if matched == hashes {
+                if cur <= body_start { return .None }
+                return .Some((body_start, cur, cur + 1 + hashes))
+            }
+        }
+        cur += 1
+    }
+    .None
+}
+
+/// Advances from just past the first argument to the matching `)` of an attribute argument list.
+priv fn skip_attr_rest(code: str, start: u64) -> Option<u64> {
+    let at = start
+    let depth: u64 = 1
+    while at < code.len() && depth > 0 {
+        let c = code.byte(at)
+        if c == '(' { depth += 1 } else if c == ')' { depth -= 1 }
+        at += 1
+    }
+    if depth != 0 { return .None }
+    .Some(at - 1)
 }
 
 /// Reads the function name following a bare `@export` or `@c_fn` attribute.
@@ -616,14 +663,19 @@ pub fn package_ffi_exports_only(p: Project, idx: u64) -> bool {
                         let after = skip_ascii_ws(code, a_end)
                         if after < code.len() && code.byte(after) == '(' {
                             let q = skip_ascii_ws(code, after + 1)
-                            if q >= code.len() || code.byte(q) != '"' { return false }
-                            let q_end = q + 1
-                            while q_end < code.len() && code.byte(q_end) != '"' { q_end += 1 }
-                            if q_end >= code.len() || q_end <= q + 1 { return false }
-                            let close = skip_ascii_ws(code, q_end + 1)
-                            if close >= code.len() || code.byte(close) != ')' { return false }
-                            if q_end <= text.len() {
-                                exports.push(text[q + 1..q_end].clone())
+                            let .Some((s_start, s_end, s_after)) = read_attr_string(code, q) else { return false }
+                            let next = skip_ascii_ws(code, s_after)
+                            let close: u64 = 0
+                            if next < code.len() && code.byte(next) == ')' {
+                                close = next
+                            } else if next < code.len() && code.byte(next) == ',' {
+                                let .Some(c) = skip_attr_rest(code, next + 1) else { return false }
+                                close = c
+                            } else {
+                                return false
+                            }
+                            if s_end <= text.len() {
+                                exports.push(text[s_start..s_end].clone())
                             } else {
                                 return false
                             }

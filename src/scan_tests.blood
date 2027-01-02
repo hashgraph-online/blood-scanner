@@ -417,3 +417,26 @@ test "docker image pins require a 64-hex sha256 digest and action inputs detect 
     let r = scan([("action.yml", action_yaml)])?
     assert hits(r, "ACTION_INPUT_IN_SCRIPT", .Medium) == 4
 }
+
+test "export-only ffi accepts raw strings and signal_safe args while blocking raw-identifier Libc" {
+    let manifest = "Package {\n    name: \"exp\"\n    version: \"0.1.0\"\n    caps: []\n    ffi: Ffi { symbols: [\"probe\"] }\n}\n"
+    for src in [
+        "namespace exp\n@c_fn(r\"probe\")\npub fn probe() -> i32 { 0 }\n",
+        "namespace exp\n@c_fn(r#\"probe\"#)\npub fn probe() -> i32 { 0 }\n",
+        "namespace exp\n@c_fn(\"probe\", signal_safe: true)\npub fn probe() -> i32 { 0 }\n",
+        "namespace exp\n@export(r#\"probe\"#, signal_safe: true)\npub fn probe() -> i32 { 0 }\n",
+    ] {
+        let r = scan([("package.blood", manifest.clone()), ("src/lib.blood", src.clone())])?
+        assert hits(r, "FFI_SELF", .Medium) == 0 && outcome(r, "FFI_SELF") == "passed"
+        assert !r.inventory.packages[0].native
+    }
+    for src in [
+        "namespace exp\n@c_fn(\"probe\")\npub fn probe() -> i32 { std.os.r#Libc.puts(\"x\") }\n",
+        "namespace exp\n@c_fn(\"probe\")\npub fn probe() -> i32 { std.r#os.Libc.puts(\"x\") }\n",
+        "namespace exp\n@c_fn(\"probe\")\npub fn probe() -> i32 { std.r#os.r#Libc.puts(\"x\") }\n",
+    ] {
+        let r = scan([("package.blood", manifest.clone()), ("src/lib.blood", src.clone())])?
+        assert r.inventory.packages[0].native
+        assert hits(r, "FFI_SELF", .Medium) == 1
+    }
+}

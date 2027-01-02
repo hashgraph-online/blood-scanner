@@ -405,6 +405,7 @@ pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>
     let names: std.SecureMap<str, str> = std.SecureMap.with_key(key)
     learn_constants(p, owners, mut names, mut complete)
     let budget: u64 = 32000000
+    let traced: Vec<Behavior> = []
     for owner in 0..owners_count {
         if files_by_owner[owner].is_empty() { continue }
         let rows: Vec<FlowRow> = []
@@ -500,14 +501,18 @@ pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>
         }
         let ended: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
         for index in origins {
-            if facts.len() >= 256 { return false }
+            if traced.len() >= 256 { complete = false; break }
             if budget == 0 { complete = false; break }
             // One value that spreads widely must not use up the search for the others.
             let share = if budget < SHARE { budget } else { SHARE }
             let left = share
-            if !trace_one(key, heads, callers, sites, own, rows, index, p, mut facts, mut ended, mut left) { complete = false }
+            if !trace_one(key, heads, callers, sites, own, rows, index, p, mut traced, mut ended, mut left) { complete = false }
             budget -= share - left
         }
+    }
+    for f in traced {
+        if facts.len() >= 256 { complete = false; break }
+        facts.push(f.clone())
     }
     complete && budget > 0 && facts.len() < 256
 }

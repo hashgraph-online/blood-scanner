@@ -294,6 +294,8 @@ test "what a condition reads stays apart from the block after it" {
         "fn read() {\n    let saved = []\n    let data = MockEnv.vars()\n    defer saved.extend(data)\n}\nfn sample() {\n    let result = read()\n    MockNetwork.post(result)\n}",
         "fn read() {\n    let data = MockEnv.vars()\n    for entry in [0] { assert !data.is_empty() }\n}\nfn sample() {\n    let result = read()\n    MockNetwork.post(result)\n}",
         "fn sample() {\n    for (key, value) in MockEnv.vars() { ignore(1) }\n    MockNetwork.post(other)\n}",
+        "fn sample() {\n    let (key, (inner, value)) = MockEnv.vars()\n    let other = 0
+    MockNetwork.post(other)\n}",
     ]
     for code in quiet {
         for b in scan([("src/demo.blood", "namespace demo\n$code\n")])?.behaviors { assert b.kind != "environment" }
@@ -312,6 +314,9 @@ test "what a condition reads stays apart from the block after it" {
         "for (key, value) in MockEnv.vars() {\n    MockNetwork.post(value)\n    }",
         "if MockEnv.vars() is .Some((key, value)) { MockNetwork.post(value) }",
         "let (key, value) = MockEnv.vars()\n    MockNetwork.post(value)",
+        "let (key, (inner, value)) = MockEnv.vars()\n    MockNetwork.post(value)",
+        "let ((key, inner), value) = MockEnv.vars()\n    MockNetwork.post(value)",
+        "if MockEnv.vars() is .Some((key, (inner, value))) { MockNetwork.post(value) }",
     ]
     for body in sent {
         expect_behavior(scan([("src/demo.blood", "namespace demo\nfn sample(ready: bool, mark: u8) {\n    $body\n}\n")])?, "environment", true)
@@ -347,4 +352,13 @@ test "code that cannot be followed is reported as not checked" {
         let r = scan([("src/demo.blood", "namespace demo\nfn sample() {\n    $body\n}\n")])?
         assert !r.complete
     }
+}
+
+test "pattern_names tracks nested parentheses without swallowing trailing calls" {
+    let nested = pattern_names("let (key, (inner, value)) = source()")
+    assert nested.len() == 3 && nested[0] == "key" && nested[1] == "inner" && nested[2] == "value"
+    let left = pattern_names("let ((key, inner), value) = source()")
+    assert left.len() == 3 && left[0] == "key" && left[1] == "inner" && left[2] == "value"
+    let matched = pattern_names("if res is .Some((key, (inner, value))) && guard(trailing) {")
+    assert matched.len() == 3 && matched[0] == "key" && matched[1] == "inner" && matched[2] == "value"
 }

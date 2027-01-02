@@ -18,6 +18,8 @@ pub struct Project {
     pub workspace_file: str,
     /// Per source: why the whole file counts as test code, or "".
     pub test_files: Vec<str>,
+    /// True when a required snapshot gap could hide a `.blood` source file.
+    pub has_required_gap: bool = false,
 }
 
 pub fn is_manifest_path(path: str) -> bool { base_name(path) == "package.blood" }
@@ -77,7 +79,10 @@ pub fn read_project(mut snap: Snapshot, mut out: Ledger) -> Project {
         }
     }
     for path in unread { snap.gap(.UnreadManifest, path) }
-    let project = Project { sources, manifests, workspace, workspace_file, test_files: [] }
+    let has_required_gap = for g in snap.gaps {
+        if g.reason.required() { break true }
+    } else { false }
+    let project = Project { sources, manifests, workspace, workspace_file, test_files: [], has_required_gap }
     project.test_files = project.find_test_files(snap)
     project
 }

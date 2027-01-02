@@ -205,6 +205,67 @@ test "netrc and git-credentials with credentials are found" {
     assert hits(gitc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
 }
 
+test "a pypirc with a password is found" {
+    let cases: Vec<(str, str)> = [
+        (".pypirc", "[pypi]\nusername = ada\npassword = Qw3rTyV9Xm2Pz4Kd\n"),
+        ("packaging/.pypirc", "[distutils]\nindex-servers = pypi\n\n[pypi]\nusername = __token__\npassword = Qw3rTyV9Xm2Pz4Kd\n"),
+        (".pypirc", "[pypi]\npassword:Qw3rTyV9Xm2Pz4Kd\n"),
+        (".pypirc", "[pypi]\nPASSWORD = Qw3rTyV9Xm2Pz4Kd\n"),
+        (".pypirc", "[pypi]\npassword = Qw3rTyV9Xm2Pz4Kd # set for CI\n"),
+        // a value continues on the next lines when they are indented deeper than its setting
+        (".pypirc", "[pypi]\nusername = ada\npassword =\n    Qw3rTyV9Xm2Pz4Kd\n"),
+        (".pypirc", "[pypi]\n    password =\n        Qw3rTyV9Xm2Pz4Kd\n"),
+        // the first setting of a section is one, however indented
+        (".pypirc", "[pypi]\n    password = Qw3rTyV9Xm2Pz4Kd\n"),
+        (".pypirc", "[pypi]\nnotes =\n    see admin\npassword = Qw3rTyV9Xm2Pz4Kd\n"),
+    ]
+    for c in cases { assert hits(scan([(c.0.clone(), c.1.clone())])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1 }
+}
+
+test "a docker config with a registry login is found" {
+    let pretty = scan([(".docker/config.json", "{\n  \"auths\": {\n    \"https://index.docker.io/v1/\": {\n      \"auth\": \"YWRhOlF3M3JUeVY5WG0yUHo0S2Q=\"\n    }\n  }\n}\n")])?
+    assert hits(pretty, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    let cases: Vec<(str, str)> = [
+        (".docker/config.json", "{\"auths\":{\"https://index.docker.io/v1/\":{\"auth\":\"YWRhOlF3M3JUeVY5WG0yUHo0S2Q=\"}}}"),
+        ("home/.docker/config.json", "{\"auths\": {\"registry.example.net\": {\"identitytoken\": \"Qw3rTyV9Xm2Pz4Kd\"}}}"),
+        (".docker/config.json", "{\"auths\": {\"https://index.docker.io/v1/\": {\"username\": \"ada\", \"password\": \"Qw3rTyV9Xm2Pz4Kd\"}}}"),
+        // the first registry has no login, the second one has one
+        (".docker/config.json", "{\"auths\": {\"a.example\": {\"auth\": \"\"}, \"b.example\": {\"auth\": \"YWRhOlF3M3JUeVY5WG0yUHo0S2Q=\"}}}"),
+        // the file is read as JSON: an escaped name is the name, a value may equal its name,
+        // and an escaped quote does not end a value
+        (".docker/config.json", "{\"auths\": {\"registry.test\": {\"\\u0061uth\": \"YWRhOlF3M3JUeVY5WG0yUHo0S2Q=\"}}}"),
+        (".docker/config.json", "{\"auths\": {\"registry.test\": {\"password\": \"password\"}}}"),
+        (".docker/config.json", "{\"auths\": {\"registry.test\": {\"password\": \"pa\\\"sswordQw3r\"}}}"),
+    ]
+    for c in cases { assert hits(scan([(c.0.clone(), c.1.clone())])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1 }
+}
+
+test "a pypirc or a docker config without a credential is not flagged" {
+    let cases: Vec<(str, str)> = [
+        (".pypirc", "[pypi]\nusername = __token__\n"),
+        (".pypirc", "[pypi]\npassword =\n"),
+        (".pypirc", r"password = ${PYPI_TOKEN}"),
+        (".pypirc", "# password = Qw3rTyV9Xm2Pz4Kd\n[pypi]\nusername = ada\n"),
+        (".pypirc", "[pypi]\npassword = <your password>\n"),
+        (".pypirc", "[pypi]\npassword =\nusername = ada\n"),
+        (".pypirc", "[pypi]\npassword =\n    <your password>\n"),
+        // a setting indented like the password one is its own setting, not its value
+        (".pypirc", "[pypi]\n    password =\n    username = ada\n"),
+        // a line indented under another setting belongs to that setting
+        (".pypirc", "[pypi]\nnotes =\n    password = managed by keyring\n"),
+        ("docs/pypirc.md", "[pypi]\npassword = Qw3rTyV9Xm2Pz4Kd\n"),
+        (".docker/config.json", "{\"auths\": {}, \"credsStore\": \"desktop\"}"),
+        (".docker/config.json", "{\"auths\": {\"https://index.docker.io/v1/\": {\"auth\": \"\"}}}"),
+        (".docker/config.json", "{\"auths\": {\"https://index.docker.io/v1/\": {\"auth\": \"{{ vault_secret_docker_auth }}\"}}}"),
+        // an escaped placeholder is still a placeholder, and a number or null is no text
+        (".docker/config.json", "{\"auths\": {\"registry.test\": {\"auth\": \"\\u0024{DOCKER_AUTH}\"}}}"),
+        (".docker/config.json", "{\"auths\": {\"registry.test\": {\"auth\": null, \"password\": 123}}}"),
+        ("config.json", "{\"auth\": \"required\", \"token_ttl\": 3600}"),
+        ("docker/config.json", "{\"auths\": {\"https://index.docker.io/v1/\": {\"auth\": \"YWRhOlF3M3JUeVY5WG0yUHo0S2Q=\"}}}"),
+    ]
+    for c in cases { assert hits(scan([(c.0.clone(), c.1.clone())])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0 }
+}
+
 test "dependencies, lock file and native grants" {
     let head = "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.28\"\n    deps: ["
     let floating = "${head}Dep { name: \"a\", source: .Git { url: \"https://github.com/a/a.git\" } }, Dep { name: \"b\", source: .Git { url: \"https://github.com/a/b.git\", branch: \"main\" }, allow_ffi: true }]\n}\n"

@@ -269,6 +269,45 @@ priv fn is_credential_file(path: str, text: str) -> bool {
             }
             false
         },
+        ".pypirc" => {
+            // A setting's value continues on the lines indented deeper than the setting, until
+            // the next setting or section. configparser reads the file that way.
+            let depth: Option<u64> = .None
+            // Whether the setting being read is `password`, with nothing after its `=`.
+            let password = false
+            for line in text.lines() {
+                let row = line.trim()
+                if row.is_empty() || row.starts_with("#") || row.starts_with(";") { continue }
+                let at = skip_blank(line, 0)
+                if depth is .Some(level) && at > level {
+                    if password && holds_credential(row) { return true }
+                    continue
+                }
+                password = false
+                // A section starts again: its first setting is one, however indented.
+                if row.starts_with("[") {
+                    depth = .None
+                    continue
+                }
+                // A setting ends at the first `=` or `:`.
+                let eq = try { row.find("=")? } catch { _ => row.len() }
+                let colon = try { row.find(":")? } catch { _ => row.len() }
+                if eq == row.len() && colon == row.len() {
+                    depth = .None
+                    continue
+                }
+                let cut = if colon < eq { colon } else { eq }
+                let value = row[cut + 1..].trim()
+                depth = .Some(at)
+                if row[..cut].trim().lower() != "password" { continue }
+                if holds_credential(value) { return true }
+                // Its value may continue on the next lines.
+                password = true
+            }
+            false
+        },
+        // Only the one in the `.docker` folder. Elsewhere a `config.json` is any program's.
+        "config.json" => in_folder(path, ".docker", "config.json") && docker_holds_credential(text),
         _ => false,
     }
 }
@@ -291,10 +330,44 @@ priv fn holds_credential(value: str) -> bool {
     !bare.is_empty() && !is_placeholder(bare)
 }
 
+/// Whether the file is the one called `name` in a folder called `folder`, at the root or deeper.
+priv fn in_folder(path: str, folder: str, name: str) -> bool {
+    let tail = "$folder/$name"
+    if path == tail { return true }
+    path.ends_with(tail) && path.byte(path.len() - tail.len() - 1) == '/'
+}
+
+/// A registry login in a Docker config: one text in `auth`, a token in `identitytoken`,
+/// or a password next to the user name. Each sits under its registry in `auths`.
+/// The file is read as JSON, so a name or value written with escapes counts as what it says.
+priv fn docker_holds_credential(text: str) -> bool {
+    let doc = try { std.json.Value.parse(text)? } catch { _ => return false }
+    let .Some(auths) = doc.get_view("auths") else { return false }
+    match auths {
+        .Object { keys: _, values } => {
+            for i in 0..values.len() {
+                let entry = values[i]
+                for name in ["auth", "password", "identitytoken"] {
+                    if entry.get_view(name) is .Some(v) {
+                        if v.as_str() is .Some(s) { if holds_credential(s) { return true } }
+                    }
+                }
+            }
+        },
+        _ => {},
+    }
+    false
+}
+
+/// What a finding calls the file: its name, with the folder when the name alone could be any file.
+priv fn credential_name(path: str) -> str {
+    if in_folder(path, ".docker", "config.json") { ".docker/config.json" } else { base_name(path) }
+}
+
 priv fn check_files(snap: Snapshot, mut out: Ledger) {
     for f in snap.files {
         if is_env_file(f.path) { out.find("ENV_FILE_COMMITTED", f.path, 0, "env-file", "Environment file in the project.", "") }
-        if is_credential_file(f.path, f.text) { out.find("CREDENTIAL_FILE_COMMITTED", f.path, 0, base_name(f.path), "A credential file is in the project.", "") }
+        if is_credential_file(f.path, f.text) { out.find("CREDENTIAL_FILE_COMMITTED", f.path, 0, credential_name(f.path), "A credential file is in the project.", "") }
         if f.text.contains("<<<<<<< ") && f.text.contains("\n>>>>>>> ") {
             let row: u64 = 0
             for line in f.text.lines() {

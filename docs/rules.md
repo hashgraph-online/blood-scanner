@@ -1,6 +1,6 @@
 # Rules
 
-Ruleset 2.9.0. Refresh this page with `blood-scanner lint --list-rules --format markdown`.
+Ruleset 2.10.0. Refresh this page with `blood-scanner lint --list-rules --format markdown`.
 
 | Rule | Severity | Finds |
 | --- | --- | --- |
@@ -360,7 +360,7 @@ SERVICE_KEY=
 
 ## CREDENTIAL_FILE_COMMITTED
 
-**Well-known credential file is committed.** Files like an `.npmrc` with a registry token, a `.netrc` or `.git-credentials` hold credentials for services outside the project, and stay in the history after removal.
+**Well-known credential file is committed.** Files like an `.npmrc` with a registry token, a `.netrc`, a `.pypirc` with a password, a `.git-credentials` or a `.docker/config.json` with a registry login hold credentials for services outside the project, and stay in the history after removal.
 
 Severity: medium. Counts toward: Security behaviour (2 points). Precision: high.
 
@@ -374,6 +374,26 @@ Dangerous:
 //registry.npmjs.org/:_authToken=xkCVde8NgARdKqcfEDes
 ```
 
+`.pypirc`:
+
+```text
+[pypi]
+username = ada
+password = Qw3rTyV9Xm2Pz4Kd
+```
+
+`.docker/config.json`:
+
+```json
+{
+  "auths": {
+    "https://index.docker.io/v1/": {
+      "auth": "YWRhOlF3M3JUeVY5WG0yUHo0S2Q="
+    }
+  }
+}
+```
+
 Safe:
 
 `.npmrc`:
@@ -381,6 +401,12 @@ Safe:
 ```text
 registry=https://registry.npmjs.org/
 save-exact=true
+```
+
+`.docker/config.json`:
+
+```json
+{"auths": {}, "credsStore": "desktop"}
 ```
 
 ## UNAUDITED_CRYPTO_DEP

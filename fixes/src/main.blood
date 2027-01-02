@@ -1,7 +1,7 @@
 /// The command line of `blood-fixes`.
 namespace blood_fixes
 
-const TOOL_VERSION: str = "0.21.0"
+const TOOL_VERSION: str = "0.21.1"
 /// For all tries of one package together.
 const TRIAL_LIMIT_NS: u64 = 1_200_000_000_000
 const USAGE: str = "usage: blood-fixes [FOLDER] [--blood VERSION] [--package NAME=VERSION]... [--for-others] [--test COMMAND] [--minutes N] [--dry-run]
@@ -32,13 +32,14 @@ pub fn minutes_of(words: blood_scanner_list.Options) -> u64 fails { blood_scanne
 pub fn make_change(c: Copy, plan: Plan, work: str) -> Changed needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Stopped } {
     let changed = change_project(c, plan, work)?
     if plan.reason == OTHERS { works_for_others(c, changed, work)? }
+    if changed.files.is_empty() { fail Stopped { code: "nothing-to-do" } }
     changed
 }
 
 /// Adds the changed copy to an empty project, as somebody else would.
 priv fn works_for_others(c: Copy, changed: Changed, work: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Stopped } {
     let failed = Stopped { code: "no-copy", about: "the change could not be tried" }
-    if git(c.dir, ["-c", "user.name=trial", "-c", "user.email=trial@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "--all", "--no-verify", "--message", "trial"]) is .None { fail failed }
+    if git(c.dir, ["-c", "user.name=trial", "-c", "user.email=trial@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "--all", "--allow-empty", "--no-verify", "--message", "trial"]) is .None { fail failed }
     let commit = std.text.trim(git(c.dir, ["rev-parse", "HEAD"]) ?? "").clone()
     let path = inside(c.folder, "package.blood")
     let text = try { std.sys.Fs.read_text("${c.dir}/$path")? } catch { _ => fail Stopped { code: "no-project", about: path } }
@@ -47,6 +48,7 @@ priv fn works_for_others(c: Copy, changed: Changed, work: str) needs { std.sys.P
     if o.state == "works" { return }
     let about = std.text.join(o.messages, "\n")
     if o.state == "access" { fail Stopped { code: "needs-access", about } }
+    if o.code == "out-of-time" { fail Stopped { code: "out-of-time", about: "blood pkg add and blood check" } }
     if o.state == "not-tried" { fail Stopped { code: "not-fetched", about } }
     let way = way_on(about)
     fail Stopped { code: "needs-work", about: if way.is_empty() { about } else { "$about\n$way" } }

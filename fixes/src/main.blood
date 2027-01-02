@@ -1,7 +1,7 @@
 /// The command line of `blood-fixes`.
 namespace blood_fixes
 
-const TOOL_VERSION: str = "0.21.1"
+const TOOL_VERSION: str = "0.21.2"
 /// For all tries of one package together.
 const TRIAL_LIMIT_NS: u64 = 1_200_000_000_000
 const USAGE: str = "usage: blood-fixes [FOLDER] [--blood VERSION] [--package NAME=VERSION]... [--for-others] [--test COMMAND] [--minutes N] [--dry-run]

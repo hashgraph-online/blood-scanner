@@ -9,7 +9,7 @@ It is a program of its own. It downloads Blood and packages, and it runs your pr
 Get the file for your system from the [releases page](https://github.com/hashgraph-online/blood-scanner/releases). This is the one for macOS:
 
 ```sh
-gh release download v0.21.1 --repo hashgraph-online/blood-scanner --pattern blood-scanner-fixes-macos-arm64
+gh release download v0.21.2 --repo hashgraph-online/blood-scanner --pattern blood-scanner-fixes-macos-arm64
 gh attestation verify blood-scanner-fixes-macos-arm64 --repo hashgraph-online/blood-scanner
 install -m 755 blood-scanner-fixes-macos-arm64 ./blood-fixes
 ```

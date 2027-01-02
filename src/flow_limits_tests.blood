@@ -109,11 +109,13 @@ test "separate packages do not share the value-flow row limit" {
 
 test "one package past the value-flow row limit stays incomplete" {
     let lines: Vec<str> = ["namespace demo\nfn pad() {\n"]
-    for i in 0..240005 { lines.push("let v$i = 1\n") }
+    for i in 0..125000 { lines.push("let v$i = 1\n") }
     lines.push("}\nfn net() { let d = Env.get(\"X\"); std.sys.Net.send(fd, d) }\n")
+    let half = std.text.join(lines, "")
     let r = scan([
         ("pkg_big/package.blood", "Package { name: \"pkg_big\" version: \"0.1.0\" src: \"src\" caps: [.Net] }"),
-        ("pkg_big/src/a.blood", std.text.join(lines, "")),
+        ("pkg_big/src/a.blood", half.clone()),
+        ("pkg_big/src/b.blood", half),
     ])?
     assert limited(r)
 }

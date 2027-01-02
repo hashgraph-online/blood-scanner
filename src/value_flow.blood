@@ -411,7 +411,7 @@ pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>
         let origins: Vec<u64> = []
         let network = networks[owner]
         let process = processes[owner]
-        let trace = (network || process) && sources[owner]
+        let trace = budget > 0 && (network || process) && sources[owner]
         for i in files_by_owner[owner] {
             let f = p.sources[i]
             let all = f.layers.code
@@ -472,7 +472,7 @@ pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>
                     }
                 }
                 if !trace || code.len() > 131072 { continue }
-                if rows.len() >= 240000 { return false }
+                if rows.len() >= 240000 { complete = false; continue }
                 if !read && !write && !run { literal = "" }
                 let origin = source_kind(code, "$literal ")
                 if origin == "private-file" || (network && origin == "environment") || (process && origin == "download-start") {
@@ -500,7 +500,8 @@ pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>
         }
         let ended: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
         for index in origins {
-            if facts.len() >= 256 || budget == 0 { return false }
+            if facts.len() >= 256 { return false }
+            if budget == 0 { complete = false; break }
             // One value that spreads widely must not use up the search for the others.
             let share = if budget < SHARE { budget } else { SHARE }
             let left = share

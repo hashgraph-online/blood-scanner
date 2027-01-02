@@ -380,3 +380,31 @@ test "docker image pins require a 64-hex sha256 digest and action inputs detect 
     let r = scan([("action.yml", action_yaml)])?
     assert hits(r, "ACTION_INPUT_IN_SCRIPT", .Medium) == 4
 }
+
+test "git-credentials catches passwords starting with @ and netrc skips keyword values" {
+    assert hits(scan([(".git-credentials", "https://ada:@secret@github.com/org/repo.git\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    let netrc_safe = "machine example.com\nlogin password\npassword "
+    netrc_safe.push(r"${NETRC_PW}")
+    netrc_safe.push("\n")
+    assert hits(scan([(".netrc", netrc_safe)])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
+    assert hits(scan([(".netrc", "machine example.com\nlogin password\npassword Qw3rTyV9Xm2Pz4Kd\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    let netrc_acct = "machine example.com\naccount password\npassword "
+    netrc_acct.push(r"${NETRC_PW}")
+    assert hits(scan([(".netrc", netrc_acct)])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
+    assert hits(scan([(".netrc", "machine example.com login ada\\ machine password S3cret\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    assert hits(scan([(".netrc", "machine example.com login ada\\\\ password S3cret\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    assert hits(scan([(".netrc", "machine example.com login \"ada machine\" password S3cret\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    assert hits(scan([(".netrc", "machine example.com login \"\" password S3cret\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    let netrc_qpw = "machine example.com login \"password\" password "
+    netrc_qpw.push(r"${NETRC_PW}")
+    netrc_qpw.push("\n")
+    assert hits(scan([(".netrc", netrc_qpw)])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
+    assert hits(scan([(".netrc", "machine example.com login ada\" password S3cret\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    assert hits(scan([(".netrc", "machine example.com login \"ada\nmachine\" password S3cret\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    assert hits(scan([(".netrc", "# use \"ada\nmachine example.com password S3cret\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    assert hits(scan([(".netrc", "machine example.com login #ada\npassword S3cret\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    assert hits(scan([(".netrc", "machine example.com login ada password \\#\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    assert hits(scan([(".netrc", "machine example.com login ada password \"\\\"\"\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    assert hits(scan([(".netrc", "machine example.com login ada password #\n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
+    assert hits(scan([(".netrc", "machine example.com login ada password \\ \n")])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+}

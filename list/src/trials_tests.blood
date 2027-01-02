@@ -105,3 +105,38 @@ test "a grant with another source is not written" {
     }
     assert granted("source: .Blood, ", "Net") is .None
 }
+
+/// What Blood answers for a package that builds on one with native code.
+priv fn native(caps: str, ffi: str, callbacks: str, allowed: str) -> Option<str> {
+    let said = "Grant { via: [\\\"middle\\\", \\\"leaf\\\"], source: .Git { url: \\\"https://github.com/o/leaf.git\\\" }, $allowed }"
+    let doc = try { std.json.Value.parse("{\"name\":\"leaf\",\"direct\":false,\"via\":[\"middle\",\"leaf\"],\"caps\":[$caps],\"allow_ffi\":$ffi,\"allow_callbacks\":[$callbacks],\"snippet\":\"$said\"}")? } catch { _ => return .None }
+    grant_line(doc, "middle")
+}
+
+test "a grant allows the native code of an inner package" {
+    for (caps, callbacks, allowed) in [
+        ("", "", "allow_ffi: true"),
+        ("", "\"leaf_base\"", "allow_ffi: true, allow_callbacks: [\\\"leaf_base\\\"]"),
+        ("", "\"one\",\"two\"", "allow_ffi: true, allow_callbacks: [\\\"one\\\", \\\"two\\\"]"),
+        ("\"Fs\",\"Net\"", "\"leaf_base\"", "caps: [.Fs, .Net], allow_ffi: true, allow_callbacks: [\\\"leaf_base\\\"]"),
+    ] {
+        let .Some(line) = native(caps, "true", callbacks, allowed) else { assert false; continue }
+        assert is_grant(line)
+        assert line.contains("allow_ffi: true")
+    }
+}
+
+test "a grant says no more than the fields of the answer" {
+    // More in the text than in the fields, less in the text, another order, and a name that is none.
+    assert native("", "false", "", "allow_ffi: true") is .None
+    assert native("", "true", "", "allow_ffi: true, allow_callbacks: [\\\"one\\\"]") is .None
+    assert native("\"Fs\"", "true", "", "caps: [.Fs]") is .None
+    assert native("\"Fs\"", "true", "", "allow_ffi: true, caps: [.Fs]") is .None
+    assert native("", "true", "\"a b\"", "allow_ffi: true, allow_callbacks: [\\\"a b\\\"]") is .None
+    assert native("", "false", "", "") is .None
+    let good = "Grant { via: [\"middle\", \"leaf\"], allow_ffi: true, allow_callbacks: [\"one\"] }"
+    assert is_grant(good)
+    for bad in [("true", "false"), ("\"one\"", ""), ("\"one\"", "\"one\"], caps: [.Fs"), ("allow_callbacks", "caps"), ("] }", "], more: 1 }"), ("\"one\"", "\"o ne\"")] {
+        assert(!is_grant(good.replace(bad.0, bad.1)))
+    }
+}

@@ -80,62 +80,98 @@ priv fn is_grant_source(said: str) -> bool {
     true
 }
 
-/// What a grant says between its packages and its access: nothing for Blood before 0.0.27, else its source.
-priv fn grant_source(line: str) -> Option<str> {
+/// What a grant says after its packages: its source, which Blood names since 0.0.27, and what it allows.
+priv fn grant_parts(line: str) -> Option<(str, str)> {
     let .Ok(from) = try line.find("], ") else { return .None }
-    let .Ok(till) = try line.find("caps: [") else { return .None }
-    if till < from + 3 { return .None }
-    let said = line[from + 3..till].clone()
-    if said.is_empty() { return .Some(said) }
-    if !said.starts_with("source: ") || !said.ends_with(", ") || !is_grant_source(said["source: ".len()..said.len() - 2].clone()) { return .None }
-    .Some(said)
+    let rest = line[from + 3..].clone()
+    if !rest.starts_with("source: ") { return .Some(("", rest)) }
+    let till = rest.len()
+    for field in [", caps: [", ", allow_ffi: true"] { if (try rest.find(field)) is .Ok(at) { if at < till { till = at } } }
+    if till == rest.len() || !is_grant_source(rest["source: ".len()..till].clone()) { return .None }
+    let source = rest[..till + 2].clone()
+    let allowed = rest[till + 2..].clone()
+    .Some((source, allowed))
+}
+
+/// True for the name of a package or of an exported function.
+priv fn is_grant_name(name: str) -> bool {
+    !name.is_empty() && name.len() <= 128 && is_repo_word(name) && (std.text.is_ascii_alpha(name.byte(0)) || name.byte(0) == '_')
+}
+
+priv fn is_cap(name: str) -> bool { is_repo_word(name) && "|Fs|Net|Process|Env|Stdio|Tty|Clock|Random|Db|Scheduler|".contains("|$name|") }
+
+/// True for a list of names in quotes, as it stands between the brackets.
+priv fn are_names(list: str, least: u64, most: u64) -> bool {
+    let names = list.split(", ")
+    if names.len() < least || names.len() > most { return false }
+    for n in names {
+        if n.len() < 3 || n.byte(0) != '"' || n.byte(n.len() - 1) != '"' || !is_grant_name(n[1..n.len() - 1].clone()) { return false }
+    }
+    true
 }
 
 /// True for a line that `grant_line` can have written.
 pub fn is_grant(line: str) -> bool {
-    if line.len() > 1024 || !line.starts_with("Grant { via: [\"") || !line.ends_with("] }") { return false }
-    let .Some(source) = grant_source(line) else { return false }
-    let inner = line["Grant { via: [".len()..line.len() - "] }".len()].clone()
-    let parts = inner.split("], ${source}caps: [")
-    if parts.len() != 2 { return false }
-    let names = parts[0].split(", ")
-    let caps = parts[1].split(", ")
-    if names.len() < 2 || names.len() > 16 || caps.len() > 10 { return false }
-    for n in names {
-        if n.len() < 3 || n.len() > 130 || n.byte(0) != '"' || n.byte(n.len() - 1) != '"' { return false }
-        let name = n[1..n.len() - 1].clone()
-        if !is_repo_word(name) || !(std.text.is_ascii_alpha(name.byte(0)) || name.byte(0) == '_') { return false }
+    if line.len() > 1024 || !line.starts_with("Grant { via: [\"") || !line.ends_with(" }") { return false }
+    let .Some(parts) = grant_parts(line) else { return false }
+    let .Ok(end) = try line.find("], ") else { return false }
+    if !are_names(line["Grant { via: [".len()..end].clone(), 2, 16) || parts.1.len() < 3 { return false }
+    let rest = parts.1[..parts.1.len() - 2].clone()
+    if rest.starts_with("caps: [") {
+        let .Ok(close) = try rest.find("]") else { return false }
+        let caps = rest["caps: [".len()..close].clone().split(", ")
+        if caps.len() > 10 { return false }
+        for c in caps { if !c.starts_with(".") || !is_cap(c[1..].clone()) { return false } }
+        rest = rest[close + 1..].clone()
+        if rest.is_empty() { return true }
+        if !rest.starts_with(", ") { return false }
+        rest = rest[2..].clone()
     }
-    for c in caps { if !c.starts_with(".") || !is_repo_word(c[1..].clone()) || !"|Fs|Net|Process|Env|Stdio|Tty|Clock|Random|Db|Scheduler|".contains("|${c[1..]}|") { return false } }
-    true
+    if rest == "allow_ffi: true" { return true }
+    let callbacks = "allow_ffi: true, allow_callbacks: ["
+    rest.starts_with(callbacks) && rest.ends_with("]") && are_names(rest[callbacks.len()..rest.len() - 1].clone(), 1, 64)
 }
 
-/// Rebuild capability grants from structured fields. Never paste diagnostic text.
+/// The names of a list, each in quotes, or nothing when one of them is not a name.
+priv fn quoted_names(list: [std.json.Value]) -> Option<str> {
+    let out: Vec<str> = []
+    for item in list {
+        let .Some(name) = item.as_str() else { return .None }
+        if !is_grant_name(name) { return .None }
+        out.push("\"$name\"")
+    }
+    .Some(std.text.join(out, ", "))
+}
+
+/// Rebuild grants from structured fields. Never paste diagnostic text.
 /// Only its source has no field of its own, so that part is checked and the whole has to match.
 pub fn grant_line(issue: std.json.Value, root: str) -> Option<str> {
     let .Some(via) = items_of(value_at(issue, "via")) else { return .None }
     let .Some(caps) = items_of(value_at(issue, "caps")) else { return .None }
-    let .Some(source) = grant_source(text_at(issue, "snippet") ?? "") else { return .None }
-    if via.len() < 2 || via.len() > 16 || caps.is_empty() || caps.len() > 10 { return .None }
-    if via[0].as_str() != .Some(root.clone()) { return .None }
-    let line = "Grant { via: ["
-    let sep = ""
-    for part in via {
-        let .Some(name) = part.as_str() else { return .None }
-        if name.len() > 128 || !is_repo_word(name) || !(std.text.is_ascii_alpha(name.byte(0)) || name.byte(0) == '_') { return .None }
-        line.push("$sep\"$name\"")
-        sep = ", "
+    let callbacks = items_of(value_at(issue, "allow_callbacks")) ?? []
+    let native = value_at(issue, "allow_ffi").as_bool() ?? false
+    let snippet = text_at(issue, "snippet") ?? ""
+    let .Some(parts) = grant_parts(snippet) else { return .None }
+    if via.len() < 2 || via.len() > 16 || caps.len() > 10 || callbacks.len() > 64 { return .None }
+    if via[0].as_str() != .Some(root.clone()) || (!native && (caps.is_empty() || !callbacks.is_empty())) { return .None }
+    let .Some(names) = quoted_names(via[..]) else { return .None }
+    let allowed: Vec<str> = []
+    if !caps.is_empty() {
+        let words: Vec<str> = []
+        for cap in caps {
+            let .Some(name) = cap.as_str() else { return .None }
+            if !is_cap(name) { return .None }
+            words.push(".$name")
+        }
+        allowed.push("caps: [${std.text.join(words, ", ")}]")
     }
-    line.push("], ${source}caps: [")
-    sep = ""
-    for cap in caps {
-        let .Some(name) = cap.as_str() else { return .None }
-        if !("|Fs|Net|Process|Env|Stdio|Tty|Clock|Random|Db|Scheduler|".contains("|$name|") && is_repo_word(name)) { return .None }
-        line.push("$sep.$name")
-        sep = ", "
+    if native { allowed.push("allow_ffi: true") }
+    if !callbacks.is_empty() {
+        let .Some(exported) = quoted_names(callbacks[..]) else { return .None }
+        allowed.push("allow_callbacks: [$exported]")
     }
-    line.push("] }")
-    if text_at(issue, "snippet") != .Some(line.clone()) || line.len() > 1024 { return .None }
+    let line = "Grant { via: [$names], ${parts.0}${std.text.join(allowed, ", ")} }"
+    if snippet != line || line.len() > 1024 { return .None }
     .Some(line)
 }
 

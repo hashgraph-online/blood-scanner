@@ -91,3 +91,31 @@ test "a page that talks about cookies and keys is content" {
     let r = scan([("src/a.blood", "namespace demo\npriv const PAGE: str = \"$page\"\ntest \"same\" {\nlet big = \"$table\"\nassert std.sys.Fs.read_text(\"web/index.html\") == PAGE\n$SEND\n}\n")])?
     assert !limited(r) && r.behaviors.is_empty()
 }
+
+test "separate packages do not share the value-flow row limit" {
+    let lines: Vec<str> = ["namespace demo\nfn pad() {\n"]
+    for i in 0..125000 { lines.push("let v$i = 1\n") }
+    lines.push("}\nfn net() { let d = Env.get(\"X\"); std.sys.Net.send(fd, d) }\n")
+    let padded = std.text.join(lines, "")
+    let r = scan([
+        ("pkg_a/package.blood", "Package { name: \"pkg_a\" version: \"0.1.0\" src: \"src\" caps: [.Net] }"),
+        ("pkg_a/src/a.blood", padded.clone()),
+        ("pkg_b/package.blood", "Package { name: \"pkg_b\" version: \"0.1.0\" src: \"src\" caps: [.Fs, .Net] }"),
+        ("pkg_b/src/b.blood", "$padded\nfn leak() { let s = std.sys.Fs.read_text(\"~/.ssh/id_ed25519\"); std.sys.Net.send(fd, s) }\n"),
+    ])?
+    assert !limited(r)
+    expect_behavior(r, "private-file", true)
+}
+
+test "one package past the value-flow row limit stays incomplete" {
+    let lines: Vec<str> = ["namespace demo\nfn pad() {\n"]
+    for i in 0..125000 { lines.push("let v$i = 1\n") }
+    lines.push("}\nfn net() { let d = Env.get(\"X\"); std.sys.Net.send(fd, d) }\n")
+    let half = std.text.join(lines, "")
+    let r = scan([
+        ("pkg_big/package.blood", "Package { name: \"pkg_big\" version: \"0.1.0\" src: \"src\" caps: [.Net] }"),
+        ("pkg_big/src/a.blood", half.clone()),
+        ("pkg_big/src/b.blood", half),
+    ])?
+    assert limited(r)
+}

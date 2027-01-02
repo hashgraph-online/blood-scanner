@@ -1,27 +1,27 @@
 {
-  "version": "0.21.1",
-  "commit": "9ec03d27ee36ec2d24e4304525fb44612a96e936",
+  "version": "0.21.2",
+  "commit": "ed4fe9475192e03df5e174ee02887c830e41aaed",
   "files": {
     "Linux-X64": {
       "name": "blood-scanner-linux-x86_64",
-      "sha256": "35536c4be42806af023f33d2faf83a9b6d8b9198a24a24ec8024fb3990949828",
-      "onlineSha256": "83382cdb674ca9ba4c455854cdc9c1bfd38fcabca283401d879f52271464c8ee",
-      "listSha256": "407d832b18e2328636b15663f6ad9b8186279ade5ee8e61634641a0d47cc7d85",
-      "fixesSha256": "db6e3fd7ad63165544fb2d33221770681a2863d4ce4f2c61fcdfd15b1386e854"
+      "sha256": "1b33f5f83c140878236d05ad2365ba35d88e74842aabc21efd0d7cd6bd19fa93",
+      "onlineSha256": "908e2ce31ef497695427a9c134b04d63b2f48dfd289edd008827bc6232340011",
+      "listSha256": "4a28d80104adbda633a8a0ee35ab905200df95a519a473058e4fa947653e8008",
+      "fixesSha256": "da25f6218c4900f30395cc00611e3cf582109a6218c960895d37804bbb46fd07"
     },
     "Linux-ARM64": {
       "name": "blood-scanner-linux-arm64",
-      "sha256": "d0fb5bc796303b220161a08ee1f36b12db6f8e16450a51b2a61bad8ec8c8da1e",
-      "onlineSha256": "349421a22e510f33fa460c716175925edda502fd64ddd5eeed05c66e7fb01e47",
-      "listSha256": "cda0de33f3d28d24ee7890bdf84f811590350b0d1a77598fbb8ba7cc7fe8af9c",
-      "fixesSha256": "d1b1d32abbe4590483fb8166f63f2c4732f47b29bd5383424974c4406356cdd7"
+      "sha256": "720521a8c5c104a3e4579f85fcc75fd152149ae46a0e2070853b3a64110c9f02",
+      "onlineSha256": "97a3b8eeefd8ffd16fd672ed7be01bc9b2e9ff9c33cb16e8434986894d954de9",
+      "listSha256": "83bcef38ee11a556be72f9823313a5ae9a5f1e21840bc4728f88cd2cc1ee2d72",
+      "fixesSha256": "2a49fce75ee4b2360b5f88606f3feb0dc25eef209dd966faacffca78954fe218"
     },
     "macOS-ARM64": {
       "name": "blood-scanner-macos-arm64",
-      "sha256": "238ec5f09995971779f4da677c8532eca1b617150aea4a8ed96443999f5268db",
-      "onlineSha256": "4791f6600f13a9294ecaec875a6d4a97e9dafdd0937e210ef254449bfad1776a",
-      "listSha256": "d72066b31af32ae363fee61f942ef4675fe6198c5d610f9c8ef00ba8fcc872a0",
-      "fixesSha256": "339f3b0f6b338f1057c9afb7ff778e626925843a8a60c03a4d6b5807d03d5a82"
+      "sha256": "a656b609d823e66e6e115ae1976eb7f25ecf44b5da4a427da6befe47ebd9b984",
+      "onlineSha256": "26717797bb1e4330c81dbc46214fcfbc4184d86690079506f9d2030d7c3b9344",
+      "listSha256": "5b46a2f61f4c3a9d9a5a8d9bc00aefebc3c64a052ab795802c1520cd4c4716b2",
+      "fixesSha256": "889bcd43eaddfc922d50a64255426472432c48e6a7a6342d4ba7c8d4e5c50520"
     }
   }
 }

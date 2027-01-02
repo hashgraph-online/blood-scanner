@@ -56,6 +56,7 @@ pub struct Manifest {
     pub grants: Vec<Grant>,
     pub ffi_symbols: Vec<str>,
     pub ffi_line: u64,
+    pub ffi_symbols_only: bool = false,
     pub batches: Option<Vec<Batch>>,
 }
 
@@ -126,7 +127,13 @@ pub fn read_manifest(path: str, source: str) -> Manifest fails { DataRefused } {
         batches = .Some(found)
     }
     let symbols: Vec<str> = []
-    if root.field("ffi") is .Some(f) { symbols = f.words("symbols") ?? [] }
+    let ffi_symbols_only = false
+    if root.field("ffi") is .Some(f) {
+        if f.words("symbols") is .Some(s) {
+            ffi_symbols_only = f.fields.len() == 1 && f.fields[0].name == "symbols" && !s.is_empty()
+            symbols = s
+        }
+    }
     Manifest {
         path: path.clone(),
         dir: dir_name(path),
@@ -140,6 +147,7 @@ pub fn read_manifest(path: str, source: str) -> Manifest fails { DataRefused } {
         grants: read_grants(root),
         ffi_symbols: symbols,
         ffi_line: if root.field("ffi") is .Some(_) { root.line_of("ffi") } else { 0 },
+        ffi_symbols_only,
         batches,
     }
 }

@@ -337,6 +337,43 @@ test "native code is labelled and does not need a review by itself" {
     assert both.decision.gate == Gate.Review && both.decision.score == Option.Some(HIGH_CAP)
 }
 
+test "export-only ffi manifests are not reported as native code" {
+    let bare = "Package {\n    name: \"judge\"\n    version: \"0.1.0\"\n    caps: []\n    ffi: Ffi { symbols: [\"judge_traits\", \"judge_keep\"] }\n}\n"
+    let bare_src = "namespace judge\n@export\npub fn judge_traits() -> i32 { 0 }\n@c_fn\npub fn judge_keep() -> i32 { 1 }\n"
+    let r = scan([("package.blood", bare), ("src/main.blood", bare_src.clone())])?
+    assert hits(r, "FFI_SELF", .Medium) == 0 && outcome(r, "FFI_SELF") == "passed"
+    assert r.inventory.packages.len() == 1 && !r.inventory.packages[0].native
+
+    // Named @export("...") and prefix wildcards work when every match is an export.
+    let named = "Package {\n    name: \"mod\"\n    version: \"0.1.0\"\n    caps: []\n    ffi: Ffi { symbols: [\"bpdf_*\"] }\n}\n"
+    let named_src = "namespace mod\n@export(\"bpdf_render\")\npub fn render() -> i32 { 0 }\n"
+    let rn = scan([("package.blood", named), ("src/lib.blood", named_src.clone())])?
+    assert hits(rn, "FFI_SELF", .Medium) == 0 && !rn.inventory.packages[0].native
+
+    // Any unmatched symbol, bare wildcard, extra ffi field, or native construct keeps FFI_SELF.
+    let extra_sym = "Package {\n    name: \"judge\"\n    version: \"0.1.0\"\n    caps: []\n    ffi: Ffi { symbols: [\"judge_traits\", \"getpid\"] }\n}\n"
+    assert hits(scan([("package.blood", extra_sym), ("src/main.blood", bare_src.clone())])?, "FFI_SELF", .Medium) == 1
+
+    let wild = "Package {\n    name: \"mod\"\n    version: \"0.1.0\"\n    caps: []\n    ffi: Ffi { symbols: [\"*\"] }\n}\n"
+    assert hits(scan([("package.blood", wild), ("src/lib.blood", named_src)])?, "FFI_SELF", .Medium) == 1
+
+    let with_libs = "Package {\n    name: \"judge\"\n    version: \"0.1.0\"\n    caps: []\n    ffi: Ffi { symbols: [\"judge_traits\"], libraries: [\"c\"] }\n}\n"
+    assert hits(scan([("package.blood", with_libs), ("src/main.blood", bare_src)])?, "FFI_SELF", .Medium) == 1
+
+    let with_extern = "namespace judge\n@export\npub fn judge_traits() -> i32 { 0 }\nextern service Host { fn ping() }\n"
+    let one_sym = "Package {\n    name: \"judge\"\n    version: \"0.1.0\"\n    caps: []\n    ffi: Ffi { symbols: [\"judge_traits\"] }\n}\n"
+    assert hits(scan([("package.blood", one_sym.clone()), ("src/main.blood", with_extern)])?, "FFI_SELF", .Medium) == 1
+
+    let with_indirect = "namespace judge\n@export\npub fn judge_traits() -> i32 { 0 }\n@indirect\npub fn cb() {}\n"
+    assert hits(scan([("package.blood", one_sym.clone()), ("src/main.blood", with_indirect)])?, "FFI_SELF", .Medium) == 1
+
+    let with_libc = "namespace judge\n@export\npub fn judge_traits() -> i32 { std.os.Libc.getpid() }\n"
+    assert hits(scan([("package.blood", one_sym.clone()), ("src/main.blood", with_libc)])?, "FFI_SELF", .Medium) == 1
+
+    let spoof_comment = "namespace judge\n// @export(\"judge_traits\")\npub fn judge_traits() -> i32 { 0 }\n"
+    assert hits(scan([("package.blood", one_sym), ("src/main.blood", spoof_comment)])?, "FFI_SELF", .Medium) == 1
+}
+
 test "native code next to a compiled file needs a review" {
     let snap = demo([("package.blood", FFI_MANIFEST.clone())])
     snap.binaries.push(BinaryFile { path: "lib/libx.so", format: "a Linux program or library", by_content: true })

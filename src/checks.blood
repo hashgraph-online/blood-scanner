@@ -508,6 +508,155 @@ priv fn check_provenance(snap: Snapshot, p: Project, mut out: Ledger) {
     out.settle("BLOOD_STORE_NOT_IGNORED", "`.blood` is ignored.")
 }
 
+priv fn skip_ascii_ws(s: str, start: u64) -> u64 {
+    let at = start
+    while at < s.len() {
+        let b = s.byte(at)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' { at += 1 } else { break }
+    }
+    at
+}
+
+priv fn match_word_at(s: str, at: u64, word: str) -> bool {
+    if at + word.len() > s.len() { return false }
+    if at > 0 && is_word_byte(s.byte(at - 1)) { return false }
+    for i in 0..word.len() {
+        if s.byte(at + i) != word.byte(i) { return false }
+    }
+    let end = at + word.len()
+    end == s.len() || !is_word_byte(s.byte(end))
+}
+
+priv fn skip_dotted_word(s: str, at: u64, part: str) -> Option<u64> {
+    let p = skip_ascii_ws(s, at)
+    if p >= s.len() || s.byte(p) != '.' { return .None }
+    let w = skip_ascii_ws(s, p + 1)
+    if !match_word_at(s, w, part) { return .None }
+    .Some(w + part.len())
+}
+
+/// Reads the function name following a bare `@export` or `@c_fn` attribute.
+priv fn read_exported_fn_name(code: str, start_at: u64) -> Option<str> {
+    let at = start_at
+    while at < code.len() {
+        at = skip_ascii_ws(code, at)
+        if at >= code.len() { return .None }
+        let b = code.byte(at)
+        if b == '@' {
+            at += 1
+            at = skip_ascii_ws(code, at)
+            while at < code.len() && is_word_byte(code.byte(at)) { at += 1 }
+            at = skip_ascii_ws(code, at)
+            if at < code.len() && code.byte(at) == '(' {
+                let depth: u64 = 1
+                at += 1
+                while at < code.len() && depth > 0 {
+                    let c = code.byte(at)
+                    if c == '(' { depth += 1 } else if c == ')' { depth -= 1 }
+                    at += 1
+                }
+                if depth != 0 { return .None }
+            }
+            continue
+        }
+        if match_word_at(code, at, "pub") { at += 3; continue }
+        if match_word_at(code, at, "priv") { at += 4; continue }
+        if match_word_at(code, at, "async") { at += 5; continue }
+        if match_word_at(code, at, "unsafe") { at += 6; continue }
+        if !match_word_at(code, at, "fn") { return .None }
+        at = skip_ascii_ws(code, at + 2)
+        if at + 2 <= code.len() && code.byte(at) == 'r' && code.byte(at + 1) == '#' { at += 2 }
+        let start = at
+        while at < code.len() && is_word_byte(code.byte(at)) { at += 1 }
+        if at == start { return .None }
+        return .Some(code[start..at].clone())
+    }
+    .None
+}
+
+/// True when a manifest's `ffi` block only names symbols exported by `@export` / `@c_fn` in the
+/// same package and no file in that package imports native code or fails lexical scanning.
+pub fn package_ffi_exports_only(p: Project, idx: u64) -> bool {
+    let m = p.manifests[idx]
+    if m.ffi_line == 0 || !m.ffi_symbols_only || m.ffi_symbols.is_empty() { return false }
+    for sym in m.ffi_symbols {
+        if sym.is_empty() { return false }
+        if sym.contains("*") {
+            if !sym.ends_with("*") || sym.len() <= 1 { return false }
+            let prefix = sym[0..sym.len() - 1]
+            if prefix.contains("*") { return false }
+        }
+    }
+    let exports: Vec<str> = []
+    let saw_file = false
+    for s in p.sources {
+        let is_owner = match p.owner_at(s.path) { .Some(o) => o == idx, .None => false }
+        if !is_owner { continue }
+        saw_file = true
+        if s.layers.malformed { return false }
+        let code = s.layers.code
+        let text = s.layers.text
+        let i: u64 = 0
+        while i < code.len() {
+            let b = code.byte(i)
+            if b == 'e' && match_word_at(code, i, "extern") { return false }
+            if b == 's' && match_word_at(code, i, "std") {
+                if skip_dotted_word(code, i + 3, "os") is .Some(after_os) {
+                    if skip_dotted_word(code, after_os, "Libc") is .Some(_) { return false }
+                }
+            }
+            if b == '@' {
+                let a = skip_ascii_ws(code, i + 1)
+                let a_end = a
+                while a_end < code.len() && is_word_byte(code.byte(a_end)) { a_end += 1 }
+                if a_end > a {
+                    let attr = code[a..a_end]
+                    if attr == "indirect" || attr == "ffi" || attr == "native" { return false }
+                    if attr == "export" || attr == "c_fn" {
+                        let after = skip_ascii_ws(code, a_end)
+                        if after < code.len() && code.byte(after) == '(' {
+                            let q = skip_ascii_ws(code, after + 1)
+                            if q >= code.len() || code.byte(q) != '"' { return false }
+                            let q_end = q + 1
+                            while q_end < code.len() && code.byte(q_end) != '"' { q_end += 1 }
+                            if q_end >= code.len() || q_end <= q + 1 { return false }
+                            let close = skip_ascii_ws(code, q_end + 1)
+                            if close >= code.len() || code.byte(close) != ')' { return false }
+                            if q_end <= text.len() {
+                                exports.push(text[q + 1..q_end].clone())
+                            } else {
+                                return false
+                            }
+                            i = close + 1
+                            continue
+                        }
+                        match read_exported_fn_name(code, after) {
+                            .Some(name) => exports.push(name)
+                            .None => return false
+                        }
+                        i = after
+                        continue
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    if !saw_file || exports.is_empty() { return false }
+    for sym in m.ffi_symbols {
+        if sym.ends_with("*") {
+            let prefix = sym[0..sym.len() - 1]
+            let matched = for e in exports {
+                if e.starts_with(prefix) { break true }
+            } else { false }
+            if !matched { return false }
+        } else if !exports.contains(sym) {
+            return false
+        }
+    }
+    true
+}
+
 priv fn check_ffi(p: Project, patterns: [Pattern], mut out: Ledger) {
     let before = out.findings.len()
     find_code(p, patterns, "FFI_SELF", mut out)
@@ -517,10 +666,16 @@ priv fn check_ffi(p: Project, patterns: [Pattern], mut out: Ledger) {
         return
     }
     let deps: u64 = 0
-    for m in p.manifests {
+    let export_only = false
+    for i in 0..p.manifests.len() {
+        let m = p.manifests[i]
         if m.ffi_line > 0 {
-            let names = if m.ffi_symbols.is_empty() { "native symbols" } else { "${m.ffi_symbols.len()} native symbol(s)" }
-            out.find("FFI_SELF", m.path, m.ffi_line, "ffi", "`ffi` declares $names.", "")
+            if package_ffi_exports_only(p, i) {
+                export_only = true
+            } else {
+                let names = if m.ffi_symbols.is_empty() { "native symbols" } else { "${m.ffi_symbols.len()} native symbol(s)" }
+                out.find("FFI_SELF", m.path, m.ffi_line, "ffi", "`ffi` declares $names.", "")
+            }
         }
         for d in m.deps {
             deps += 1
@@ -537,7 +692,7 @@ priv fn check_ffi(p: Project, patterns: [Pattern], mut out: Ledger) {
             if g.allow_ffi { out.find("FFI_DEP", p.workspace_file, g.line, std.text.join(g.via, ">"), "A grant allows native calls through `${clean_path(std.text.join(g.via, " > "))}`.", "") }
         }
     }
-    out.settle("FFI_SELF", "No `ffi` block and no native functions.")
+    out.settle("FFI_SELF", if export_only { "Exports functions only; no native calls." } else { "No `ffi` block and no native functions." })
     if deps == 0 { out.skip("FFI_DEP", "No dependencies.") } else { out.settle("FFI_DEP", "No dependency is granted native calls.") }
 }
 

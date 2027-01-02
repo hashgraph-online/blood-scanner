@@ -367,7 +367,7 @@ pub fn check_powers(p: Project, patterns: [Pattern], mut out: Ledger) {
             file: clean_path(m.path),
             declared: match m.caps { .Some(c) => Option.Some(cap_words(c)), .None => Option.None },
             used: named.shipped[i].list(),
-            native: m.ffi_line > 0,
+            native: m.ffi_line > 0 && !package_ffi_exports_only(p, i),
         })
         for d in m.deps {
             let target = p.target(m, d)

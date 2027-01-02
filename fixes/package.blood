@@ -2,7 +2,7 @@
 /// Separate, so that the scan command can be built without the power to start programs.
 Package {
     name: "blood_fixes"
-    version: "0.21.0"
+    version: "0.21.1"
     src: "src"
     caps: [.Fs, .Env, .Stdio, .Process, .Clock]
     entry: "blood_fixes.main"

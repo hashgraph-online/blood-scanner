@@ -231,7 +231,8 @@ pub fn change_project(c: Copy, asked_for: Plan, work: str) -> Changed needs { st
     let changed = Changed { old_blood: old, new_blood: new, files: changed_files(c)?, moved, messages }
     for f in changed.files { if blood_scanner.base_name(f.0) != "package.blood" && f.0 != l.workspace && f.0 != l.lock { changed.rewritten += 1 } }
     if !changed.messages.is_empty() && !plan.draft { fail Stopped { code: "needs-work", about: std.text.join(changed.messages, "\n") } }
-    if changed.files.is_empty() { fail Stopped { code: "nothing-to-do" } }
+    // A package others add is still tried in an empty project, so that its author sees what stops it there.
+    if changed.files.is_empty() && plan.reason != OTHERS { fail Stopped { code: "nothing-to-do" } }
     changed
 }
 

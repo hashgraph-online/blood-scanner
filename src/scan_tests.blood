@@ -380,3 +380,17 @@ test "docker image pins require a 64-hex sha256 digest and action inputs detect 
     let r = scan([("action.yml", action_yaml)])?
     assert hits(r, "ACTION_INPUT_IN_SCRIPT", .Medium) == 4
 }
+
+test "expressions keep scanning past }} inside single-quoted string literals" {
+    let wf = "on: issues\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"$${{ format('}} {0}', github.event.issue.title) }}\"\n"
+    let r = scan([(".github/workflows/t.yml", wf)])?
+    assert hits(r, "WORKFLOW_SCRIPT_INJECTION", .High) >= 1
+
+    let act = "name: a\nruns:\n  using: composite\n  steps:\n    - run: echo \"$${{ format('}} {0}', inputs.name) }}\"\n      shell: bash\n"
+    let r2 = scan([("action.yml", act)])?
+    assert hits(r2, "ACTION_INPUT_IN_SCRIPT", .Medium) == 1
+
+    let esc = "on: issues\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"$${{ format('it''s }} {0}', github.event.issue.title) }}\"\n"
+    let r3 = scan([(".github/workflows/e.yml", esc)])?
+    assert hits(r3, "WORKFLOW_SCRIPT_INJECTION", .High) >= 1
+}
